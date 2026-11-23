@@ -64,10 +64,15 @@ successful completion still requires validated session evidence.
 
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
-| `name` | `swebench_verified` | The only currently supported dataset name. |
-| `index_path` | `data/swebench/instances.jsonl` | SWE-bench metadata in JSONL format. |
+| `name` | `swebench_verified` | `swebench_verified`, `terminalbench`, `workspacebench`, or `smoke`. |
+| `index_path` | `data/swebench/instances.jsonl` | Task metadata in JSONL format. |
 | `selection_path` | `data/swebench/task-lists/default.txt` | Ordered task IDs, one per line. |
 | `cache_dir` | `data/swebench/repo-cache` | Shared Git repository cache for tasks. |
+| `workspacebench_checkout` | `null` | Pinned upstream checkout. Defaults to `upstream/` beside the dataset index. |
+| `workspacebench_python_packages` | `null` | Replaces the default task Python packages with the supplied list of `name==version` pins. |
+
+Workspace-Bench always reads `task-lists/all.txt` beside the dataset index.
+Set `experiment.task_num` to run its first N entries.
 
 ## `agent`
 
