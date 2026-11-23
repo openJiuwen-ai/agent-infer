@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+"""Run Workspace-Bench cases in isolated directories on the Linux host."""
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import signal
+import sys
+import time
+from filecmp import cmp
+from pathlib import Path
+
+from ...agents.contracts import AgentPreflightReport, AgentRunOutcome, AgentRunResult, TerminationReason
+from ..common import atomic_write_json, utc_now
+from ..config import AgentBenchConfig
+from ..dataset import Task, load_tasks
+from . import FILES_REVISION, REVISION, TASK_REVISION
+from .worker import missing_deliverables
+
+WORKER = "agentinfer.agentbench.benchkit.workspacebench.worker"
+logger = logging.getLogger(__name__)
+
+
+def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
+    from .office_runtime import prepare_office_python
+    from .prepare import evaluation_path
+    from .worker import probe
+
+    agent = config.agent
+    if sys.platform != "linux" or agent.type != "jiuwenswarm" or agent.profile != "agent.code.normal":
+        raise ValueError("Workspace-Bench requires JiuwenSwarm with profile agent.code.normal on Linux")
+    executable = shutil.which(agent.executable)
+    if executable is None:
+        raise FileNotFoundError(f"JiuwenSwarm executable not found: {agent.executable}")
+    executable_path = Path(executable).absolute()
+    checkout = config.dataset.workspacebench_checkout or config.dataset.index_path.parent / "upstream"
+    evaluation = evaluation_path(checkout)
+    if not (evaluation / "src" / "agent_runner.py").is_file():
+        raise FileNotFoundError(f"Workspace-Bench task runner missing from {evaluation}")
+    versions = probe(executable_path)
+    office_python, packages = prepare_office_python(config.dataset.workspacebench_python_packages)
+    return AgentPreflightReport(
+        agent.type,
+        str(executable_path),
+        versions,
+        {"profile": agent.profile, "execution_environment": "host"},
+        {
+            "evaluation_checkout": str(evaluation),
+            "evaluation_revision": REVISION,
+            "office_python": str(office_python),
+            "office_python_packages": packages,
+        },
+    )
+
+
+def select_tasks(config: AgentBenchConfig, result_dir: Path) -> tuple[Task, ...]:
+    index = config.dataset.index_path
+    provenance = json.loads((index.parent / "manifest.json").read_text())
+    for key, value in {
+        "dataset": "workspacebench",
+        "evaluation_revision": REVISION,
+        "task_revision": TASK_REVISION,
+        "workspace_revision": FILES_REVISION,
+    }.items():
+        if provenance.get(key) != value:
+            raise ValueError(f"Incompatible Workspace-Bench dataset manifest: {key}")
+    tasks = load_tasks(index, config.dataset.selection_path, config.experiment.task_num, workspacebench=True)
+    evidence = json.loads((result_dir / "evidence" / f"{config.agent.type}-runtime.json").read_text())
+    planned = []
+    for task in tasks:
+        assert task.metadata_path and task.standard_path
+        meta = json.loads(task.metadata_path.read_text())
+        lang, number = meta["language"], int(meta["absolute_id"])
+        if task.instance_id != f"wsb-{lang}-{number:04d}" or not task.standard_path.is_dir():
+            raise ValueError(f"Inconsistent prepared Workspace-Bench case {task.instance_id}")
+        planned.append(
+            {
+                "instance_id": task.instance_id,
+                "language": lang,
+                "metadata_path": str(task.metadata_path.resolve()),
+                "absolute_id": number,
+            }
+        )
+    atomic_write_json(
+        result_dir / "workspacebench.json",
+        {
+            "source": provenance,
+            "execution_environment": "host",
+            "evaluation_checkout": evidence["installation"]["evaluation_checkout"],
+            "tasks": planned,
+        },
+    )
+    return tuple(tasks)
+
+
+def _spreadsheet_paths(task: Task, metadata: dict) -> list[str]:
+    """Locate original task workbooks already present in the role workspace."""
+    if not any(Path(name.strip()).suffix.lower() == ".docx" for name in metadata["output_files"]):
+        return []
+    assert task.metadata_path and task.standard_path
+    task_dir = task.metadata_path.parent.resolve()
+    standard = task.standard_path.resolve()
+    originals: dict[str, list[Path]] = {}
+    for item in metadata.get("data_manifest", []):
+        source = (task_dir / item["stored_relpath"]).resolve()
+        name = Path(item.get("filename") or source.name).name
+        if Path(name).suffix.lower() == ".xlsx" and source.is_relative_to(task_dir) and source.is_file():
+            originals.setdefault(name, []).append(source)
+    if not originals:
+        return []
+    return sorted(
+        path.relative_to(standard).as_posix()
+        for path in standard.rglob("*")
+        if path.name in originals
+        and path.resolve().is_relative_to(standard)
+        and path.is_file()
+        and any(cmp(path, source, shallow=False) for source in originals[path.name])
+    )
+
+
+async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Path, session: str) -> AgentRunResult:
+    assert task.metadata_path and task.standard_path
+    meta = json.loads(task.metadata_path.read_text())
+    atomic_write_json(output / "metadata.json", {**meta, "__metadata_path": "/inputs/metadata.json"})
+    case = output / "official"
+    case.mkdir()
+    agent = config.agent
+    run_dir = output.parents[1]
+    manifest = json.loads((run_dir / "workspacebench.json").read_text())
+    evidence = json.loads((run_dir / "evidence/jiuwenswarm-runtime.json").read_text())
+    # Send the instruction, output contract, and source workbooks visible in the task workspace.
+    public = {key: meta[key] for key in ("task", "language", "file_system", "output_files")}
+    public["id"] = str(meta["absolute_id"])
+    payload = {
+        "agent": {**agent.model_dump(mode="json"), "executable": evidence["executable"]},
+        "task": public,
+        "model": config.backend.model,
+        "proxy": proxy,
+        "session_id": session,
+        "timeout": config.experiment.task_timeout_seconds,
+        "prompt_timeout": config.experiment.prompt_delivery_timeout_seconds,
+        "sandbox_python": evidence["installation"]["office_python"],
+        "office_python_packages": evidence["installation"]["office_python_packages"],
+        "input_spreadsheets": await asyncio.to_thread(_spreadsheet_paths, task, meta),
+    }
+    command = [
+        sys.executable,
+        "-m",
+        WORKER,
+        manifest["evaluation_checkout"],
+        str(case.resolve()),
+        str(task.standard_path.resolve()),
+    ]
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key in {"PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "PYTHONPATH"}
+    }
+    artifact = case / public["id"]
+    started_at, started = utc_now().isoformat(), time.monotonic()
+    timed_out = False
+    with (output / "worker.log").open("wb") as log:
+        proc = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.PIPE, stdout=log, stderr=log, env=environment, start_new_session=True
+        )
+        try:
+            await asyncio.wait_for(
+                proc.communicate(json.dumps(payload).encode()),
+                config.experiment.task_timeout_seconds + config.experiment.cleanup_timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            timed_out = True
+        finally:
+            if proc.returncode is None:
+                await _stop_host_worker(proc, config.experiment.cleanup_timeout_seconds)
+            workdir = artifact / "workdir"
+            if workdir.is_dir() and not workdir.is_symlink():
+                await asyncio.to_thread(shutil.rmtree, workdir)
+    if timed_out:
+        return AgentRunResult(
+            agent.type,
+            agent.profile,
+            termination_reason=TerminationReason.TIMEOUT,
+            instance_id=task.instance_id,
+            session_id=session,
+            started_at=started_at,
+            finished_at=utc_now().isoformat(),
+            duration_seconds=time.monotonic() - started,
+        )
+    if proc.returncode:
+        raise RuntimeError(f"Workspace-Bench worker exited {proc.returncode}. See {output / 'worker.log'}")
+    execution = json.loads((artifact / "agent.json").read_text())
+    status = execution["runnerStatus"]
+    reason = None
+    if status != "ok":
+        try:
+            reason = TerminationReason(execution.get("errorMessage"))
+        except ValueError:
+            reason = TerminationReason.TIMEOUT if status == "timeout" else TerminationReason.HARNESS_ERROR
+    elif missing := missing_deliverables(artifact / "output", meta["output_files"]):
+        logger.warning(
+            "Workspace-Bench task %s is missing valid deliverables: %s", task.instance_id, ", ".join(missing)
+        )
+        reason = TerminationReason.MISSING_DELIVERABLE
+    return AgentRunResult(
+        agent.type,
+        agent.profile,
+        outcome=AgentRunOutcome.FAILED if reason else AgentRunOutcome.COMPLETED,
+        termination_reason=reason,
+        instance_id=task.instance_id,
+        session_id=session,
+        started_at=started_at,
+        finished_at=utc_now().isoformat(),
+        duration_seconds=time.monotonic() - started,
+    )
+
+
+async def _stop_host_worker(process: asyncio.subprocess.Process, grace_seconds: float) -> None:
+    """Interrupt the official runner so the Jiuwen runtime can stop its services."""
+    import psutil
+
+    try:
+        children = psutil.Process(process.pid).children(recursive=True)
+        os.killpg(process.pid, signal.SIGINT)
+    except (ProcessLookupError, psutil.NoSuchProcess):
+        await process.wait()
+        return
+    try:
+        await asyncio.wait_for(process.wait(), grace_seconds)
+    except asyncio.TimeoutError:
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await process.wait()

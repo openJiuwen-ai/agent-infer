@@ -4,6 +4,8 @@
 Progress-TTL Agent 感知调度器。BenchKit 通过相同的 Request Proxy 记录两个实验组，避免观测路径差异。
 本指南同时介绍 SWE-bench Verified 精度评测，包括运行后自动评分。
 
+办公文件任务可使用 [Workspace-Bench Full 运行与评分指南](#workspace-bench-full)。
+
 ## 准备环境
 
 需要以下环境：
@@ -77,6 +79,96 @@ vllm bench serve --agentinfer run \
 `run` 默认只执行 Agent，保留任务提交、逐题日志和 `requests.jsonl`。镜像准备只补齐解题所需镜像，评分在汇总中标记为
 `skipped`。加 `--with-correctness` 时，Harbor 对每题运行官方评分，并在 `correctness.json` 记录奖励和覆盖率，
 执行中断时仍汇总已有奖励。两种模式都在测评计时前补齐所需镜像，并显示题目进度。
+
+## Workspace-Bench Full
+
+### 准备数据
+
+在 Linux 仓库根目录执行以下命令。准备阶段需要能访问 GitHub、Hugging Face，并安装 Git 和 unzip。
+两个语言版本的工作区压缩包合计约 38 GB，请同时为解压后的五种角色目录、标准副本及并发任务预留磁盘。
+英文和中文使用各自的原始文件名。
+
+```bash
+DATA=agentinfer/agentbench/data/workspacebench
+vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
+```
+
+已有指定提交的官方仓库时，给 prepare 添加 `--upstream-checkout /path/to/Workspace-Bench`。
+下载中断后可用相同参数继续。数据目录的 `manifest.json` 记录任务、工作区与官方评测代码的版本。
+每种语言各有 388 个实例，`task-lists/selected.txt` 默认选中 2、1 两个题号的英文和中文版本。
+全量运行将 `--selection-path` 指向 `task-lists/all.txt`。
+
+### 在宿主机运行 JiuwenSwarm
+
+Workspace-Bench 在 Linux 宿主机上通过 JiuwenSwarm 的 `agent.code.normal` 运行任务，模型端点为 `/v1/chat/completions`。
+
+和 SWE-bench、Terminal-Bench 一样，先用 `prepare` 准备可复用的输入。Workspace-Bench 按语言和角色保存完整的标准目录。
+每次 `run` 为各题复制一份可写工作目录，任务结束后收集交付物和轨迹，并清理副本。
+文件系统支持写时复制时会自动使用，否则复制文件内容。同角色的下一题仍从标准目录开始。
+
+激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
+`jiuwenswarm`、`jiuwenbox-server`、`bwrap` 和 `uv` 可用。Workspace-Bench 使用 `/usr` 下的系统 Python，
+在预检时自动准备独立环境，默认包含 `python-docx`、`pandas` 和 `openpyxl`。
+任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
+如需增减依赖，在运行配置的 `dataset.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
+同一解释器和依赖清单可复用已准备的环境。需要 LibreOffice 的题目仍使用宿主机提供的程序。
+Agent 直接调用读写文件和 Bash 工具，这些操作仍在 JiuwenBox 沙箱内执行。任务工具使用同一环境的 `python` 和 `pip`。
+对 Word 题，框架会提示工作区中与原始附件逐字节一致的 Excel 文件相对路径。
+如果工作簿把多行数据的使用范围声明为单个单元格，框架会在任务副本中修复范围声明。
+Agent 正常结束但指定交付物缺失或无效时，框架在剩余任务时限内补做一次。
+收集产物后，仍缺少有效交付物的任务记录为 `missing_deliverable`。
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml \
+  --base-url http://127.0.0.1:8000 --model YOUR_MODEL \
+  --result-dir results/wsb-jiuwen-host
+```
+
+默认从本地索引同级的 `upstream/` 加载固定版本的官方 runner。若 prepare 使用了外部 checkout，
+给 run 加上 `--workspacebench-checkout /path/to/Workspace-Bench`。需要评分时再准备下节的裁判镜像。
+
+### 独立评分与重评
+
+官方评分需要 Docker。使用准备阶段的官方 checkout 构建裁判镜像。如果用了外部 checkout，将 `WSB_UPSTREAM` 指向其路径。
+已有裁判镜像时，可通过 `AGENTBENCH_WORKSPACEBENCH_IMAGE` 指定。
+
+```bash
+WSB_UPSTREAM="${WSB_UPSTREAM:-$DATA/upstream}"
+docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
+docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
+```
+
+使用受信任的 Anthropic 兼容裁判服务。裁判可读取题目输入、模型交付物和操作记录。
+单独执行 `evaluate` 时，请保留结果目录中的 `manifest.json`。框架根据其中的 `config.dataset.name` 选择评分流程。
+
+```bash
+vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host
+```
+
+首次在终端运行时，命令提示输入裁判服务根地址、模型 ID 和 API key。密钥输入隐藏。
+配置以仅当前用户可读写的权限保存至 `~/.config/agentinfer/workspacebench-judge.yaml`，后续自动加载。
+设置了 `XDG_CONFIG_HOME` 时，配置使用该目录。已完整设置的 `JUDGE_BASE_URL`、`JUDGE_MODEL` 和
+`JUDGE_API_KEY` 优先于保存的配置，显式传入的 `--config` 优先级最高。
+
+真实 API key 由宿主机上的代理持有。裁判容器通过本题的代理调用配置的模型，宿主机需要能访问裁判服务。
+
+也可以给 `run` 添加 `--with-correctness`。两种方式均在性能采集结束后评分。
+自定义配置使用 `evaluate --config` 或 `run --evaluation-config`，字段与官方 judge YAML 对齐，包括 `baseUrl`、`model`、`apiKey`，可使用
+`${ENV_VAR}` 引用。可选的 `model_name` 用作结果文件名，`timeout_seconds` 控制每题裁判时限。
+
+| 产物 | 用途 |
+| --- | --- |
+| `requests.jsonl`、`summary.json` | 被测模型的请求和运行性能 |
+| `workspacebench.json` | 本次选题、数据来源、执行方式及对应环境 |
+| `tasks/<实例>/official/<题号>/output/` | 实际交付的文件和目录 |
+| 同目录的 `agent.json` 和 `raw/` | 官方执行轨迹及原生 Agent 日志 |
+| `evaluations/<评测ID>/correctness.json` | 分语言评分项通过率、覆盖率和逐题错误 |
+| 各评测实例下的 `rubrics_judge--*.json` | 官方逐项裁判证据 |
+
+每次重评创建独立评测目录，复用原始交付物。请保留准备好的原始输入数据。历史容器运行的产物使用清单记录的镜像重评。
+评分项通过率使用有效评分项作分母，覆盖率使用选中任务数作分母。裁判报错或缺少评分项时，命令返回非零并保留已评分任务的结果。
+[官方评测代码](https://github.com/OpenDataBox/Workspace-Bench/tree/3fbd0f1a136720fece86786545983e26642c3db2/evaluation)
 
 ## 运行一次冷启动对比
 
