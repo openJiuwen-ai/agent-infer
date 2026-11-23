@@ -31,7 +31,7 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 @pytest.fixture
-def source(tmp_path):
+def source(tmp_path, request):
     run = tmp_path / "source"
     write_run(run, completed=2, failed=1, status="failed")
     dataset = tmp_path / "dataset"
@@ -44,10 +44,11 @@ def source(tmp_path):
             "split": "test",
         },
     )
+    agent = getattr(request, "param", {"type": "dsh", "profile": "single"})
     manifest = json.loads((run / "manifest.json").read_bytes())
     manifest["config"] = {
         "dataset": {"name": "swebench_verified", "index_path": str(dataset / "instances.jsonl")},
-        "agent": {"type": "dsh", "profile": "single"},
+        "agent": agent,
         "backend": {"type": "vllm", "model": "org/model", "endpoint": "/v1/chat/completions"},
         "experiment": {"task_num": 3, "max_concurrency": 2},
     }
@@ -66,7 +67,7 @@ def source(tmp_path):
                 "schema_version": "1",
                 "instance_id": iid,
                 "session_id": str(i),
-                "agent": {"type": "dsh", "profile": "single"},
+                "agent": agent,
                 "outcome": outcome,
                 "termination_reason": None,
                 "duration_seconds": 1,
@@ -275,6 +276,37 @@ def test_confirmed_no_changes_is_empty_not_error(source, fake_harness):
     summary, _, _ = load_evaluation(output / "correctness.json")
     assert code == 0 and summary.counts.empty_patch == 1 and summary.counts.total == 2
     assert summary.counts.unresolved == 1
+
+
+@pytest.mark.parametrize("source", [{"type": "jiuwenswarm", "profile": "agent.code.normal"}], indirect=True)
+@pytest.mark.parametrize(
+    "has_patch,patch_bytes,export_error,expected",
+    [
+        (False, 0, False, "empty_patch"),
+        (True, 12, False, "error"),
+        (True, 0, False, "error"),
+        (False, 12, False, "error"),
+        (False, 0, True, "error"),
+    ],
+)
+def test_jiuwenswarm_missing_patch(source, fake_harness, has_patch, patch_bytes, export_error, expected):
+    iid = "astropy__astropy-0"
+    task = source / "tasks" / iid
+    (task / "model.patch").unlink()
+    update(task / "result.json", lambda d: d.update(has_patch=has_patch, patch_bytes=patch_bytes))
+    if export_error:
+        (task / "jiuwenswarm-patch-error.log").write_text("patch export failed")
+
+    output, code = runner.evaluate(source, config())
+    summary, _, results = load_evaluation(output / "correctness.json")
+    assert summary.counts.total == 2
+    assert results[iid]["status"] == expected
+    if expected == "empty_patch":
+        assert code == 0
+        assert (output / "inputs/patches" / f"{iid}.patch").read_bytes() == b""
+    else:
+        assert code == 1
+        assert results[iid]["reason"] == "input_error: missing_artifact"
 
 
 @pytest.mark.parametrize("fault", ["missing", "corrupt", "not_a_boolean"])
@@ -733,11 +765,29 @@ def test_optional_config_defaults_and_relative_interpreter(tmp_path):
     assert load_evaluation_config(config) == load_evaluation_config()
 
 
-def test_optional_config_still_rejects_unknown_fields(tmp_path):
+@pytest.mark.parametrize(
+    ("manifest", "error"),
+    [
+        (None, "Run manifest not found"),
+        ({"config": {"dataset": {}}}, "config.dataset.name"),
+        ({"config": {"dataset": None}}, "config.dataset.name"),
+        ({"config": {"dataset": {"name": ""}}}, "config.dataset.name"),
+    ],
+)
+def test_evaluate_requires_dataset_in_run_manifest(tmp_path, caplog, manifest, error):
+    path = tmp_path / "manifest.json"
+    if manifest is not None:
+        atomic_write_json(path, manifest)
+    assert main(["evaluate", "--result-path", str(tmp_path)]) == 1
+    assert str(path) in caplog.text
+    assert error in caplog.text
+
+
+def test_optional_config_still_rejects_unknown_fields(tmp_path, source):
     config = tmp_path / "evaluation.yaml"
     config.write_text("unknown_setting: true\n")
     with pytest.raises(SystemExit) as exc:
-        main(["evaluate", "--result-path", str(tmp_path), "--config", str(config)])
+        main(["evaluate", "--result-path", str(source), "--config", str(config)])
     assert exc.value.code == 2
 
 
