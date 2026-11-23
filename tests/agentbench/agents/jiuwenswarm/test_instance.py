@@ -61,6 +61,29 @@ def _write_minimal_config(instance: JiuwenInstance) -> None:
     )
 
 
+def test_workspacebench_python_is_mounted_read_only_and_selected_on_path(tmp_path: Path) -> None:
+    instance = _instance(tmp_path)
+    instance.artifact_dir.mkdir()
+    instance.sandbox_python = tmp_path / "office"
+    instance.sandbox_python.mkdir()
+
+    instance._write_jiuwenbox_policy()
+
+    policy = yaml.safe_load(instance.jiuwenbox_policy_path.read_text())
+    assert policy["environment"]["PATH"].split(":")[0] == "/agentbench-office/bin"
+    assert {
+        "host_path": str(instance.sandbox_python),
+        "sandbox_path": "/agentbench-office",
+        "mode": "ro",
+    } in policy["filesystem_policy"]["bind_mounts"]
+    assert "/agentbench-office" not in policy["filesystem_policy"]["read_write"]
+    _write_minimal_config(instance)
+    instance._configure()
+    config = yaml.safe_load(instance.config_path.read_text())
+    assert config["progressive_tool_enabled"] is False
+    assert config["progressive_tool_optimize"] is False
+
+
 def test_task_config_uses_identity_provider_and_disables_permissions(tmp_path: Path) -> None:
     instance = _instance(tmp_path)
     _write_minimal_config(instance)

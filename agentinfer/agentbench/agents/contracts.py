@@ -42,6 +42,7 @@ class TerminationReason(str, Enum):
     IDLE_AFTER_PATCH = "idle_after_patch"
     PROMPT_SUBMISSION_FAILED = "prompt_submission_failed"
     INTERRUPTED = "interrupted"
+    MISSING_DELIVERABLE = "missing_deliverable"
     HARNESS_ERROR = "harness_error"
     CANCELLED = "cancelled"
 

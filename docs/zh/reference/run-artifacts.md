@@ -45,6 +45,13 @@ BenchKit 将每次运行写入一个全新的结果目录。原始请求事实�
 
 `compare` 只读取已完成且兼容的摘要。未完成、错误配对或模式不兼容的基线和候选摘要会被拒绝。
 
+## Workspace-Bench
+
+`workspacebench.json` 记录选题、数据源版本和执行环境。每个 `tasks/<instance_id>/` 保存 `worker.log`，
+并在 `official/<id>/` 下保存已收集的 `output/`、`agent.json` 和原生 `raw/` 轨迹。
+每次评分在输出目录（默认 `evaluations/<id>/`）写入 `correctness.json`，已评分任务的逐项证据位于
+`<instance_id>/rubrics_judge--<model_name>.json`。
+
 ## `evidence/`
 
 | 文件 | 内容 |
