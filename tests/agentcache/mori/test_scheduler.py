@@ -482,7 +482,7 @@ def test_decode_capacity_with_a_free_page_per_request(cache, pending):
     count = cache.device.free_uncached()
     assert count > 0
     requests = [_request(str(index), (), 17) for index in range(count)]
-    assert scheduler._prepare_decode(requests) is not pending
+    assert scheduler._prepare_decode(requests) == ([] if pending else requests)
     assert cache.device.free_uncached() == count
 
 
@@ -555,6 +555,100 @@ def test_decode_retracts_smallest_output_before_constructing_native_batch(cache)
     assert list(waiting) == [waiter, new]
     assert preempted == [new]
     assert evictions == [3, 3]
+
+
+@pytest.mark.parametrize("fence", ["deferred_free", "inflight_victim"])
+def test_decode_advances_only_private_peers_until_native_fence_retires(text_scheduler, cache, fence):
+    from collections import deque
+
+    import torch
+    from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
+
+    from agentinfer.agentcache.mori.hiradix import HiRadix
+    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+
+    spec = FullAttentionSpec(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
+    config = KVCacheConfig(16, [], [KVCacheGroupSpec(["layer"], spec)])
+    with mori_block_pool_constructor():
+        manager = MoriKVCacheManager(config, max_model_len=256, scheduler_block_size=16, hash_block_size=16)
+    gpu = manager.block_pool
+    tree = manager.hiradix = HiRadix(gpu, cache.host.pool, 16)
+    gpu.bind_hiradix_index(tree.device, authoritative=True)
+    _test_controller(tree)
+    manager.mori_batch_loads = True
+
+    scheduler = text_scheduler
+    scheduler.kv_cache_manager = manager
+    scheduler.max_model_len = 256
+    scheduler.current_step = 4
+    scheduler.num_sampled_tokens_per_step = 1
+    scheduler.use_pp = False
+    scheduler.defer_block_free = True
+    scheduler.processed_step_seq = 2
+    scheduler.sched_step_seq = 3
+    scheduler.deferred_frees = deque()
+    scheduler.aux_output_connector = None
+    scheduler.requires_kv_delivery = False
+    scheduler.encoder_cache_manager.free = lambda _: None
+    del scheduler._update_after_schedule
+
+    def running(name, prompt, outputs, pending=1):
+        req = _request(name, (len(scheduler.running) + 1,), prompt, max_tokens=32)
+        assert manager.allocate_slots(req, prompt, delay_cache_blocks=True) is not None
+        req.status = RequestStatus.RUNNING
+        req.num_computed_tokens = prompt
+        manager.cache_blocks(req, prompt)
+        req.append_output_token_ids(list(range(outputs)))
+        position = req.num_tokens - pending
+        if position > prompt:
+            assert manager.allocate_slots(req, position - prompt, num_lookahead_tokens=0) is not None
+        req.num_computed_tokens = position
+        scheduler.running.append(req)
+        scheduler.requests[name] = req
+        return req
+
+    victim = running("victim", 18, 1)  # Would fit a private slot, but comes first for retraction.
+    running("needs-page", 15, 2)
+    peer = running("peer", 16, 3)
+    shared = running("shared", 16, 3)
+    running("two-tokens", 16, 4, pending=2)
+    # A second owner keeps the published prefix resident after victim retraction.
+    gpu.touch([manager.get_blocks(victim.request_id).blocks[0][0], manager.get_blocks(shared.request_id).blocks[0][-1]])
+    occupied = gpu.get_new_blocks(tree.device.free_uncached())
+    if fence == "deferred_free":
+        scheduler._free_cow_retained_blocks(occupied[:1], 3)
+    else:
+        victim.last_sched_seq = 3
+    assert manager._has_private_decode_slot(victim) and manager._has_private_decode_slot(peer)
+    assert not manager._has_private_decode_slot(shared)
+
+    def schedule():
+        return scheduler._schedule_batch([], scheduler.running.copy(), [], [], False)[0]
+
+    def physical_state():
+        return [block.ref_cnt for block in gpu.blocks], [manager.get_block_ids(r.request_id) for r in scheduler.running]
+
+    before = physical_state()
+    scheduler.num_lookahead_tokens = 1
+    assert not schedule().num_scheduled_tokens
+    scheduler.num_lookahead_tokens = 0
+    for _ in range(2):
+        output = schedule()
+        assert output.num_scheduled_tokens == {"peer": 1}
+        assert output.scheduled_cached_reqs.req_ids == ["peer"]
+        assert not output.kv_cache_block_copies and physical_state() == before
+        assert victim.last_sched_seq <= 3 and peer.last_sched_seq > 3
+        peer.append_output_token_ids(42)
+
+    scheduler.processed_step_seq = 3
+    scheduler._drain_deferred_frees()
+    output = schedule()
+    assert "needs-page" in output.num_scheduled_tokens
+    if fence == "deferred_free":
+        assert "victim" in output.num_scheduled_tokens and not scheduler.waiting
+    else:
+        assert list(scheduler.waiting) == [victim] and output.preempted_req_ids == {"victim"}
+    assert not scheduler.failed_decodes
 
 
 def test_decode_aborts_last_request_when_no_page_can_be_reclaimed(cache, step_without_worker):

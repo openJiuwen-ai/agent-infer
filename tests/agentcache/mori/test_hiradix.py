@@ -13,7 +13,7 @@ except ImportError:
 from vllm.v1.core.kv_cache_utils import BlockHash, make_block_hash_with_group_id
 
 from agentinfer.agentcache.mori.offload import MoriHiCacheController
-from tests.agentcache.mori.helpers import _request, backup, insert, key
+from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu")
@@ -239,6 +239,30 @@ def test_partial_match_touches_unmatched_suffix_before_splitting(cache):
     # Five uncached blocks are allocated first, then the other edge is
     # older than the suffix of the just-accessed compressed edge.
     assert cache.device.plan(6)[-1] == [other.block_id]
+
+
+def test_hbm_ancestor_survives_failed_writeback_of_child_edge(cache):
+    gpu, host = cache.device.pool, cache.host.pool
+    gpu.bind_hiradix_index(cache.device, authoritative=True)
+    host.bind_hiradix_index(cache.host, authoritative=True)
+    blocks = insert(cache, [1, 2, 3, 4])
+    keys = [key(i) for i in (1, 2, 3, 4)]
+    cache.match(keys[:1])
+    cache.match(keys[:3])
+    gpu.get_new_blocks(cache.device.free_uncached())
+    host.get_new_blocks(cache.host.free_uncached() - 2)
+    controller = _test_controller(cache)
+    controller._in_flight_store_gpu_blocks = set()
+    controller.enable_kv_cache_events = False
+    controller.inline_eviction_writeback = lambda gpu_ids, cpu_ids: None
+
+    # The last page fits in RAM. Its two-page parent cannot use the single
+    # remaining slot, so the rootward one-page edge must stay in HBM too.
+    assert cache.stage_evictions(4, frozenset()) is None
+    device, backed = cache.match(keys)
+    assert device == blocks[:3]
+    assert [cache.host.by_id[block.block_id].key for block in backed] == keys[3:]
+    assert cache.host.free_uncached() == 1
 
 
 def test_inserting_branch_refreshes_old_suffix_before_splitting(cache):

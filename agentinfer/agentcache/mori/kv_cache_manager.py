@@ -276,6 +276,10 @@ class MoriKVCacheManager(KVCacheManager):
             del self._eviction_stores[request_id]
         if count == 0 or count + reserved > self.block_pool.get_num_free_blocks():
             return False
+        # Native demand includes idle prefix hits. If even that upper bound
+        # fits in unused HBM, allocating cannot evict any matched page.
+        if count <= tree.device.free_uncached():
+            return False
         protected = frozenset(
             block.block_id for group in hits for block in group if not block.is_null and not block.ref_cnt
         )

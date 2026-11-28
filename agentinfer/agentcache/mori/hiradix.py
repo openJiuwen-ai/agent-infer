@@ -16,7 +16,7 @@ from vllm.logger import init_logger
 from agentinfer.agentcache.mori.programs import CacheClass, MoriProgramRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from vllm.config import VllmConfig
     from vllm.v1.core.kv_cache_utils import BlockHashWithGroupId, KVCacheBlock
@@ -154,27 +154,23 @@ class HiRadix:
         first_store = controller.writeback_queue_position()
         retired = controller.inline_retired_writeback is not None
         loading = {block.block_id for block in self._loading.values()} if retired else set()
-        blocked = set(protected)
-        reclaimed = 0
-        # As in HiRadix, reclaim the entire demand when it does not fit.
-        while reclaimed < count:
-            last_reclaimed = reclaimed
-            for group in self.device.plan(count - reclaimed, blocked, include_uncached=False):
-                # Check native readiness before staging takes its own pin.
-                if retired and any(
-                    block_id in loading
-                    or block_id not in self.device.ready
-                    or block_id not in self.device.by_id
-                    or not self.device.pool.is_idle_cached_block(block_id)
-                    for block_id in group
-                ):
-                    retired = False
-                staged, skipped = self._demote_device_edge(group, protected_host)
-                pending.extend(staged)
-                blocked.update(skipped)
-            reclaimed = self.device.free_uncached() - free_before + len(pending)
-            if reclaimed == last_reclaimed:
-                break
+
+        def demote(group: list[int]) -> int:
+            nonlocal retired
+            # Check native readiness before staging takes its own pin.
+            if retired and any(
+                block_id in loading
+                or block_id not in self.device.ready
+                or block_id not in self.device.by_id
+                or not self.device.pool.is_idle_cached_block(block_id)
+                for block_id in group
+            ):
+                retired = False
+            staged, skipped = self._demote_device_edge(group, protected_host)
+            pending.extend(staged)
+            return len(group) - len(skipped)
+
+        self.device.visit_eviction_edges(count, protected, demote)
         if pending and controller.flush_inline_writeback(first_store, pending, retired=retired):
             pending.clear()
         return tuple(pending) if pending or self.device.free_uncached() >= count + reserved_hbm else None
@@ -211,16 +207,18 @@ class HiRadix:
 
         # Host exhaustion permits dropping an unbacked leaf, but the logical
         # path to a backed descendant must remain addressable.
-        skip = set()
+        skip: set[int] = set()
         staged_ids = set(staged)
         for block_id in group:
             if block_id in staged_ids:
                 continue
             page = self.device.by_id[block_id]
-            if page.host or len(page.device) > 1 or not page.children:
+            if not skip and (page.host or len(page.device) > 1 or not page.children):
                 pool.evict_blocks({block_id})
             else:
                 skip.add(block_id)
+        if skip and by_page and not destinations:
+            logger.info_once("MORI keeps an HBM edge because its writeback could not reserve enough Host pages")
         return staged, skip
 
     def _reserve_host_pages(self, count: int, protected: frozenset[int]) -> list[KVCacheBlock]:
@@ -774,13 +772,23 @@ class _TierIndex:
         if remaining <= 0:
             return groups
 
+        def collect(edge: list[int]) -> int:
+            groups.append(edge)
+            return len(edge)
+
+        self.visit_eviction_edges(remaining, protected, collect)
+        return groups
+
+    def visit_eviction_edges(self, count: int, protected: frozenset[int], visit: Callable[[list[int]], int]) -> None:
+        """Promote a parent only after all its children are removed or queued for writeback."""
         heap = [(self._priority(page), page.key, page) for page in self.leaves]
         heapify(heap)
-        removed: dict[RadixNode, int] = {}
-        while heap and remaining > 0:
+        children_left: dict[RadixNode, int] = {}
+        while heap and count > 0:
             _, _, leaf = heappop(heap)
             page = leaf
             edge = []
+            promote = None
             while page.parent is not None:
                 if self.host and page in self.tree._loading:
                     break
@@ -795,17 +803,21 @@ class _TierIndex:
                     break
                 parent = page.parent
                 child_count = len(parent.children) if self.host else parent.device_children
-                removed[parent] = removed.get(parent, 0) + 1
+                if not self.replicas(parent) or (self.host and parent.device):
+                    break
+                if parent.boundary or child_count > 1 or parent in children_left:
+                    children_left.setdefault(parent, child_count)
+                    promote = parent
+                    break
                 page = parent
-                if removed[parent] < child_count or not self.replicas(parent) or (self.host and parent.device):
-                    break
-                if parent.boundary or child_count > 1:
-                    heappush(heap, (self._priority(parent), parent.key, parent))
-                    break
-            if edge:
-                groups.append(edge)
-                remaining -= len(edge)
-        return groups
+            if not edge:
+                continue
+            removed = visit(edge)
+            count -= removed
+            if promote is not None and removed == len(edge):
+                children_left[promote] -= 1
+                if children_left[promote] == 0:
+                    heappush(heap, (self._priority(promote), promote.key, promote))
 
     def free_uncached(self) -> int:
         return len(self.unused)

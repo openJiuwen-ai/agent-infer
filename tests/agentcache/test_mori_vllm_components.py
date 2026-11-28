@@ -187,11 +187,14 @@ def test_waiting_allocation_counts_protected_prefix_hits_and_waits_once():
     manager.block_pool = SimpleNamespace(get_num_free_blocks=lambda: 10)
     manager._eviction_stores = {}
     tree = manager.hiradix = SimpleNamespace(
+        device=SimpleNamespace(free_uncached=lambda: 2),
         stage_evictions=Mock(side_effect=[(2, 3), ()]),
         eviction_blocks_pending=Mock(side_effect=[True, False]),
     )
     hits = ([SimpleNamespace(block_id=1, ref_cnt=0, is_null=False)],)
 
+    assert not manager._preserve_evictions("request", 2, hits, reserved=1)
+    tree.stage_evictions.assert_not_called()
     assert not manager._preserve_evictions("request", 10, hits, reserved=1)
     assert manager._preserve_evictions("request", 4, hits, reserved=1)
     assert manager._preserve_evictions("request", 4, hits, reserved=1)

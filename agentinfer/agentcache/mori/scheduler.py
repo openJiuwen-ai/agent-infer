@@ -414,34 +414,45 @@ class MoriScheduler(Scheduler):
         page_size = self.tree_cache.page_size
         return sum(request.num_computed_tokens % page_size == 0 for request in requests)
 
-    def _prepare_decode(self, decode) -> bool:
-        """Evict for the complete decode batch before native slot allocation."""
+    def _prepare_decode(self, decode: list[Request]) -> list[Request]:
+        """Reserve decode pages and return the requests that can safely advance."""
         if not self.dense_kv:
-            return True
+            return decode
         tree = self.tree_cache
         tier = tree.device
         # A dense non-speculative decode needs at most one new page per
         # request. Actual slot allocation still checks each request below.
         if len(decode) <= tier.free_uncached():
-            return not tree.evictions_pending()
+            return [] if tree.evictions_pending() else decode
         eligible = self._decode_requests(decode)
         needed = self._decode_pages(eligible)
         if not self._reserve_device_pages(needed):
-            return False
+            return []
         if needed <= tier.free_uncached():
-            return self._reserve_device_pages(len(eligible))
-        if self.deferred_frees:
-            return False
+            return decode if self._reserve_device_pages(len(eligible)) else []
 
         decode.sort(key=lambda request: (request.num_output_tokens, -request.num_prompt_tokens), reverse=True)
         timestamp = monotonic()
         while needed > tier.free_uncached():
             victim = decode[-1]
-            if not self._request_blocks_can_be_freed(victim):
-                return False
+            if self.deferred_frees or not self._request_blocks_can_be_freed(victim):
+                # Keep the planned victim off the next forward so its last
+                # write can retire. Other decodes may use their private KV
+                # slot without allocating a page or triggering copy-on-write.
+                manager = self.kv_cache_manager
+                if self.num_lookahead_tokens or not manager.mori_batch_loads:
+                    return []
+                return [
+                    request
+                    for request in eligible
+                    if request is not victim
+                    and request.status == RequestStatus.RUNNING
+                    and request.num_tokens + request.num_output_placeholders == request.num_computed_tokens + 1
+                    and manager._has_private_decode_slot(request)
+                ]
             if len(decode) == 1:
                 self.failed_decodes.add(victim.request_id)
-                return False
+                return []
             decode.pop()
             self.running.remove(victim)
             self._preempt_request(victim, timestamp, drop_stale_output=self.requires_kv_delivery)
@@ -457,8 +468,8 @@ class MoriScheduler(Scheduler):
             # separate current-step check then sees the resulting leaf set.
             future = cdiv(_RETRACT_DECODE_STEPS * len(decode), self.tree_cache.page_size)
             if not self._reserve_device_pages(future) or not self._reserve_device_pages(needed):
-                return False
-        return self._reserve_device_pages(len(eligible))
+                return []
+        return decode if self._reserve_device_pages(len(eligible)) else []
 
     def _finish_failed_decodes(self, outputs) -> None:
         if not self.failed_decodes:
@@ -518,8 +529,7 @@ class MoriScheduler(Scheduler):
                     # Async prefill can have staged a transfer even when it
                     # committed no compute. Decode can still use free pages
                     # without reallocating pinned blocks or preempting a peer.
-                    pending = tree.evictions_pending()
-                    ready = decode if not pending and self._prepare_decode(decode) else []
+                    ready = [] if tree.evictions_pending() else self._prepare_decode(decode)
                     pending = tree.evictions_pending()
                     if pending:
                         ready = self._decode_requests(decode)
