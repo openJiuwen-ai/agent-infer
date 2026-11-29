@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import uuid
 from collections.abc import Iterable
@@ -25,6 +26,9 @@ from .timing import (
 )
 from .unified_trace_ir import PromptReference, UnifiedTraceIR
 
+logger = logging.getLogger(__name__)
+
+LARGE_IDLE_GAP_WARNING_SECONDS = 300.0
 ContextMode = Literal["none", "independent", "append", "trim", "reset"]
 _CONTEXT_FREE_PROMPT_KINDS = frozenset({"lead_title", "lead_name"})
 
@@ -460,6 +464,10 @@ def _workload_config(config: ReplayBenchConfig, planner_version: str) -> dict[st
     replay.pop("trace_path", None)
     if config.replay.trace_type != "agentX":
         replay.pop("max_inflight_requests", None)
+    if config.replay.trace_gap_scale is None:
+        replay.pop("trace_gap_scale", None)
+    if config.replay.max_replay_idle_seconds is None:
+        replay.pop("max_replay_idle_seconds", None)
     return {
         "task_num": config.experiment.task_num,
         "max_concurrency": config.experiment.max_concurrency,
@@ -520,6 +528,7 @@ def _task_plan(
     sampled: SampledSession,
     interval_model: IntervalModel,
 ) -> ReplayTaskPlan:
+    task_id = f"replay-{sampled.task_index:06d}"
     requests = _required_requests(sampled.source)
     token_targets = {request.key: (request.input_tokens, request.output_tokens) for request in requests}
     nodes: list[ReplayPlanNode] = []
@@ -532,12 +541,33 @@ def _task_plan(
         planned_input_tokens, planned_output_tokens = token_targets[request.key]
         if config.replay.prompt_shape == "agentX_snapshot" and planned_output_tokens == 0:
             planned_output_tokens = 1
+        runtime_request_id = _runtime_request_id(
+            sampled.runtime_session_id,
+            request.key,
+        )
+        interval = effective_interval_seconds(
+            config.replay,
+            request,
+            interval_model,
+            sampled.runtime_session_id,
+        )
+        if interval > LARGE_IDLE_GAP_WARNING_SECONDS:
+            node_label = "request" if request.replay_kind == "request" else "timing_dependency"
+            logger.warning(
+                "Replay planned idle gap %.1fs before %s %s "
+                "(source_key=%s task_id=%s session_id=%s dependency_kind=%s); "
+                "set replay.trace_gap_scale or replay.max_replay_idle_seconds to scale or cap long idle gaps",
+                interval,
+                node_label,
+                runtime_request_id,
+                request.key,
+                task_id,
+                sampled.runtime_session_id,
+                request.dependency_kind,
+            )
         nodes.append(
             ReplayPlanNode(
-                runtime_request_id=_runtime_request_id(
-                    sampled.runtime_session_id,
-                    request.key,
-                ),
+                runtime_request_id=runtime_request_id,
                 source_key=request.key,
                 source_status=request.historical_status,
                 prompt_recipe_key=request.prompt_recipe_key,
@@ -550,12 +580,7 @@ def _task_plan(
                 send_after=request.send_after,
                 context_after=context_after,
                 context_mode=context_mode,
-                effective_interval_seconds=effective_interval_seconds(
-                    config.replay,
-                    request,
-                    interval_model,
-                    sampled.runtime_session_id,
-                ),
+                effective_interval_seconds=interval,
                 effective_duration_seconds=(
                     (request.finished_at - request.started_at).total_seconds()
                     if request.replay_kind == "timing_dependency"
@@ -581,7 +606,7 @@ def _task_plan(
             )
         )
     return ReplayTaskPlan(
-        task_id=f"replay-{sampled.task_index:06d}",
+        task_id=task_id,
         task_index=sampled.task_index,
         sample_ordinal=sampled.sample_ordinal,
         runtime_session_id=sampled.runtime_session_id,

@@ -152,8 +152,10 @@ vllm bench serve --agentinfer replay --help
 | `--api-key-env NAME` | 环境变量名 | `backend.api_key_env` |
 | `--trace-type NAME` | `agentinfer`、`inferact_codex_swebenchpro`、`agentX` 或 `tracelab` | `replay.trace_type` |
 | `--trace-path PATH` | 文件路径；省略时使用对应默认数据集 | `replay.trace_path` |
-| `--trace-same-agent-gap-scale FLOAT` | `>= 0` | `replay.trace_same_agent_gap_scale` |
+| `--trace-same-agent-gap-scale FLOAT` | `>= 0`（仅同 Agent 间隔） | `replay.trace_same_agent_gap_scale` |
 | `--trace-same-agent-gap-offset-seconds FLOAT` | 有符号秒 | `replay.trace_same_agent_gap_offset_seconds` |
+| `--trace-gap-scale FLOAT` | `>= 0`（所有历史 trace 间隔） | `replay.trace_gap_scale` |
+| `--max-replay-idle-seconds FLOAT` | 秒，`>= 0` | `replay.max_replay_idle_seconds` |
 | `--interval-mode NAME` | `trace` 或 `lognormal` | `replay.interval_mode` |
 | `--sample-seed INT` | 整数 | `replay.sample_seed` |
 | `--prompt-transport NAME` | `auto`、`chat_text` 或 `completion_token_ids` | `replay.prompt_transport` |

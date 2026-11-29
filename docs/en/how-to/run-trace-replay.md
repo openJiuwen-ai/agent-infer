@@ -135,6 +135,9 @@ are sent to `/v1/completions`. The backend must stream output token IDs and usag
 | `replay.trace_type: tracelab` | Normalized, uncompressed JSONL; a null `trace_path` downloads and extracts the first `task_num` complete sessions. Automatically selects `tracelab_synthetic`. Requires zero calibration tolerance; uses token IDs through `/v1/completions` on the configured vLLM service. |
 | `replay.trace_type: agentX` | Nested session JSONL with 64-token local hash blocks; uses complete token-ID snapshots and `/v1/completions`. Source requests with `out=0` generate one token during Replay. |
 | `replay.interval_mode` | `trace` preserves historical intervals; `lognormal` generates configured intervals. |
+| `replay.trace_same_agent_gap_scale` | Scales historical completion-to-next-start gaps only for `same_agent` edges (`>= 0`, default `1.0`); does not scale cross-agent gaps. |
+| `replay.trace_gap_scale` | Optional scale factor (`>= 0`, default `null`) applied to all historical trace gaps regardless of `dependency_kind`; multiplies `trace_same_agent_gap_scale` on same-agent trace edges. |
+| `replay.max_replay_idle_seconds` | Optional upper bound in seconds (`>= 0`, default `null`) on any single planned replay idle gap across both `trace` and `lognormal` modes. |
 | `replay.sample_seed` | Reproducible session selection and backend sampling seed. |
 | `replay.context_adjustment_mode` | Controls generic synthetic prompt calibration; TraceLab uses the token prefix rule above. |
 | `experiment.task_timeout_seconds` | Per-session timeout; `null` disables it. |
@@ -160,7 +163,15 @@ the AgentX YAML; an explicit zero remains valid when serialized configurations a
 
 The source's `t` and `api_time` infer the most recently completed scheduling
 predecessor. This is a timing relationship, not proof of parent/child causality;
-subagent identity is retained while `blocks_parent` is false. The converter
+subagent identity is retained while `blocks_parent` is false. Because AgentX
+interleaves lead and subagent turns, transitions across agent scopes carry
+`dependency_kind != "same_agent"` and are not scaled by
+`replay.trace_same_agent_gap_scale` alone. Set `replay.trace_gap_scale` (for
+example `0.0`) to scale all historical trace gaps regardless of
+`dependency_kind`, or set `replay.max_replay_idle_seconds` to cap any single
+planned idle gap so one long source pause cannot stall a replay session for
+hours. Plan construction logs a warning whenever a planned idle gap exceeds
+300 seconds. The converter
 keeps zero-output records for coverage; planning maps their output target to one
 token for Backend execution and exact response validation. The source output count
 remains zero in analysis. Set the Backend context limit high enough for the selected

@@ -134,7 +134,12 @@ TraceLab 的处理顺序如下：
 
 TraceLab 从 `timing_events` 推导每轮的输入就绪时间和输出结束时间。`interval_mode: trace` 使用前一轮
 输出结束到下一轮输入就绪之间的间隔，再应用
-`max(0, source_gap * trace_same_agent_gap_scale + trace_same_agent_gap_offset_seconds)`。如果需要间隔的后续
+`max(0, source_gap * trace_same_agent_gap_scale + trace_same_agent_gap_offset_seconds)`。
+注意 `trace_same_agent_gap_scale` 仅缩放同 Agent（`dependency_kind == "same_agent"`）的历史间隔，不覆
+盖跨 Agent 间隔；如需按统一比例缩放所有历史 trace 间隔（含跨 Agent 与延迟根请求），请设置
+`trace_gap_scale`（对同 Agent trace 间隔会与 `trace_same_agent_gap_scale` 相乘后再叠加偏移）。此外，
+可设置 `max_replay_idle_seconds` 对任意单条计划空闲间隔施加秒级上限（同时适用于 `trace` 与
+`lognormal` 模式）。规划阶段遇到超过 300 秒的单条计划空闲间隔时会输出告警日志。如果需要间隔的后续
 round 无法得到有效 gap（包括缺少可用时间事件或出现负的源间隔），规划会失败。
 
 `interval_mode: lognormal` 不使用历史间隔，而是根据配置的 `p50_seconds`、`p95_seconds` 和
@@ -195,6 +200,9 @@ Replay 同时设置 `max_tokens` 和 `min_tokens` 为源 trace 的输出目标�
 | `replay.trace_type: tracelab` | 归一化、未压缩的 JSONL；`trace_path: null` 时自动下载并提取前 `task_num` 个完整 Session。自动选择 `tracelab_synthetic`，要求零校准容差。配置中的 Backend endpoint 为 `/v1/chat/completions`，实际 token 请求使用同一服务的 `/v1/completions`。 |
 | `replay.trace_type: agentX` | 输入为嵌套 Session JSONL；使用完整 hash 块配方和 `/v1/completions` token ID 请求。源请求的 `out=0` 在回放执行时生成 1 个 token。 |
 | `replay.interval_mode` | `trace` 保留历史间隔，`lognormal` 按配置的分布生成间隔。 |
+| `replay.trace_same_agent_gap_scale` | 仅缩放同 Agent（`same_agent`）历史完成到下次开始的间隔（`>= 0`，默认 `1.0`），不覆盖跨 Agent 间隔。 |
+| `replay.trace_gap_scale` | 可选全局历史间隔缩放系数（`>= 0`，默认 `null`），对所有 `dependency_kind` 的历史 trace 间隔生效；同 Agent trace 间隔上与 `trace_same_agent_gap_scale` 相乘。 |
+| `replay.max_replay_idle_seconds` | 可选的单条计划空闲间隔上限（秒，`>= 0`，默认 `null`），同时适用于 `trace` 与 `lognormal` 模式。 |
 | `replay.sample_seed` | 可重复的会话抽样、间隔抽样和后端采样 seed。 |
 | `replay.context_adjustment_mode` | 非 TraceLab 合成 Prompt 的上下文校准策略；TraceLab 使用上述 token 前缀规则。 |
 | `experiment.task_num` | 必填正整数；Runtime Session 数，也是默认数据源最多截取的完整源 Session/记录数。 |
@@ -218,7 +226,11 @@ AgentX 要求 `prompt_calibration_tolerance_tokens=0`。默认值已是 `0`，Ag
 序列化配置再次加载时，显式的 `0` 仍然有效。
 
 转换器用 `t`、`api_time` 推断开始前最近完成的调度前驱。该关系只是时间推断，不代表已恢复父子因果；
-子 agent 身份仍会传递，`blocks_parent` 设为 false。转换结果保留零输出请求；规划时将其执行输出目标
+子 agent 身份仍会传递，`blocks_parent` 设为 false。由于 AgentX 在主 agent 与子 agent 之间交替执行，
+跨 agent 边界的边属于 `dependency_kind != "same_agent"`，仅设置 `replay.trace_same_agent_gap_scale`
+不会缩放这类间隔。可通过 `replay.trace_gap_scale`（例如 `0.0`）缩放所有 `dependency_kind` 的历史
+trace 间隔，或通过 `replay.max_replay_idle_seconds` 限制单条计划空闲等待时长，避免单条长停顿阻塞整个
+会话数小时；规划阶段对超过 300 秒的单条计划空闲间隔会输出告警日志。转换结果保留零输出请求；规划时将其执行输出目标
 映射为 1 个 token，发送请求和响应校验均使用该目标，分析产物中的来源输出数量仍为 0。
 后端上下文窗口必须容纳选中请求的输入与规划输出目标。
 `replay.max_inflight_requests` 限制每个 Runtime Session 同时在途的 AgentX 请求数。
