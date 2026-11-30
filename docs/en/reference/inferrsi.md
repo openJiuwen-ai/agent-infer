@@ -14,6 +14,19 @@
   from the repository-root `.github/workflows/`; the nested workflows remain source reference material.
 - Root pre-commit hooks exclude this snapshot to preserve upstream formatting. Use InferRSI's own checks below.
 
+### Local patches
+
+A small patch is carried on top of the snapshot until it lands in
+[InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI); the next snapshot sync would
+overwrite it, so re-apply or drop it then:
+
+- `apps/host/targets/git.py` — `repository_identity(repo, exclude=...)` resolves both the exclude root
+  and each untracked candidate (a cyclic symlink is left unexcluded and hashed as its target text), so
+  an exclude root named through a symlink filters the same output as the directory it points at.
+  Covered by `tests/apps/test_runtime.py::RuntimeTests.test_exclude_reached_through_a_symlink_covers_its_target`,
+  `test_exclude_does_not_swallow_a_sibling_of_the_symlink_target` and
+  `test_exclude_tolerates_an_untracked_symlink_loop`.
+
 ## Installation and local checks
 
 Use Python 3.10 or later. `setuptools-scm` normally derives the version from InferRSI's own Git tags.

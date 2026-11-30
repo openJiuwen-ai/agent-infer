@@ -493,6 +493,71 @@ class RuntimeTests(unittest.TestCase):
             storage_locations(args, self.root / "trial", require_source=False)
         self.assertFalse((home / "hf-cache").exists())
 
+    def test_exclude_reached_through_a_symlink_covers_its_target(self):
+        """An exclude root passed as a symlink must exclude the same files.
+
+        The candidate path was compared with ``absolute()`` against a resolved
+        exclude root, so the two sides were expressed in different terms: a
+        symlink pointing at the output directory stayed in the fingerprint even
+        when it *was* the exclude root.
+        """
+
+        output = self.repo / "output"
+        output.mkdir()
+        (output / "gen.txt").write_text("generated\n", encoding="utf-8")
+        (self.repo / "outlink").symlink_to(output, target_is_directory=True)
+
+        for exclude in (self.repo / "outlink", output):
+            identity = repository_identity(self.repo, exclude=exclude)
+            self.assertTrue(identity["available"])
+            self.assertEqual(identity["untracked"], [], f"exclude={exclude.name}")
+            self.assertFalse(identity["dirty"], f"exclude={exclude.name}")
+
+        # Without an exclude root both paths are genuine source evidence.
+        identity = repository_identity(self.repo)
+        self.assertEqual(
+            sorted(entry["path"] for entry in identity["untracked"]),
+            ["outlink", "output/gen.txt"],
+        )
+
+    def test_exclude_does_not_swallow_a_sibling_of_the_symlink_target(self):
+        """Resolving the candidate must not widen the exclude to its parent."""
+
+        output = self.repo / "output"
+        output.mkdir()
+        (output / "gen.txt").write_text("generated\n", encoding="utf-8")
+        (self.repo / "outlink").symlink_to(output, target_is_directory=True)
+        (self.repo / "other.txt").write_text("not generated\n", encoding="utf-8")
+
+        identity = repository_identity(self.repo, exclude=self.repo / "outlink")
+        self.assertEqual(
+            [entry["path"] for entry in identity["untracked"]],
+            ["other.txt"],
+        )
+        self.assertTrue(identity["dirty"])
+
+    def test_exclude_tolerates_an_untracked_symlink_loop(self):
+        """A cyclic symlink cannot be resolved; it must not crash the identity.
+
+        ``Path.resolve()`` raises ``RuntimeError`` on a symlink loop, and the
+        exclude check resolves every untracked entry when an exclude root is
+        passed. The loop is not inside the exclude root, so it is not excluded
+        and both links stay hashed as their target text (``_file_digest``).
+        """
+
+        output = self.repo / "output"
+        output.mkdir()
+        (self.repo / "loop_a").symlink_to(self.repo / "loop_b")
+        (self.repo / "loop_b").symlink_to(self.repo / "loop_a")
+
+        for exclude in (self.repo / "output", None):
+            identity = repository_identity(self.repo, exclude=exclude)
+            self.assertTrue(identity["available"], identity.get("error"))
+            self.assertEqual(
+                sorted(entry["path"] for entry in identity["untracked"]),
+                ["loop_a", "loop_b"],
+            )
+
     def test_unique_runs_do_not_reuse_previous_metrics(self):
         first, _ = self.run_spec(repetitions=1)
         second, evaluation = self.run_spec(

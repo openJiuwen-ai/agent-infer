@@ -14,6 +14,18 @@
   嵌套目录中的工作流作为源码参考保留。
 - 主仓库的 pre-commit 钩子跳过此快照以保留上游格式；InferRSI 使用下述自身检查命令。
 
+### 本地补丁
+
+在快照之上携带一处小补丁，待其进入 [InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI)
+后移除；下次快照同步会覆盖它，届时需重新应用或丢弃：
+
+- `apps/host/targets/git.py` — `repository_identity(repo, exclude=...)` 对排除根和每个未跟踪候选路径都做
+  `resolve()`（循环符号链接无法解析时按未排除处理，直接对其目标文本求哈希），因此经符号链接命名的排除根
+  与它指向的目录过滤出相同的输出。回归用例见 `tests/apps/test_runtime.py::RuntimeTests`：
+  `test_exclude_reached_through_a_symlink_covers_its_target`、
+  `test_exclude_does_not_swallow_a_sibling_of_the_symlink_target`、
+  `test_exclude_tolerates_an_untracked_symlink_loop`。
+
 ## 安装与本地检查
 
 使用 Python 3.10 或更高版本。`setuptools-scm` 通常从 InferRSI 自己的 Git 标签推导版本号。
