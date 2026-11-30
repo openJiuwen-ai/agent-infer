@@ -4,7 +4,7 @@ This release uses CLI args and a **local executor on a prepared machine**. Insta
 
 ## Install and smoke
 
-From the checked-out PR branch:
+From the repository checkout:
 
 ```bash
 python -m venv .venv
@@ -14,58 +14,123 @@ inferrsi --help
 inferrsi doctor --repo . --repo-type vllm_omni --backend cpu
 ```
 
-For the maintained model examples, see [Qwen B300](qwen-image-2.1-turbo-b300.md)
-and [Qwen Ascend](qwen-image-2.1-turbo-ascend.md). Continue below for the generic
+The base install supports `skills enter <task-id>`, `find`, Case reads and
+package-only knowledge operations. PyYAML is a core dependency, so it also supports
+commands that parse skill frontmatter, including direct reads from a checkout or a
+custom skill root, and the read-only [YAML task file](guides/task-input.md) commands
+`inferrsi task validate|preview`. The `skills` extra remains as a compatibility alias.
+
+For the maintained model examples, see [Qwen B300](field-notes/qwen-image-2.1-turbo-b300.md)
+and [Qwen Ascend](field-notes/qwen-image-2.1-turbo-ascend.md). Continue below for the generic
 benchmark/quality command contract; set the acceptance threshold from your plan.
+
+## MLX discovery and source knowledge
+
+On the target checkout, use its existing repo type to probe Apple Silicon and
+list the installed MLX dependency records.
+
+```bash
+inferrsi doctor --repo . --repo-type vllm_omni --backend mlx
+inferrsi knowledge list --tier dependency --repo-type mlx --backend mlx --json
+```
+
+The probe reads chip and package metadata. See the
+[MLX discovery options and limits](guides/operations.md#discover-mlx-hardware--doctor---backend-mlx).
 
 ## Discover knowledge and skills
 
-Read-only discovery and export — the [operation guide](operations.md) maps every
-entry point, effect class and boundary:
+For an inference engineering task, select the [primary skill for the user's
+goal](guides/knowledge/knowledge-layout.md#seven-deliverables), run `inferrsi skills enter <task-id>`
+and read the returned procedure before searching. For example, when inference
+succeeds but output quality regresses, load `inferrsi skills enter task-accuracy`.
+Use the observed run to choose supporting evidence. Standalone `find` ranks
+supporting skills, imported records and casebook entries together:
 
 ```bash
-inferrsi knowledge search 'Qwen-Image-2.1' --repo-type vllm_omni --backend ascend
+inferrsi find 'cache per-step masks ran out of device memory'
+inferrsi find '算子测过了但整图质量没过' --limit 3
+```
+
+Run the `open` command on a relevant hit to read the entry and its source,
+applicability, limitations and revision. Add `--kinds case` to focus the search
+on recorded observations and failed directions. On a base install, an indexed
+Skill in the installed library opens its original text through the corresponding
+package record.
+
+Unmatched query terms do not exclude results that match other terms. If no
+query terms match the index, `find` returns `no_match`. Read the reported state,
+`scope` and bounds before acting on a hit. Use the package catalog to list
+records with exact filters and `context` to export a cited package selection.
+See the [operation guide](guides/operations.md) for command boundaries.
+
+```bash
+inferrsi knowledge list --repo-type vllm_omni --backend ascend --json
 inferrsi context --repo-type vllm_omni --backend cuda --output context.md
-inferrsi skills list --json   # requires python -m pip install '.[skills]'
-inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material
+inferrsi skills list --json
 ```
 
 Normalized Collect, exact-revision reads and resource access are available as
 CLI commands and as the Python `KnowledgeReader`
 ([contract](knowledge-operations.md)); authorized local candidate Create/Update
-remains a Python `KnowledgeStore` operation ([contract](knowledge-store.md)):
+remains a Python `KnowledgeStore` operation ([contract](knowledge-store.md)).
+Use `collect` with explicit IDs when you already know which material you want.
+For example, assemble the Ascend graph-mode and device-health Skills within
+a 65,536-byte context budget.
 
 ```bash
-inferrsi collect 'Ascend OOM' --kind case --limit 3 --material --skill-root src/inferrsi/data/skill_library
-inferrsi read calibrate-serving-simulation --skill-root src/inferrsi/data/skill_library --material
-inferrsi resource weight-loading-optimization methods/weight-loading-optimization/SKILL.md \
-  --revision <sha256-from-collect-or-read> --skill-root src/inferrsi/data/skill_library --output SKILL.md
+inferrsi collect --id package:inferrsi.ascend.skills.ascend_graph_mode \
+  --id package:inferrsi.ascend.skills.ascend_device_health \
+  --context-bytes 65536 --json
+inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material
+inferrsi resource checkout:case.qwen-ascend-rejected-directions qwen-ascend-rejected-directions.md \
+  --revision '<revision from read>' --installed-library --output case.md
 ```
 
-Sources are selected explicitly: the installed package by default, a checkout
-via `--skill-root`, an existing store opened read-only via `--store`. A store
-records the checkout it reserves and rejects a mismatched or missing
-`--skill-root` on open.
+The revision for `resource` is the second field of the `collect` text-mode line,
+or the `revision` field in `collect --json` / `read` output. For a known revision
+in a batch, pass `--revision 'ID=REV'` to `collect`. Use `read --material` for the
+entrypoint or `read --resource <key>` for a specific UTF-8 resource. The latter
+names the selected resource in `content_resource`.
 
-The `skills` command defaults to the installed library's 48 registered skills;
-its full bodies and resources are packaged. `--skill-root` in the normalized
-examples above explicitly adds this checkout's original skill and case IDs.
+The installed package catalog is available by default. For Case and Skill
+bodies, `read` and `resource` accept `--installed-library` for the bundled
+library or `--skill-root` for a custom library. Reuse the source flag when
+following a result. An existing store opened read-only with `--store` requires
+its recorded skills root if one was configured.
+
+During a managed project or benchmark, use `find "<question>" --session <dir>`
+after diagnosis when the frozen plan permits knowledge. The command records
+the hits. Run a selected hit's scoped `read` command to receive the body and
+record that delivery. It returns the selected material without automatically
+adding linked files. To open an attachment, add `--resource PATH` to the
+same read arguments. A byte cap supplied on an ordinary session search applies
+to these attachments.
+At candidate submission, cite the receipt for material that informed the decision.
+A benchmark that specifies a required card supplies the frozen Find request;
+read that card at the supplied byte limit before the first round.
+
+## Establish acceptance criteria
+
+Use criteria supplied by the user or their referenced accepted plan. If absent,
+the agent uses the packaged ceiling-analysis skill to formulate targets:
+
+```bash
+inferrsi read inferrsi.common.skills.performance_ceiling_analysis --material
+```
+
+Follow its [acceptance-criteria procedure](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md).
+Preserve partial requirements; record derived targets with their baseline,
+calibration, uncertainty and authority in the acceptance issue and frozen plan.
+Missing evidence requires calibration, not a guessed threshold. This is agent
+preparation: `plan`/`run` do not invoke the skill or infer acceptance criteria
+from omitted flags. CLI defaults are not accepted campaign goals.
 
 ## The actual configuration interface
 
-```text
-doctor: --repo --repo-type --backend --device-ids --device-model --python
-plan/run: all doctor flags, plus
-  --candidate-repo --scenario --mode --agent --executor local
-  --baseline-command --candidate-command --validation-command
-  --metric-key --metric-unit --comparison-scope --direction
-  --repetitions --min-improvement-pct --max-minutes
-  --workload-id --model --model-revision --output-dir --dry-run
-status/report: --run-id --output-dir
-knowledge search: QUERY --tier --repo-type --backend --scenario --limit --json
-knowledge show: ID
-context: QUERY --tier --repo-type --backend --scenario --limit --output
-```
+Use `inferrsi plan --help` or `inferrsi run --help` for the installed
+version's flags. The [operation guide](guides/operations.md#intent-map) maps tasks to
+commands. Use [YAML task input](guides/task-input.md) to validate or preview a saved
+configuration.
 
 Scenario/model/workload/Agent fields retain caller declarations. They do not start an Agent or automatically generate model recipes. The initial evaluator checks one positive numeric metric and the caller's validation command. It does not implement all SLO/quality metrics from the target design.
 
@@ -127,18 +192,14 @@ A trial script can read `INFERRSI_RESULT_PATH` when it constructs the native `--
 ```bash
 inferrsi status --run-id RUN_ID --output-dir /work/inferrsi-runs
 inferrsi report --run-id RUN_ID --output-dir /work/inferrsi-runs
-inferrsi knowledge search 'Qwen-Image-2.1' --repo-type vllm_omni --backend ascend
-inferrsi context --repo-type vllm_omni --backend cuda \
-  --scenario diffusion.image_generation --output /work/image-context.md
 ```
 
 Read `report.html`, execution logs, per-trial `source.json`, `source_checks.json`, validation logs and raw results. Retain committed source revisions or dirty source files/patches separately. Ctrl-C records cancellation and cleans owned child jobs; there is no `cancel` or `resume` subcommand in this first release.
 
-Context is a cited reference bundle for manual use with Codex/third-party Agents. Its imported source text is data, not authorization to execute upstream instructions. All imported knowledge remains unverified locally until your remote evidence is linked to it.
+Use the [cited context export](guides/operations.md#export-legacy-cited-material--context)
+for manual review of source material. Qualify imported observations against
+your target run before citing them as local evidence.
 
-Browse external sources with `inferrsi knowledge search --tier dependency --limit 20`
-or `--tier peer`. Export one source explicitly, for example
-`inferrsi context --repo-type xdit --backend cuda --tier peer`.
-`--repo-type` names the source owner; vllm_omni queries do not automatically
-include its dependencies or peers. See the
-[three-tier guide](../src/inferrsi/data/knowledge_packs/README.md) for all sources.
+For per-trial completeness, lifecycle and graph qualification, see the
+[Omni experiment contract](../src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/references/omni-experiments.md). These optional checks
+are frozen in RunSpec and do not replace the quality command.

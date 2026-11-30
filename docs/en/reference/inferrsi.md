@@ -5,9 +5,9 @@
 
 ## Provenance and layout
 
-- Source revision: [`76384cfb2c2af08eaa90753a18a45557ceed7ce0`][source-revision] (`main`, synced on 2026-10-21).
-- All 536 tracked files retain their original contents and paths beneath `inferrsi/`, including dotfiles,
-  source code, tests, documentation, recipes, benchmarks, evidence, packaged skills and license notices.
+- Source revision: [`5798ec47650442c3303f16f423d64328bcd1b08d`][source-revision] (`main`, synced on 2026-11-30).
+- All 2,973 tracked files retain their original contents and paths beneath `inferrsi/`, including dotfiles,
+  source code, tests, documentation, examples, evidence, plugins, packaged skills and license notices.
 - The `inferrsi` distribution uses [`inferrsi/pyproject.toml`](../../../inferrsi/pyproject.toml).
   Install it separately from the root `agentinfer` distribution.
 - The copied `inferrsi/.github/` retains upstream workflow and issue templates. GitHub discovers active workflows
@@ -16,14 +16,29 @@
 
 ## Installation and local checks
 
-From the AgentInfer repository root, using Python 3.10 or later:
+Use Python 3.10 or later. `setuptools-scm` normally derives the version from InferRSI's own Git tags.
+Supply the version of this snapshot during installation. From the AgentInfer repository root, run the following in Bash.
 
 ```bash
 cd inferrsi
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI=0.3.5.dev41+g5798ec476 python -m pip install -e ".[dev]"
+```
+
+On PowerShell, run these commands from the AgentInfer repository root.
+
+```powershell
+cd inferrsi
+$env:SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI = '0.3.5.dev41+g5798ec476'
 python -m pip install -e ".[dev]"
+Remove-Item Env:SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI
+```
+
+Run the CPU smoke checks and lint from `inferrsi/`.
+
+```bash
 python -m inferrsi --help
-python -m pytest tests
-python -m ruff check src tests benchmarks/harness
+python -m pytest tests/repository/test_smoke.py tests/contracts/test_claim.py
+python -m ruff check src tests tools
 ```
 
 The CPU tests validate workbench behavior; accelerator experiments and performance claims require their own
@@ -33,7 +48,7 @@ target environments and evidence. Imported historical results retain their upstr
 
 Start with the [InferRSI README](../../../inferrsi/README.md),
 [quickstart](../../../inferrsi/docs/quickstart.md),
-[operation guide](../../../inferrsi/docs/operations.md), and
+[operation guide](../../../inferrsi/docs/guides/operations.md), and
 [contributor guide](../../../inferrsi/docs/contributing.md).
 
-[source-revision]: https://github.com/InferMatrixLab/InferRSI/tree/76384cfb2c2af08eaa90753a18a45557ceed7ce0
+[source-revision]: https://github.com/InferMatrixLab/InferRSI/tree/5798ec47650442c3303f16f423d64328bcd1b08d
