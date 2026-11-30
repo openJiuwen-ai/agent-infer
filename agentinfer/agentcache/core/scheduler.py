@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+# SPDX-FileCopyrightText: Copyright contributors to the AgentCache project
 """Explicit AgentCache admission bridges for vLLM.
 
 Progress-TTL uses the explicit async or sync bridge and a composed helper, while native waiting/running/KV state and
@@ -13,7 +13,7 @@ import math
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
@@ -26,12 +26,10 @@ from agentinfer.agentcache.core.vllm_logging import attach_agentinfer_to_vllm_lo
 from agentinfer.scheduling.backend import BackendInfo, BackendPoolInfo, DispatchTarget, DpRankInfo
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping, JsonObject, parse_agent_identity
 from agentinfer.scheduling.lifecycle import ProgramLifecycle
-from agentinfer.scheduling.request_pool import RequestPoolEntry
+from agentinfer.scheduling.request_pool import RequestPoolEntry, RetainedRequestT
 
 if TYPE_CHECKING:
     from vllm.v1.kv_cache_interface import KVCacheConfig
-
-RetainedRequestT = TypeVar("RetainedRequestT")
 
 logger = logging.getLogger(__name__)
 
@@ -151,12 +149,9 @@ class _VllmAdmissionHooks:
         self.tracked_native: set[str] = set()
         self._local_prefix_observations: dict[str, tuple[int, int]] = {}
         self._prefix_refresh_pending = False
-        self.lifecycle_receiver: UnixLifecycleReceiver | None = None
-        strategy = settings.get("strategy", "progress_ttl")
-        if strategy != "progress_ttl":
-            raise ValueError(f"Unknown AgentInfer scheduling strategy {strategy!r}")
         self.controller = build_progress_ttl_controller(self.backend_pool_info(owner), settings)
         self._install_prefix_lookup_observer(owner)
+        self.lifecycle_receiver: UnixLifecycleReceiver | None = None
         socket_path = settings.get("lifecycle_socket_path") or os.environ.get(LIFECYCLE_SOCKET_ENV)
         if socket_path is not None:
             if not isinstance(socket_path, str) or not socket_path:
@@ -342,7 +337,7 @@ class _VllmAdmissionHooks:
                 )
             return computed
 
-        vars(observed_get_computed_blocks)["_agentinfer_prefix_lookup_observer"] = True
+        observed_get_computed_blocks._agentinfer_prefix_lookup_observer = True
         kv_cache_manager.get_computed_blocks = observed_get_computed_blocks
 
     @staticmethod
