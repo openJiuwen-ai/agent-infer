@@ -289,7 +289,7 @@ class ReplayTransport:
                 cached_tokens=usage.get("cache_read_input_tokens"),
                 upstream=self.upstream,
                 error=error,
-                request_purpose=node.prompt_kind,
+                request_purpose=node.source_request_purpose or node.prompt_kind,
             )
         )
         return TransportResult(
@@ -348,6 +348,9 @@ class ReplayTransport:
             parent_program_id=(self._program_id(task, node.parent_actor_id) if node.parent_actor_id else None),
             blocks_parent=node.actor_role == "subagent" and self.config.replay.trace_type != "agentX",
             agent_role=node.actor_role,
+            spawn_reason=self._profile_role(node),
+            workflow_profile_id=self.config.replay.workflow_profile_id,
+            profile_version=self.config.replay.profile_version,
             request_id=node.runtime_request_id,
         )
         encoded_identity = encode_agent_identity(identity)
@@ -404,6 +407,18 @@ class ReplayTransport:
             },
         }
         return body
+
+    def _profile_role(self, node: ReplayPlanNode) -> str | None:
+        """Resolve the configured source for Router workflow-profile role matching."""
+
+        source = self.config.replay.profile_role_source
+        if source == "request_purpose":
+            return node.source_request_purpose
+        if source == "actor_id":
+            return node.actor_id
+        if source == "agent_role":
+            return node.actor_role
+        return None
 
     def _observe(
         self,

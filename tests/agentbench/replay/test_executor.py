@@ -272,6 +272,7 @@ def _node(
         runtime_request_id=f"runtime-{key}",
         node_type="request",
         prompt_kind=prompt_kind,
+        source_request_purpose=None,
         actor_id=actor_id,
         send_after=send_after,
         context_after=context_after,

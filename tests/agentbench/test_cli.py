@@ -43,6 +43,38 @@ def test_schema_overrides_metrics_url(tmp_path: Path) -> None:
     assert _apply_cli_overrides(args, config).backend.metrics_url == "http://vllm:8000/metrics"
 
 
+def test_agent_budget_cli_overrides_reach_dsh_provider_without_changing_defaults():
+    from agentinfer.agentbench.agents.dsh.instance import build_dsh_settings
+
+    base = AgentBenchConfig.model_validate(
+        {
+            "agent": {"type": "dsh", "context_window": 24576, "max_tokens": 1024},
+            "backend": {"endpoint": "/v1/chat/completions"},
+        }
+    )
+    original = base.model_dump()
+    args = _parser().parse_args(["run", "--context-window", "6144", "--max-tokens", "768"])
+    effective = _apply_cli_overrides(args, base)
+    settings = build_dsh_settings(
+        effective.backend.base_url,
+        effective.backend.model,
+        context_window=effective.agent.context_window,
+        max_tokens=effective.agent.max_tokens,
+    )
+    model = settings["llm-pi-ai"]["providers"]["agentbench-vllm"]["models"][0]
+    assert model["contextWindow"] == 6144
+    assert model["maxTokens"] == 768
+    assert base.model_dump() == original
+    assert _apply_cli_overrides(_parser().parse_args(["run"]), base) == base
+
+
+@pytest.mark.parametrize("flag", ["--context-window", "--max-tokens"])
+def test_agent_budget_cli_rejects_nonpositive_values(flag):
+    args = _parser().parse_args(["run", flag, "0"])
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        _apply_cli_overrides(args, AgentBenchConfig())
+
+
 def test_zcode_subagent_limit_cli_overrides():
     args = _parser().parse_args(
         [
@@ -64,6 +96,43 @@ def test_zcode_subagent_limit_cli_overrides():
     config = _apply_cli_overrides(args, AgentBenchConfig())
     assert config.agent.max_subagents == 4
     assert config.agent.max_concurrent_subagents == 2
+
+
+@pytest.mark.parametrize("profile", ["agent.code.normal", "team.code.normal"])
+def test_shared_swebench_config_selects_jiuwenswarm_with_cli_overrides(profile: str) -> None:
+    args = _parser().parse_args(
+        [
+            "run",
+            "--config",
+            "agentinfer/agentbench/configs/swebench_vllm.yaml",
+            "--agent-type",
+            "jiuwenswarm",
+            "--agent-profile",
+            profile,
+            "--agent-executable",
+            "jiuwenswarm",
+            "--endpoint",
+            "/v1/chat/completions",
+            "--max-subagents",
+            "8",
+            "--max-concurrent-subagents",
+            "4",
+        ]
+    )
+    default = load_config(args.config)
+    assert (default.agent.type, default.agent.profile, default.backend.endpoint) == (
+        "claude",
+        "plan-subagent",
+        "/v1/messages",
+    )
+
+    config = _apply_cli_overrides(args, default)
+
+    assert config.agent.type == "jiuwenswarm"
+    assert config.agent.profile == profile
+    assert config.agent.executable == Path("jiuwenswarm")
+    assert config.backend.endpoint == "/v1/chat/completions"
+    assert (config.agent.max_subagents, config.agent.max_concurrent_subagents) == (8, 4)
 
 
 @pytest.mark.parametrize(
@@ -253,6 +322,24 @@ def mock_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncMock
     runner.run_benchmark = AsyncMock(return_value=tmp_path / "actual-run")
     monkeypatch.setitem(sys.modules, runner.__name__, runner)
     return runner.run_benchmark
+
+
+@pytest.mark.parametrize(
+    ("with_correctness", "scored", "code"), [(False, None, 0), (True, 1, 0), (True, 0, 1), (True, None, 1)]
+)
+def test_terminalbench_run_uses_its_own_correctness_path(monkeypatch, mock_benchmark, with_correctness, scored, code):
+    monkeypatch.setattr(cli, "_evaluation_config", lambda *_: pytest.fail("SWE-bench evaluation config loaded"))
+    monkeypatch.setattr(cli, "_evaluate", lambda *_: pytest.fail("SWE-bench evaluator started"))
+    argv = ["run", "--dataset-name", "terminalbench"]
+    if with_correctness:
+        argv.append("--with-correctness")
+    if scored is not None:
+        mock_benchmark.return_value.mkdir()
+        (mock_benchmark.return_value / "correctness.json").write_text(
+            json.dumps({"planned_trials": 2, "scored_trials": scored, "trials": [{"rewards": {"reward": 0}}] * scored})
+        )
+    assert main(argv) == code
+    assert mock_benchmark.await_args.kwargs["with_correctness"] is with_correctness
 
 
 @pytest.mark.parametrize("custom_config", [False, True])
@@ -595,24 +682,37 @@ def test_summarize_passes_figures_directory(tmp_path: Path, monkeypatch: pytest.
     ]
 
 
-def test_prepare_delegates_to_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench"])
+def test_prepare_delegates_to_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str) -> None:
     dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
-    dataset.prepare_swebench = lambda output: types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
+    calls = []
+    dataset.prepare_dataset = lambda name, output: (
+        calls.append((name, output)) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
+    )
     monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
-    assert main(["prepare", "swebench", "--output-dir", str(tmp_path / "data")]) == 0
+    assert main(["prepare", dataset_name, "--output-dir", str(tmp_path / "data")]) == 0
+    assert calls == [(dataset_name, tmp_path / "data")]
 
 
-def test_prepare_defaults_output_dir_to_data_swebench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench"])
+def test_prepare_defaults_output_dir_to_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str
+) -> None:
     captured: list[Path] = []
     dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
-    dataset.prepare_swebench = lambda output: (
+    dataset.prepare_dataset = lambda name, output: (
         captured.append(output) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
     )
     monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
     monkeypatch.chdir(tmp_path)
 
-    assert main(["prepare", "swebench"]) == 0
-    assert captured == [tmp_path / "data/swebench"]
+    assert main(["prepare", dataset_name]) == 0
+    expected = (
+        Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data/terminalbench"
+        if dataset_name == "terminalbench"
+        else tmp_path / "data" / dataset_name
+    )
+    assert captured == [expected]
 
 
 def test_unsupported_cli_override_type_fails_during_discovery() -> None:
@@ -622,4 +722,19 @@ def test_unsupported_cli_override_type_fails_during_discovery() -> None:
 
 def test_prepare_rejects_unsupported_dataset() -> None:
     with pytest.raises(ValueError, match="unsupported benchmark dataset: other"):
-        _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused")))
+        _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused"), with_images=False, task_nums=None))
+
+
+def test_terminalbench_example_config_matches_prepare_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(__file__).resolve().parents[2]
+    config = load_config(root / "agentinfer/agentbench/configs/terminalbench_vllm.yaml")
+    captured = []
+    dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
+    dataset.prepare_dataset = lambda name, output: (
+        captured.append(output) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
+    )
+    monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
+    monkeypatch.chdir(tmp_path)
+    assert main(["prepare", "terminalbench"]) == 0
+    assert captured == [config.dataset.index_path.parent]
+    assert config.dataset.selection_path == captured[0] / "task-lists/all.txt"
