@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from agentinfer.agentcache.entrypoints.cli import serve_profile
+from agentinfer.agentcache.entrypoints.cli import main as cli_main, serve_profile
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -225,6 +225,21 @@ def test_run_agentinfer_serve_applies_upstream_cli_env_setup(
     serve_profile.run_agentinfer_serve(["MODEL", "--agentinfer"])
 
     assert recorded["cli_env_setup"] is True
+
+
+def test_missing_vllm_cli_initializer_returns_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorded = _install_stub_vllm(monkeypatch)
+    monkeypatch.setitem(sys.modules, "vllm.entrypoints.serve.utils.api_utils", None)
+
+    assert cli_main.main(["vllm", "serve", "MODEL", "--agentinfer"]) == 2
+
+    error = capsys.readouterr().err
+    assert "could not import the vLLM serving CLI initializer" in error
+    assert "vLLM 0.31.0" in error
+    assert "Traceback" not in error
+    assert "validated" not in recorded
 
 
 def test_lifecycle_socket_env_defaults_to_config_path(

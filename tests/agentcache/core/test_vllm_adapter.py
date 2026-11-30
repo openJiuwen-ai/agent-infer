@@ -253,16 +253,20 @@ def test_prefix_lookup_observer_captures_ref_counts_before_native_allocation() -
 
 @pytest.mark.parametrize("uncached_common_prefix_tokens", [0, 32])
 def test_retained_prefix_observation_uses_only_cached_tokens(uncached_common_prefix_tokens: int) -> None:
-    request = SimpleNamespace(block_hashes=[], num_tokens=97)
+    request = SimpleNamespace(block_hashes=[b"prefix-hash"], num_tokens=97)
     controller = _Controller()
     controller.prefix_candidates.append(("request-1", request))
     hooks = object.__new__(_VllmAdmissionHooks)
     hooks.controller = controller
+
+    def find_longest_cache_hit(hashes: list[bytes], maximum: int) -> tuple[tuple, int, int]:
+        assert hashes == request.block_hashes
+        assert maximum == 96
+        return (), 64, uncached_common_prefix_tokens
+
     owner = SimpleNamespace(
         kv_cache_manager=SimpleNamespace(
-            coordinator=SimpleNamespace(
-                find_longest_cache_hit=lambda hashes, maximum: ((), 64, uncached_common_prefix_tokens),
-            ),
+            coordinator=SimpleNamespace(find_longest_cache_hit=find_longest_cache_hit),
         ),
     )
 
@@ -378,8 +382,20 @@ def test_async_bridge_rejects_invalid_adapter_settings(settings: dict[str, objec
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("abort_all", [False, True], ids=["selected", "all"])
-def test_bridge_finishes_native_and_retained_requests(async_scheduling: bool, abort_all: bool) -> None:
+@pytest.mark.parametrize(
+    ("request_ids", "cancelled_ids", "remaining_ids"),
+    [
+        pytest.param(("retained", "native", "retained"), ("retained",), ("kept",), id="selected"),
+        pytest.param("native", (), ("retained", "kept"), id="native-only"),
+        pytest.param(None, ("retained", "kept"), (), id="all"),
+    ],
+)
+def test_bridge_finishes_native_and_retained_requests(
+    async_scheduling: bool,
+    request_ids: str | tuple[str, ...] | None,
+    cancelled_ids: tuple[str, ...],
+    remaining_ids: tuple[str, ...],
+) -> None:
     config = SimpleNamespace(
         scheduler_config=SimpleNamespace(async_scheduling=async_scheduling),
         parallel_config=SimpleNamespace(data_parallel_index=0),
@@ -390,10 +406,11 @@ def test_bridge_finishes_native_and_retained_requests(async_scheduling: bool, ab
         },
     )
     native_request = Request("native", [1, 2, 3], SamplingParams(max_tokens=8), None, client_index=3)
-    retained_request = Request("retained", [1, 2], SamplingParams(max_tokens=8), None, client_index=7)
+    retained = {
+        "retained": Request("retained", [1, 2], SamplingParams(max_tokens=8), None, client_index=7),
+        "kept": Request("kept", [4, 5], SamplingParams(max_tokens=8), None, client_index=11),
+    }
     finished_status = RequestStatus.FINISHED_ABORTED
-    selected_ids = ("retained", "native", "retained")
-    native_request_ids = None if abort_all else selected_ids
     native_parent = AsyncScheduler if async_scheduling else Scheduler
     bridge_cls = AgentCacheAsyncSchedulerBridge if async_scheduling else AgentCacheSyncSchedulerBridge
 
@@ -403,9 +420,9 @@ def test_bridge_finishes_native_and_retained_requests(async_scheduling: bool, ab
         scheduler.kv_holding_waiting = []
         scheduler.requests = {native_request.request_id: native_request}
 
-    def finish_native(scheduler, request_ids, status) -> list[Request]:
+    def finish_native(scheduler, native_ids, status) -> list[Request]:
         assert status == finished_status
-        assert request_ids == native_request_ids
+        assert native_ids == request_ids
         request = scheduler.requests.pop(native_request.request_id, None)
         if request is None:
             return []
@@ -421,17 +438,24 @@ def test_bridge_finishes_native_and_retained_requests(async_scheduling: bool, ab
         bridge = bridge_cls(config, SimpleNamespace(num_blocks=10), object(), 16, 16)
         controller = bridge._agentcache.controller
         assert isinstance(controller, _Controller)
-        controller.pool.add(RequestPoolEntry("retained", None, 1.0, retained_request))
+        for request_id, request in retained.items():
+            controller.pool.add(RequestPoolEntry(request_id, None, 1.0, request))
         bridge._agentcache.tracked_native.add("native")
         bridge._agentcache._local_prefix_observations["native"] = (2, 1)
-        finished = bridge.finish_requests(None if abort_all else iter(selected_ids), finished_status)
-        assert bridge.finish_requests(None if abort_all else iter(selected_ids), finished_status) == []
+        ids = iter(request_ids) if isinstance(request_ids, tuple) else request_ids
+        finished = bridge.finish_requests(ids, finished_status)
+        ids = iter(request_ids) if isinstance(request_ids, tuple) else request_ids
+        assert bridge.finish_requests(ids, finished_status) == []
 
-    assert finished == [retained_request, native_request]
-    assert [(request.request_id, request.client_index) for request in finished] == [("retained", 7), ("native", 3)]
+    assert finished == [retained[request_id] for request_id in cancelled_ids] + [native_request]
+    client_indices = {"retained": 7, "kept": 11, "native": 3}
+    assert [(request.request_id, request.client_index) for request in finished] == [
+        (request_id, client_indices[request_id]) for request_id in (*cancelled_ids, "native")
+    ]
     assert all(request.status == finished_status for request in finished)
     assert controller.completed == [("native", 3)]
-    assert controller.cancelled == ["retained"]
-    assert controller.retained_request_count == 0
+    assert controller.cancelled == list(cancelled_ids)
+    assert controller.retained_request_ids == remaining_ids
+    assert all(retained[request_id].status is RequestStatus.WAITING for request_id in remaining_ids)
     assert bridge._agentcache.tracked_native == set()
     assert bridge._agentcache._local_prefix_observations == {}

@@ -198,6 +198,13 @@ pytest -q -m "cpu and ready" \
   tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
 ```
 
+Buildkite runs the AgentCache core suite separately in the CI image with vLLM installed. The suite uses the
+`cpu` marker without a `ready` marker, so this command selects it by path.
+
+```bash
+pytest tests/agentcache/core -sv -m cpu
+```
+
 ### Implementation differences from the initial RFC #81 proposal
 
 The implementation uses separate model and card-count labels (`L20` + `cards_2`,
