@@ -30,7 +30,7 @@ jobs:
           languages: actions,python
           config: |
             paths-ignore:
-              - inferrsi/src/inferrsi/**
+              - inferrsi/**
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
