@@ -7,6 +7,8 @@ a versioned section.
 
 ### Added
 
+- Added Terminal-Bench 4.1.0 support in AgentBench with Harbor task containers, optional official scoring,
+  and per-task model request traces.
 - Added `ReplayPlan.from_dict` / `ReplayPlan.load` and `validate_loaded_plan` so a written
   `replay-plan.json` can be reconstructed and structurally validated from disk (fail-closed on malformed
   fields, enum values, reference closure, and `send_after` cycles). This makes the plan a self-contained
