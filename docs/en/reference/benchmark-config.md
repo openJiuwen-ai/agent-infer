@@ -155,8 +155,8 @@ The path is appended to `backend.base_url`. The default is `null`, which uses th
 behavior. A backend that implements this contract accepts a top-level `program_id` on generation requests and
 `POST {"program_id": "..."}` at its release path. The release request uses the configured Bearer authentication.
 
-Each actor in a Replay session has its own Program ID. Replay posts once after the actor's last planned generation
-succeeds and all its other generation requests have settled. A failed, skipped, or cancelled terminal request does not
-trigger release. A release that times out, receives a non-2xx status, or returns a JSON receipt with `released: false`
-marks the task failed. Generation measurements are recorded separately. The setting is recorded in the run configuration
-and preserves the workload fingerprint.
+With release enabled, each Replay run uses a separate Program ID for each session and actor. Replay posts once
+after the actor's last planned generation succeeds and all its other generation requests have settled.
+A failed, skipped, or cancelled terminal request does not trigger release. A release that times out, receives a
+non-2xx status, or returns a JSON receipt with `released: false` marks the task failed. Generation measurements are
+recorded separately. The setting is recorded in the run configuration and preserves the workload fingerprint.

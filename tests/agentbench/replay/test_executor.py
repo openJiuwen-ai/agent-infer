@@ -11,11 +11,14 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agentinfer.agentbench.replay.analyzer import analyze_replay_trace
 from agentinfer.agentbench.replay.config import ReplayBenchConfig
 from agentinfer.agentbench.replay.executor import ReplayExecutor
+from agentinfer.agentbench.replay.planner import build_replay_plan
 from agentinfer.agentbench.replay.prompt import PromptBuilder, SyntheticPrompt, TokenizerClient
 from agentinfer.agentbench.replay.transport import ReplayTransport, TransportResult
 from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
+from tests.agentbench.replay.helpers.fixtures import build_fixture
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -280,15 +283,28 @@ def _node(
     )
 
 
-@pytest.mark.parametrize("release_status", [None, 204, 404, 200])
+@pytest.mark.parametrize(
+    "release_status,content_type",
+    [
+        (None, None),
+        (204, None),
+        (404, None),
+        (200, "application/json"),
+        pytest.param(200, "Application/JSON; charset=utf-8", id="mixed-case-json"),
+        pytest.param(409, None, id="release-rejected-then-task-times-out"),
+    ],
+)
 @pytest.mark.parametrize("endpoint", ["/v1/chat/completions", "/v1/completions"])
-def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release_status, endpoint) -> None:
+def test_program_release_follows_actor_completion(
+    tmp_path, monkeypatch, release_status, content_type, endpoint
+) -> None:
     async def exercise():
         monkeypatch.setenv("REPLAY_TEST_KEY", "test-token")
         token_ids = endpoint == "/v1/completions"
+        lead_times_out = release_status == 409
         config = ReplayBenchConfig.model_validate(
             {
-                "experiment": {"task_num": 1},
+                "experiment": {"task_num": 1, "task_timeout_seconds": 1 if lead_times_out else None},
                 "backend": {"base_url": "http://backend", "endpoint": endpoint, "api_key_env": "REPLAY_TEST_KEY"},
                 "replay": {
                     "trace_type": "agentX" if token_ids else "agentinfer",
@@ -320,6 +336,8 @@ def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release
         child_first_finished = asyncio.Event()
         child_released = asyncio.Event()
         releases = []
+        programs = {}
+        child_parents = set()
 
         async def handle(request):
             body = json.loads(request.content)
@@ -328,11 +346,11 @@ def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release
                 assert request.method == "POST"
                 assert set(body) == {"program_id"}
                 releases.append(body["program_id"])
-                if body["program_id"] == "session:child":
+                if body["program_id"] == programs["child"]:
                     assert child_first_finished.is_set()
                     child_released.set()
                     if release_status == 200:
-                        return httpx.Response(200, json={"released": False})
+                        return httpx.Response(200, headers={"Content-Type": content_type}, json={"released": False})
                     return httpx.Response(release_status)
                 return httpx.Response(204)
 
@@ -340,10 +358,14 @@ def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release
             key = task.requests[body["prompt"][0]].source_key if token_ids else body["messages"][0]["content"]
             actor_id = "child" if key.startswith("child-") else "lead"
             identity = json.loads(body["vllm_xargs"]["agentic_context"])
-            assert identity["program_id"] == f"session:{actor_id}"
+            program_id = programs.setdefault(actor_id, identity["program_id"])
+            assert program_id == identity["program_id"]
+            if actor_id == "child":
+                child_parents.add(identity["parent_program_id"])
             if release_status:
-                assert body["program_id"] == identity["program_id"]
+                assert body["program_id"] == program_id
             else:
+                assert program_id == f"session:{actor_id}"
                 assert "program_id" not in body
             if key == "child-first":
                 await allow_child_first_to_finish.wait()
@@ -353,6 +375,8 @@ def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release
                 allow_child_first_to_finish.set()
                 if release_status:
                     await child_released.wait()
+                if lead_times_out:
+                    await asyncio.Event().wait()
             return httpx.Response(
                 200,
                 content='data: {"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
@@ -369,15 +393,102 @@ def test_program_release_follows_actor_completion(tmp_path, monkeypatch, release
             await transport.close()
             await writer.close()
 
-        assert releases == (["session:child", "session:lead"] if release_status else [])
-        assert len(result.nodes) == 3
+        assert programs["child"] != programs["lead"]
+        assert child_parents == {programs["lead"]}
         assert all(node.status == "success" for node in result.nodes)
+        if lead_times_out:
+            assert releases == [programs["child"]]
+            assert len(result.nodes) == 2
+            assert result.status == "failed"
+            error = result.to_dict()["error"]
+            assert "TimeoutError" in error
+            assert f"Program release failed for {programs['child']}" in error
+            assert "409 Conflict" in error
+            return
+        assert releases == ([programs["child"], programs["lead"]] if release_status else [])
+        assert len(result.nodes) == 3
         if release_status in {404, 200}:
             assert result.status == "failed"
-            assert "Program release failed for session:child" in result.error
+            assert f"Program release failed for {programs['child']}" in result.error
+            if release_status == 200:
+                assert "Backend returned released=false" in result.error
         else:
             assert result.status == "completed"
             assert result.error is None
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+def test_concurrent_replays_release_separate_programs(tmp_path) -> None:
+    async def exercise():
+        source, _ = build_fixture(tmp_path / "fixture", "agentinfer")
+        source.write_text(source.read_text().splitlines()[0] + "\n")
+        analysis = analyze_replay_trace(source)
+        release_path = "/control/release"
+        generation_ids = []
+        released_ids = []
+        backend_programs = set()
+        both_started = asyncio.Event()
+        first_released = asyncio.Event()
+
+        class Prompts:
+            async def build(self, task, node, context):
+                return SyntheticPrompt("", (), ({"role": "user", "content": "prompt"},))
+
+        async def handle(request):
+            body = json.loads(request.content)
+            program_id = body["program_id"]
+            if request.url.path == release_path:
+                released = program_id in backend_programs
+                backend_programs.discard(program_id)
+                released_ids.append(program_id)
+                first_released.set()
+                return httpx.Response(200, json={"released": released})
+
+            generation_ids.append(program_id)
+            backend_programs.add(program_id)
+            if len(generation_ids) == 1:
+                await both_started.wait()
+            else:
+                both_started.set()
+                await first_released.wait()
+            usage = {"prompt_tokens": node.planned_input_tokens, "completion_tokens": node.planned_output_tokens}
+            return httpx.Response(200, content=f"data: {json.dumps({'usage': usage})}\n\ndata: [DONE]\n\n")
+
+        configs = [
+            ReplayBenchConfig.model_validate(
+                {
+                    "experiment": {"task_num": 1, "result_dir": tmp_path / label / "run"},
+                    "backend": {"base_url": "http://backend"},
+                    "replay": {"trace_path": source, "program_release_path": release_path},
+                }
+            )
+            for label in ("left", "right")
+        ]
+        plans = [build_replay_plan(config, analysis) for config in configs]
+        assert plans[0].workload_fingerprint == plans[1].workload_fingerprint
+        (task,) = plans[0].tasks
+        (node,) = task.requests
+
+        async def execute(config, plan):
+            output = config.experiment.result_dir
+            output.mkdir(parents=True)
+            writer = RequestTraceWriter(output / "requests.jsonl")
+            await writer.start()
+            transport = ReplayTransport(config, output.name, writer)
+            await transport.close()
+            transport.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+            try:
+                return (await ReplayExecutor(config, plan, Prompts(), transport).execute())[0]
+            finally:
+                await transport.close()
+                await writer.close()
+
+        results = await asyncio.gather(*(execute(config, plan) for config, plan in zip(configs, plans, strict=True)))
+        assert [result.status for result in results] == ["completed", "completed"]
+        assert len(set(generation_ids)) == 2
+        assert released_ids == generation_ids
+        assert not backend_programs
 
     asyncio.run(asyncio.wait_for(exercise(), 5))
 

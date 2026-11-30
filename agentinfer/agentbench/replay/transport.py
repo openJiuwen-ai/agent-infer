@@ -10,6 +10,7 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import httpx
 
@@ -52,6 +53,7 @@ class ReplayTransport:
         self.run_id = run_id
         self.writer = writer
         self.upstream = config.backend.base_url.rstrip("/")
+        self._program_namespace = uuid4().hex if config.replay.program_release_path is not None else None
         self.client = httpx.AsyncClient(
             timeout=config.replay.request_timeout_seconds,
             limits=httpx.Limits(max_connections=None, max_keepalive_connections=0),
@@ -61,9 +63,11 @@ class ReplayTransport:
     async def close(self) -> None:
         await self.client.aclose()
 
-    @staticmethod
-    def _program_id(task: ReplayTaskPlan, actor_id: str) -> str:
-        return f"{task.runtime_session_id}:{actor_id}"
+    def _program_id(self, task: ReplayTaskPlan, actor_id: str) -> str:
+        program_id = f"{task.runtime_session_id}:{actor_id}"
+        if self._program_namespace is not None:
+            return f"{self._program_namespace}:{program_id}"
+        return program_id
 
     async def release_program(self, task: ReplayTaskPlan, actor_id: str) -> None:
         """Send one release to the configured Backend or raise a task-level error."""
@@ -78,7 +82,8 @@ class ReplayTransport:
                 timeout=10,
             )
             response.raise_for_status()
-            if response.content and response.headers.get("content-type", "").split(";")[0] == "application/json":
+            media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if response.content and media_type == "application/json":
                 receipt = response.json()
                 if isinstance(receipt, dict) and receipt.get("released") is False:
                     raise ValueError("Backend returned released=false")
