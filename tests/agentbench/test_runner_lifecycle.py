@@ -100,12 +100,14 @@ def _patch_successful_run(monkeypatch: pytest.MonkeyPatch) -> None:
     async def vllm(_url):
         return EvidenceCapture("vllm", None, False, "unavailable", {})
 
-    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.check_preflight", lambda _config: asyncio.sleep(0))
+    monkeypatch.setattr(
+        "agentinfer.agentbench.benchkit.runner.check_preflight", lambda _config, **_kwargs: asyncio.sleep(0)
+    )
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args: [])
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.capture_vllm_metrics", vllm)
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.create_request_proxy_lifecycle",
-        lambda *_args: SimpleNamespace(
+        lambda *_args, **_kwargs: SimpleNamespace(
             start=lambda: asyncio.sleep(0, result=SimpleNamespace(base_url="http://proxy")),
             wait_ready=lambda _timeout: asyncio.sleep(0),
             close=lambda: asyncio.sleep(0, result=None),
@@ -132,6 +134,80 @@ def _patch_successful_run(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _manifest(tmp_path: Path) -> dict:
     return json.loads((tmp_path / "run" / "manifest.json").read_text(encoding="utf-8"))
+
+
+def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeout(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner, terminalbench_images
+    from agentinfer.agentbench.benchkit.metrics.schema import EvidenceCapture
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    config.dataset.name = "terminalbench"
+    config.experiment.run_timeout_seconds = 10
+    selected = (_task(),)
+    monkeypatch.setattr(runner, "load_tasks", lambda *_: selected)
+    clock = [1000.0]
+    events = []
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+
+    def images(tasks, report, *, with_correctness):
+        assert tasks == selected
+        assert with_correctness is False
+        assert report == tmp_path / "run/evidence/terminalbench-images.json"
+        events.append("images")
+        clock[0] += 100  # Longer than the run timeout, but outside its budget.
+
+    async def metrics(_url):
+        events.append("metrics")
+        return EvidenceCapture("vllm", None, False, "unavailable", {})
+
+    async def tasks(context, *_args):
+        events.append("tasks")
+        clock[0] += 5
+        context.trace_path.write_text("")
+
+    monkeypatch.setattr(terminalbench_images, "prepare_task_images", images)
+    monkeypatch.setattr(runner, "capture_vllm_metrics", metrics)
+    monkeypatch.setattr(runner, "_run_tasks", tasks)
+    asyncio.run(runner.run_benchmark(config))
+
+    assert events == ["images", "metrics", "tasks", "metrics"]
+    summary = json.loads((tmp_path / "run/summary.json").read_text())
+    timing = json.loads((tmp_path / "run/evidence/terminalbench-timing.json").read_text())
+    assert summary["run_wall_time_seconds"] == 5
+    assert timing["image_preparation_seconds"] == 100
+    assert timing["invocation_wall_time_seconds"] == 105
+    assert _manifest(tmp_path)["status"] == "completed"
+
+
+def test_terminalbench_image_failure_finalizes_without_starting_model_collection(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner, terminalbench_images
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    config.dataset.name = "terminalbench"
+
+    def images(*_args, **_kwargs):
+        raise RuntimeError("image download failed")
+
+    monkeypatch.setattr(terminalbench_images, "prepare_task_images", images)
+    monkeypatch.setattr(runner, "capture_vllm_metrics", lambda *_: pytest.fail("Metrics sampled before images ready"))
+    monkeypatch.setattr(runner, "create_request_proxy_lifecycle", lambda *_a, **_kw: pytest.fail("Proxy started"))
+    with pytest.raises(RuntimeError, match="image download failed"):
+        asyncio.run(runner.run_benchmark(config))
+    manifest = _manifest(tmp_path)
+    assert manifest["status"] == "failed"
+    assert any(row["source"] == "terminalbench_images" and not row["available"] for row in manifest["evidence"])
+    assert (tmp_path / "run/evidence/terminalbench-timing.json").is_file()
+
+
+def test_swebench_does_not_prepare_terminalbench_images(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner, terminalbench_images
+
+    _patch_successful_run(monkeypatch)
+    monkeypatch.setattr(terminalbench_images, "prepare_task_images", lambda *_: pytest.fail("SWE prepared images"))
+    asyncio.run(runner.run_benchmark(_run_config(tmp_path)))
+    assert not (tmp_path / "run/evidence/terminalbench-timing.json").exists()
 
 
 def test_run_writes_session_agent_csvs_as_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,6 +419,67 @@ def test_jiuwenswarm_preflight_does_not_require_tmux(
     assert urls == ["http://router:8400/v1/models"]
 
 
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (None, "is unset or empty"),
+        ("  ", "is unset or empty"),
+        ("fixture\ninvalid", "contains invalid header characters"),
+    ],
+)
+def test_backend_preflight_reports_invalid_key_without_exposing_it(tmp_path, monkeypatch, value, message):
+    config = _run_config(tmp_path)
+    env_name = "AGENTBENCH_TEST_BACKEND_KEY"
+    config.backend.api_key_env = env_name
+    if value is None:
+        monkeypatch.delenv(env_name, raising=False)
+    else:
+        monkeypatch.setenv(env_name, value)
+
+    with pytest.raises(RuntimeError, match=f"{env_name!r} {message}") as caught:
+        asyncio.run(check_preflight(config))
+    assert "fixture" not in str(caught.value)
+
+
+def test_run_uses_configured_key_for_preflight_and_proxy(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    env_name = "AGENTBENCH_TEST_BACKEND_KEY"
+    api_key = "configured-upstream-key"
+    config.backend.api_key_env = env_name
+    monkeypatch.setenv(env_name, api_key)
+    monkeypatch.setattr(runner, "check_preflight", check_preflight)
+    monkeypatch.setattr(runner, "check_agent_preflight", lambda *_args: asyncio.sleep(0))
+    seen = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(200)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(
+        runner.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_class(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    create_proxy = runner.create_request_proxy_lifecycle
+
+    def proxy(*args, upstream_api_key):
+        seen.append(upstream_api_key)
+        return create_proxy(*args)
+
+    monkeypatch.setattr(runner, "create_request_proxy_lifecycle", proxy)
+
+    output = asyncio.run(runner.run_benchmark(config))
+
+    assert seen == [f"Bearer {api_key}", api_key]
+    for name in ("manifest.json", "summary.json", "requests.jsonl"):
+        assert api_key not in (output / name).read_text()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "connection", "status"])
 def test_backend_preflight_preserves_failure_details(tmp_path, monkeypatch, failure):
     from agentinfer.agentbench.benchkit import runner
@@ -381,7 +518,7 @@ def test_backend_preflight_preserves_failure_details(tmp_path, monkeypatch, fail
 def test_preflight_failure_skips_remote_finalizers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from agentinfer.agentbench.benchkit import runner
 
-    async def fail(_config):
+    async def fail(_config, **_kwargs):
         raise RuntimeError("preflight failed")
 
     async def forbidden(_url):
@@ -404,7 +541,7 @@ def test_run_timeout_covers_setup_and_still_finalizes(tmp_path: Path, monkeypatc
 
     _patch_successful_run(monkeypatch)
 
-    async def blocked_preflight(_config):
+    async def blocked_preflight(_config, **_kwargs):
         await asyncio.Event().wait()
 
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.check_preflight", blocked_preflight)
@@ -530,7 +667,7 @@ def test_run_artifacts_index_raw_evidence_without_embedding_payloads(
     monkeypatch.setattr(
         runner,
         "create_request_proxy_lifecycle",
-        lambda *args: (
+        lambda *args, **_kwargs: (
             proxy_args.append(args)
             or SimpleNamespace(
                 start=lambda: asyncio.sleep(0, result=SimpleNamespace(base_url="http://proxy")),
@@ -569,7 +706,11 @@ def test_run_artifacts_index_raw_evidence_without_embedding_payloads(
     assert all(row["metadata"] == {} for row in manifest["evidence"])
     assert all(row["metadata"] == {} for rows in summary["source_health"]["sources"].values() for row in rows)
     assert summary["cli"] == {"entrypoint": "test"}
-    assert summary["router"] == {"applicable": False, "events": {}}
+    assert summary["router"] == {
+        "applicable": False,
+        "events": {},
+        "prediction": {},
+    }
     assert metrics_urls == ["http://vllm:8000/metrics", "http://vllm:8000/metrics"]
     assert proxy_args[0][1] == "http://router:8400"
 
@@ -578,7 +719,7 @@ def test_non_graceful_proxy_close_fails_run(tmp_path: Path, monkeypatch: pytest.
     _patch_successful_run(monkeypatch)
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.create_request_proxy_lifecycle",
-        lambda *_args: SimpleNamespace(
+        lambda *_args, **_kwargs: SimpleNamespace(
             start=lambda: asyncio.sleep(0, result=SimpleNamespace(base_url="http://proxy")),
             wait_ready=lambda _timeout: asyncio.sleep(0),
             close=lambda: asyncio.sleep(

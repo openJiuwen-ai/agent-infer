@@ -46,6 +46,46 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+## Run Terminal-Bench 4.1.0
+
+Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0
+installed in a Python 3.12 environment. Agent binaries must match the Docker platform.
+Set `HARBOR_EXECUTABLE` to select the Harbor CLI for `prepare` and `run`.
+The default data directory is `agentinfer/agentbench/data/terminalbench`.
+
+```bash
+vllm bench serve --agentinfer prepare terminalbench
+vllm bench serve --agentinfer prepare terminalbench --with-images --task-nums 4
+```
+
+An existing complete export of the same version can be reused with `--with-images`. Increasing `--task-nums`
+extends the prefix and reuses compatible images. Docker selects the native platform for each pinned image.
+The preparation report is `images.json`. Retry an interrupted export with the same `--output-dir`.
+For a new export, choose an empty directory and update the dataset paths in the run config.
+
+The example config defaults to JiuwenSwarm 0.2.8 `agent.code.normal`. Build its container runtime once
+from an environment with WorkSwarm 0.2.8, OpenJiuwen 0.1.20, and uv. Set `AGENTBENCH_JIUWENSWARM_RUNTIME`
+to an existing runtime directory to reuse it.
+
+```bash
+python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime --output-dir "$PWD/.runtime/jiuwen"
+export AGENTBENCH_JIUWENSWARM_RUNTIME="$PWD/.runtime/jiuwen"
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/terminalbench_vllm.yaml \
+  --task-num 4 --max-concurrency 2 --result-dir results/terminalbench
+```
+
+Set the model and URL in the example config. To select Claude `single` or DSH `single`/`plan-subagent`,
+use the commented examples with their endpoints. Claude needs a native Linux CLI. DSH needs 0.2.1-rc.2
+and Node.js 22.19.0 or later within the 22.x series, or Node.js 24 or later.
+Use `DSH_NODE_EXECUTABLE` to select a specific Node binary.
+
+By default, `run` executes the agent, keeps its artifacts and logs, and records requests in `requests.jsonl`.
+Image preparation covers only what the agent needs and the summary marks scoring as `skipped`.
+Add `--with-correctness` to enable Harbor's official verifier for each task. `correctness.json` then records
+rewards and coverage, including available rewards after an incomplete run. Both modes prepare the required
+images before timing starts and show per-task progress.
+
 ## Run One Cold Comparison
 
 The repository script starts the baseline, runs the workload, stops the service completely, starts the candidate,
@@ -241,16 +281,16 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 
 ## Select an agent and transparent Router
 
-The default example is `agentinfer/agentbench/configs/swebench_vllm.yaml`. Claude Code supports `single` and
-`plan-subagent` and requires the Claude CLI and tmux. JiuwenSwarm supports `code.normal` and requires its CLI; DSH
-supports `single` and `plan-subagent` and requires the DeepSeek Harness CLI. Change the runtime, profile,
-executable, and endpoint together:
+The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
+Claude Code also supports `single` and requires the Claude CLI and tmux. The same YAML includes the commented
+JiuwenSwarm settings. This command selects WorkSwarm team mode for one task, with up to eight child launches
+and four children executing model or tool work at a time. For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile code.normal \
-  --agent-executable jiuwenswarm --endpoint /v1/chat/completions \
+  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable jiuwenswarm \
+  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
@@ -448,3 +488,51 @@ Heartbeats produce no model content; task deadlines and ZCode's model progress c
 Malformed auxiliary log records, missing fields and read errors are reported in `model_log_warnings` without
 overriding task outcomes or cancellation. Error counts cover successfully parsed records only; a zero count with
 parsing warnings does not establish that no model error occurred.
+
+### WorkSwarm 0.2.8 Code modes
+
+Run JiuwenSwarm on Linux with `bwrap`. Install `workswarm==0.2.8` (`openjiuwen==0.1.20`, Python 3.11–3.13)
+and AgentInfer in the agent environment.
+The executable remains `jiuwenswarm`. The aliases `code.normal` and `code.team` normalize to
+`agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
+
+Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
+N counts cumulative successful child launches across the entire task, including teammates and descendants,
+excluding the main agent/leader. Closing a child does not refund a launch; resuming an instance does not count again.
+C limits distinct children executing model/tool work. Idle, queued, and child-waiting operations consume no slot.
+Team members reserve a launch when registered. A member that fails to start releases the reservation.
+A quota denial is returned to the calling tool so it can choose how to handle the remaining work.
+
+The model request records whether the parent is waiting without doing other work at the time of the child's request.
+It also marks teammates and asynchronous subagents as able to receive later work.
+
+Run adapter tests without a model service using `python -m pytest tests/agentbench/agents/jiuwenswarm -q`.
+The following command exercises the real runtime with a local simulated model.
+
+```bash
+AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
+```
+
+For the live SWE-bench test, set `AGENTBENCH_VLLM_URL`, `AGENTBENCH_VLLM_MODEL`, and
+`AGENTBENCH_JIUWENSWARM_EXECUTABLE`. The test uses `swebench_vllm.yaml` and selects the JiuwenSwarm settings
+through CLI flags. Set `AGENTBENCH_JIUWEN_TEST_CONFIG` to use a different YAML file.
+Prepare the dataset and official evaluation environment before running `test_live_swebench.py`. Both modes
+use the first task of the same selection. Pytest skips the test when the model URL or name is unavailable.
+
+## Accuracy CI configuration
+
+The accuracy E2E cases reuse `swebench_vllm.yaml` for Claude and `swebench_vllm_dsh.yaml` for DSH,
+preserving those shared YAMLs. DSH cases pass `--context-window` to match their serve limit;
+other callers keep the original defaults when they omit the override.
+Claude accuracy cases pass the serve context limit and an 8,192-token output budget through the Claude
+environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
+hands it to the requested regular user, and returns it to root after the case, including on failure.
+The cases use `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8` with a 65,536-token server context and
+reserve a loopback port per serve group. Ready selects JiuwenSwarm; nightly selects all four agents.
+Jiuwen runs as root in CI. Its tracked native sandbox issue can still cause the job to fail.
+
+`docker/Dockerfile` provides `ci`, `accuracy-jiuwen`, and `accuracy` targets with shared dependency stages.
+The scorer and Jiuwen SDK are added for ready accuracy; nightly also installs the remaining agent CLIs.
+Both accuracy targets use WorkSwarm 0.2.8 and OpenJiuwen 0.1.20, matching the upstream adapter.
+The preflight initializes an isolated temporary home before checking the model client and execution hooks.
+See the [accuracy E2E guide](../../../tests/e2e/acc/README.md) for triggers, scoring artifacts, and commands.
