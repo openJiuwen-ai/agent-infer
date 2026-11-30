@@ -124,6 +124,13 @@ RUN python3 -m venv /opt/agentbench/swebench-venv \
 # One target serves ready, nightly and CPU jobs; dependency layers precede the checkout.
 FROM agent-deps AS ci
 
+# The CPU adapter tests use Harbor without modifying the system Python packages.
+ARG CI_INSTALL_HARBOR=0
+RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
+      python3 -m venv --system-site-packages /opt/agentbench/harbor-venv \
+      && /opt/agentbench/harbor-venv/bin/python -m pip install --no-cache-dir 'harbor==0.25.0'; \
+    fi
+
 # Apply to root preparation and sudo benchmarks without rebuilding agent dependencies.
 ARG GITHUB_GIT_BASE_URL
 RUN git config --system http.version HTTP/1.1 \
