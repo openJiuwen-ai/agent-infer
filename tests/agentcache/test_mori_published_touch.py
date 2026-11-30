@@ -2,10 +2,15 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 """Compare publication recency with full HiRadix matching on identical cache states."""
 
+from importlib.util import find_spec
 from itertools import product
 from types import SimpleNamespace
 
 import pytest
+
+if find_spec("vllm") is None:
+    pytest.skip("requires the optional vLLM engine", allow_module_level=True)
+
 
 from agentinfer.agentcache.mori.hiradix import HiRadix
 from agentinfer.scheduling.domain import ProgramRef

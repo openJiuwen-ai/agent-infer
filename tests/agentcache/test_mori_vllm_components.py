@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
 
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = [*test_marks(hardware="cpu"), pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM")]
 
 
 @pytest.fixture(scope="module")

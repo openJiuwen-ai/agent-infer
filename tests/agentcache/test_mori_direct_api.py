@@ -3,13 +3,13 @@
 
 import asyncio
 import json
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request
 from starlette.responses import PlainTextResponse, StreamingResponse
-from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 
 from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
 from agentinfer.agentcache.mori.api import mori_parsed_request_body
@@ -27,6 +27,7 @@ from agentinfer.agentcache.mori.ipc import (
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu")
+requires_vllm = pytest.mark.skipif(find_spec("vllm") is None, reason="uses native vLLM HTTP interfaces")
 
 
 def _app_with_core(chat_mode=None):
@@ -59,7 +60,10 @@ def _app_with_core(chat_mode=None):
         ("sglang_unseeded_chat", True, None),
     ],
 )
+@requires_vllm
 def test_direct_chat_admits_original_facts_and_shares_the_native_json(monkeypatch, chat_mode, normalize, seed):
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+
     monkeypatch.delenv("VLLM_API_KEY", raising=False)
     app, calls = _app_with_core(chat_mode)
     decodes = []
@@ -186,6 +190,7 @@ def test_direct_observer_counts_shaped_sse_and_reads_fragmented_cached_usage(mon
     assert calls[-1] == (UTILITY_METHOD, "finish", [attempt, 27, 7, 5])
 
 
+@requires_vllm
 def test_direct_diagnostics_and_release_require_native_auth(monkeypatch):
     monkeypatch.setenv("VLLM_API_KEY", "ignored-environment-key")
     app, calls = _app_with_core()

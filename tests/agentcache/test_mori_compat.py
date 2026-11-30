@@ -2,9 +2,14 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 """Exercise the MORI serving ABI checks against the installed wheel."""
 
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
+
+if find_spec("vllm") is None:
+    pytest.skip("requires the optional vLLM engine", allow_module_level=True)
+
 import torch
 import vllm
 from vllm.v1.core.sched import output, scheduler

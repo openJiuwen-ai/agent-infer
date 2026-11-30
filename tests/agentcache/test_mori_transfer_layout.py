@@ -3,11 +3,16 @@
 """Exercise the existing vLLM descriptor builder with MORI H2D ranges."""
 
 import ctypes
+from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+
+if find_spec("vllm") is None:
+    pytest.skip("requires the optional vLLM engine", allow_module_level=True)
+
 import torch
 from vllm.v1.simple_kv_offload import cuda_mem_ops
 from vllm.v1.simple_kv_offload.metadata import SimpleCPUOffloadMetadata
