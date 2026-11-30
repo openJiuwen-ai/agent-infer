@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import asyncio
-import http.server
+import contextlib
+import functools
 import json
 import os
 import signal
@@ -12,6 +13,7 @@ import socket
 import stat
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -176,7 +178,8 @@ def test_start_app_services_retries_with_fresh_ports_on_bind_collision(tmp_path:
         'with log_path.open("a", encoding="utf-8") as fh:',
         '    fh.write(json.dumps({"attempt": attempt, "ports": ports}) + chr(10))',
         "if attempt == 1:",
-        "    sys.stderr.write(f\"OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', {ports[2]}): address already in use\" + chr(10))",
+        "    msg = f\"OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', {ports[2]}): \"",
+        '    sys.stderr.write(msg + "address already in use" + chr(10))',
         "    sys.stderr.flush()",
         "    sys.exit(1)",
         "time.sleep(30)",
@@ -303,17 +306,18 @@ def test_start_app_services_reaps_process_group_children_before_retry(
         "from pathlib import Path",
         "import psutil",
         f"log_path = Path({str(attempts_log)!r})",
-        'existing = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()] if log_path.exists() else []',
+        'raw_lines = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []',
+        "existing = [json.loads(line) for line in raw_lines]",
         "attempt = len(existing) + 1",
         'ports = [int(os.environ["WEB_PORT"]), int(os.environ["AGENT_SERVER_PORT"]), int(os.environ["GATEWAY_PORT"])]',
         "if attempt == 1:",
         '    normal = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])',
+        "    stubborn_cmd = (",
+        '        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "',
+        "        \"print('ready', flush=True); time.sleep(60)\"",
+        "    )",
         "    stubborn = subprocess.Popen(",
-        "        [",
-        "            sys.executable,",
-        '            "-c",',
-        "            \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)\",",
-        "        ],",
+        '        [sys.executable, "-c", stubborn_cmd],',
         "        stdout=subprocess.PIPE,",
         "        text=True,",
         "    )",
@@ -321,8 +325,10 @@ def test_start_app_services_reaps_process_group_children_before_retry(
         "    stubborn.stdout.readline()",
         "    stubborn.stdout.close()",
         '    with log_path.open("a", encoding="utf-8") as fh:',
-        '        fh.write(json.dumps({"attempt": 1, "ports": ports, "child_pids": [normal.pid, stubborn.pid]}) + chr(10))',
-        "    sys.stderr.write(f\"OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', {ports[2]}): address already in use\" + chr(10))",
+        '        row = {"attempt": 1, "ports": ports, "child_pids": [normal.pid, stubborn.pid]}',
+        "        fh.write(json.dumps(row) + chr(10))",
+        "    msg = f\"OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', {ports[2]}): \"",
+        '    sys.stderr.write(msg + "address already in use" + chr(10))',
         "    sys.stderr.flush()",
         "    sys.exit(1)",
         "alive = []",
@@ -384,36 +390,66 @@ def test_start_app_services_reaps_process_group_children_before_retry(
                         pass
 
 
-def test_jiuwenbox_server_ignores_foreign_healthy_listener_and_retries(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """_start_jiuwenbox_server must verify listener ownership before accepting /health 200."""
+def _make_test_instance(bin_dir: Path, artifact_dir: Path, workspace: Path, session_id: str) -> JiuwenInstance:
+    return JiuwenInstance(
+        executable=bin_dir / "jiuwenswarm",
+        artifact_dir=artifact_dir,
+        workspace=workspace,
+        session_id=session_id,
+        api_base_url="http://127.0.0.1:8000/v1",
+        model="test-model",
+        completion_timeout_seconds=60,
+    )
 
-    class _HealthHandler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            if self.path == "/health":
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"ok")
-            else:
-                self.send_response(404)
-                self.end_headers()
 
-        def log_message(self, format: str, *args: object) -> None:
-            del format, args
+async def _wait_for_stub_attempts(inst: JiuwenInstance, attempts_log: Path, target: int) -> None:
+    assert inst._process is not None
+    for _ in range(50):
+        if inst._process.returncode is not None:
+            raise RuntimeError(f"jiuwenswarm-start exited during startup with code {inst._process.returncode}")
+        if attempts_log.exists() and len(attempts_log.read_text(encoding="utf-8").splitlines()) >= target:
+            return
+        await asyncio.sleep(0.05)
+    raise TimeoutError(f"stub did not reach attempt {target}")
 
-    foreign_server = http.server.HTTPServer(("127.0.0.1", 0), _HealthHandler)
-    foreign_port = int(foreign_server.server_address[1])
-    foreign_thread = threading.Thread(target=foreign_server.serve_forever, daemon=True)
-    foreign_thread.start()
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    artifact_dir = tmp_path / "artifacts"
-    artifact_dir.mkdir()
-    attempts_log = tmp_path / "box-foreign-attempts.jsonl"
+async def _wait_for_stub_exit(inst: JiuwenInstance) -> None:
+    assert inst._process is not None
+    code = await inst._process.wait()
+    raise RuntimeError(f"jiuwenswarm-start exited during startup with code {code}")
 
+
+def _start_foreign_health_listener() -> tuple[int, Callable[[], None]]:
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(0.1)
+    port = int(server.getsockname()[1])
+    stop_event = threading.Event()
+    response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+    def _serve() -> None:
+        while not stop_event.is_set():
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn, contextlib.suppress(OSError):
+                conn.recv(1024)
+                conn.sendall(response)
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+
+    def _shutdown() -> None:
+        stop_event.set()
+        server.close()
+        thread.join(timeout=2)
+
+    return port, _shutdown
+
+
+def _write_real_jiuwenbox_stub(bin_dir: Path, attempts_log: Path) -> None:
     stub_lines = [
         f"#!{sys.executable}",
         "import http.server, json, sys, time",
@@ -428,7 +464,7 @@ def test_jiuwenbox_server_ignores_foreign_healthy_listener_and_retries(
         "    def do_GET(self):",
         '        self.send_response(200 if self.path == "/health" else 404)',
         "        self.end_headers()",
-        "    def log_message(self, format, *args):",
+        "    def log_message(self, *_args):",
         "        pass",
         "try:",
         '    server = http.server.HTTPServer(("127.0.0.1", port), Handler)',
@@ -441,24 +477,31 @@ def test_jiuwenbox_server_ignores_foreign_healthy_listener_and_retries(
     ]
     _write_executable(bin_dir / "jiuwenbox-server", "\n".join(stub_lines) + "\n")
 
-    inst = JiuwenInstance(
-        executable=bin_dir / "jiuwenswarm",
-        artifact_dir=artifact_dir,
-        workspace=tmp_path,
-        session_id="box-foreign-owner",
-        api_base_url="http://127.0.0.1:8000/v1",
-        model="test-model",
-        completion_timeout_seconds=60,
-    )
-    real_reserve_ports = instance_mod._reserve_ports
-    reserve_calls = 0
+
+def test_jiuwenbox_server_ignores_foreign_healthy_listener_and_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_start_jiuwenbox_server must verify listener ownership before accepting /health 200."""
+
+    foreign_port, stop_foreign = _start_foreign_health_listener()
+    bin_dir, artifact_dir = tmp_path / "bin", tmp_path / "artifacts"
+    bin_dir.mkdir()
+    artifact_dir.mkdir()
+    attempts_log = tmp_path / "box-foreign-attempts.jsonl"
+    _write_real_jiuwenbox_stub(bin_dir, attempts_log)
+    inst = _make_test_instance(bin_dir, artifact_dir, tmp_path, "box-foreign-owner")
+    real_reserve = instance_mod._reserve_ports
+    calls = 0
 
     def reserve_foreign_first(count: int, *, exclude: Any = ()) -> list[instance_mod._PortLease]:
-        nonlocal reserve_calls
-        reserve_calls += 1
-        if reserve_calls == 1 and count == 1:
-            return [instance_mod._PortLease(port=foreign_port)]
-        return real_reserve_ports(count, exclude=exclude)
+        nonlocal calls
+        calls += 1
+        return (
+            [instance_mod._PortLease(port=foreign_port)]
+            if calls == 1 and count == 1
+            else real_reserve(count, exclude=exclude)
+        )
 
     monkeypatch.setattr(instance_mod, "_reserve_ports", reserve_foreign_first)
 
@@ -466,35 +509,31 @@ def test_jiuwenbox_server_ignores_foreign_healthy_listener_and_retries(
         try:
             await inst._start_jiuwenbox_server()
             assert inst.jiuwenbox_port != foreign_port
-            assert inst.jiuwenbox_url == f"http://127.0.0.1:{inst.jiuwenbox_port}"
         finally:
             await inst.stop()
 
     try:
         asyncio.run(run())
     finally:
-        foreign_server.shutdown()
-        foreign_server.server_close()
-        foreign_thread.join(timeout=2)
+        stop_foreign()
 
     records = [json.loads(line) for line in attempts_log.read_text(encoding="utf-8").splitlines()]
     assert len(records) == 2
     assert records[0]["port"] == foreign_port
     assert records[1]["port"] != foreign_port
     assert inst.jiuwenbox_url == records[1]["url"]
-    stderr_text = (artifact_dir / "jiuwenbox-server.stderr.log").read_text(encoding="utf-8").lower()
-    assert "address already in use" in stderr_text
+    assert (
+        "address already in use" in (artifact_dir / "jiuwenbox-server.stderr.log").read_text(encoding="utf-8").lower()
+    )
 
 
 def test_start_app_services_retries_on_workswarm_port_group_exhausted(tmp_path: Path) -> None:
     """WorkSwarm pre-check port-group exhaustion must trigger port reallocation and retry."""
 
-    bin_dir = tmp_path / "bin"
+    bin_dir, artifact_dir = tmp_path / "bin", tmp_path / "artifacts"
     bin_dir.mkdir()
-    artifact_dir = tmp_path / "artifacts"
     artifact_dir.mkdir()
     attempts_log = tmp_path / "precheck-attempts.jsonl"
-
     stub_lines = [
         f"#!{sys.executable}",
         "import json, os, sys, time",
@@ -512,29 +551,11 @@ def test_start_app_services_retries_on_workswarm_port_group_exhausted(tmp_path: 
         "time.sleep(30)",
     ]
     _write_executable(bin_dir / "jiuwenswarm-start", "\n".join(stub_lines) + "\n")
-
-    inst = JiuwenInstance(
-        executable=bin_dir / "jiuwenswarm",
-        artifact_dir=artifact_dir,
-        workspace=tmp_path,
-        session_id="precheck-retry",
-        api_base_url="http://127.0.0.1:8000/v1",
-        model="test-model",
-        completion_timeout_seconds=60,
-    )
-
-    async def fake_wait_ready() -> None:
-        assert inst._process is not None
-        for _ in range(50):
-            if inst._process.returncode is not None:
-                raise RuntimeError(f"jiuwenswarm-start exited during startup with code {inst._process.returncode}")
-            if attempts_log.exists() and len(attempts_log.read_text().splitlines()) >= 2:
-                return
-            await asyncio.sleep(0.05)
-        raise TimeoutError("stub did not reach attempt 2")
+    inst = _make_test_instance(bin_dir, artifact_dir, tmp_path, "precheck-retry")
 
     async def run() -> None:
-        with patch.object(inst, "_wait_ready", side_effect=fake_wait_ready):
+        wait_ready = functools.partial(_wait_for_stub_attempts, inst, attempts_log, 2)
+        with patch.object(inst, "_wait_ready", new=wait_ready):
             await inst._start_app_services()
         await inst.stop()
 
@@ -542,22 +563,21 @@ def test_start_app_services_retries_on_workswarm_port_group_exhausted(tmp_path: 
     records = [json.loads(line) for line in attempts_log.read_text().splitlines()]
     assert len(records) == 2
     assert set(records[0]["ports"]).isdisjoint(set(records[1]["ports"]))
-    stderr_text = (artifact_dir / "jiuwenswarm-services.stderr.log").read_text(encoding="utf-8")
-    assert "No available port group within scan_range=10" in stderr_text
+    assert "No available port group within scan_range=10" in (
+        artifact_dir / "jiuwenswarm-services.stderr.log"
+    ).read_text(encoding="utf-8")
 
 
 def test_start_app_services_does_not_retry_on_config_error(tmp_path: Path) -> None:
     """Ordinary configuration errors must fail immediately without retrying."""
 
-    bin_dir = tmp_path / "bin"
+    bin_dir, artifact_dir = tmp_path / "bin", tmp_path / "artifacts"
     bin_dir.mkdir()
-    artifact_dir = tmp_path / "artifacts"
     artifact_dir.mkdir()
     attempts_log = tmp_path / "config-error-attempts.jsonl"
-
     stub_lines = [
         f"#!{sys.executable}",
-        "import json, os, sys",
+        "import json, sys",
         "from pathlib import Path",
         f"log_path = Path({str(attempts_log)!r})",
         "attempt = len(log_path.read_text().splitlines()) + 1 if log_path.exists() else 1",
@@ -568,26 +588,12 @@ def test_start_app_services_does_not_retry_on_config_error(tmp_path: Path) -> No
         "sys.exit(1)",
     ]
     _write_executable(bin_dir / "jiuwenswarm-start", "\n".join(stub_lines) + "\n")
-
-    inst = JiuwenInstance(
-        executable=bin_dir / "jiuwenswarm",
-        artifact_dir=artifact_dir,
-        workspace=tmp_path,
-        session_id="config-error-no-retry",
-        api_base_url="http://127.0.0.1:8000/v1",
-        model="test-model",
-        completion_timeout_seconds=60,
-    )
-
-    async def wait_for_exit() -> None:
-        assert inst._process is not None
-        code = await inst._process.wait()
-        raise RuntimeError(f"jiuwenswarm-start exited during startup with code {code}")
+    inst = _make_test_instance(bin_dir, artifact_dir, tmp_path, "config-error-no-retry")
 
     async def run() -> None:
         try:
             with (
-                patch.object(inst, "_wait_ready", side_effect=wait_for_exit),
+                patch.object(inst, "_wait_ready", new=functools.partial(_wait_for_stub_exit, inst)),
                 pytest.raises(RuntimeError, match="exited during startup with code 1"),
             ):
                 await inst._start_app_services()
@@ -595,19 +601,16 @@ def test_start_app_services_does_not_retry_on_config_error(tmp_path: Path) -> No
             await inst.stop()
 
     asyncio.run(run())
-    records = [json.loads(line) for line in attempts_log.read_text().splitlines()]
-    assert len(records) == 1
+    assert len(attempts_log.read_text().splitlines()) == 1
 
 
 def test_start_app_services_preserves_attempt1_log_and_scopes_retry_check_to_current_attempt(tmp_path: Path) -> None:
     """Retry logs must be preserved across attempts without leaking attempt-1 markers into attempt-2."""
 
-    bin_dir = tmp_path / "bin"
+    bin_dir, artifact_dir = tmp_path / "bin", tmp_path / "artifacts"
     bin_dir.mkdir()
-    artifact_dir = tmp_path / "artifacts"
     artifact_dir.mkdir()
     attempts_log = tmp_path / "scoped-log-attempts.jsonl"
-
     stub_lines = [
         f"#!{sys.executable}",
         "import json, sys",
@@ -624,26 +627,12 @@ def test_start_app_services_preserves_attempt1_log_and_scopes_retry_check_to_cur
         "sys.exit(1)",
     ]
     _write_executable(bin_dir / "jiuwenswarm-start", "\n".join(stub_lines) + "\n")
-
-    inst = JiuwenInstance(
-        executable=bin_dir / "jiuwenswarm",
-        artifact_dir=artifact_dir,
-        workspace=tmp_path,
-        session_id="scoped-log-retry",
-        api_base_url="http://127.0.0.1:8000/v1",
-        model="test-model",
-        completion_timeout_seconds=60,
-    )
-
-    async def wait_for_exit() -> None:
-        assert inst._process is not None
-        code = await inst._process.wait()
-        raise RuntimeError(f"jiuwenswarm-start exited during startup with code {code}")
+    inst = _make_test_instance(bin_dir, artifact_dir, tmp_path, "scoped-log-retry")
 
     async def run() -> None:
         try:
             with (
-                patch.object(inst, "_wait_ready", side_effect=wait_for_exit),
+                patch.object(inst, "_wait_ready", new=functools.partial(_wait_for_stub_exit, inst)),
                 pytest.raises(RuntimeError, match="exited during startup with code 1"),
             ):
                 await inst._start_app_services()
@@ -651,37 +640,17 @@ def test_start_app_services_preserves_attempt1_log_and_scopes_retry_check_to_cur
             await inst.stop()
 
     asyncio.run(run())
-    records = [json.loads(line) for line in attempts_log.read_text().splitlines()]
-    assert len(records) == 2
+    assert len(attempts_log.read_text().splitlines()) == 2
     stderr_text = (artifact_dir / "jiuwenswarm-services.stderr.log").read_text(encoding="utf-8")
     assert "OSError: [Errno 98] address already in use" in stderr_text
     assert "ConfigurationError: missing api_base in config.yaml" in stderr_text
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX Unix socket and session isolation")
-def test_start_stops_detached_resident_worker_before_retry_and_changes_worker_pid(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Detached WorkSwarm resident workers from attempt 1 must be stopped before retry so attempt 2 starts a fresh one."""
-
-    monkeypatch.setattr(instance_mod, "_STARTUP_TIMEOUT_SECONDS", 10.0)
-    monkeypatch.setattr(instance_mod, "_GROUP_REAP_TIMEOUT_SECONDS", 0.2)
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    artifact_dir = tmp_path / "artifacts"
-    artifact_dir.mkdir()
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    attempts_log = tmp_path / "worker-retry-attempts.jsonl"
-
-    stub_pkg = tmp_path / "stub_pkg"
+def _write_worker_stub_package(stub_pkg: Path) -> None:
     worker_pkg = stub_pkg / "jiuwenswarm" / "server" / "worker"
     worker_pkg.mkdir(parents=True)
     for pkg_dir in (stub_pkg / "jiuwenswarm", stub_pkg / "jiuwenswarm" / "server", worker_pkg):
         (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
-
     worker_main = "\n".join(
         [
             "import os, signal, socket, sys",
@@ -715,24 +684,17 @@ def test_start_stops_detached_resident_worker_before_retry_and_changes_worker_pi
     )
     (worker_pkg / "main.py").write_text(worker_main + "\n", encoding="utf-8")
 
+
+def _write_init_and_box_stubs(bin_dir: Path) -> None:
     minimal_config = yaml.safe_dump(
         {
             "models": {"defaults": [{"model_client_config": {}}]},
-            "react": {
-                "model_name": "",
-                "subagents": {"browser_agent": {"enabled": True}},
-            },
+            "react": {"model_name": "", "subagents": {"browser_agent": {"enabled": True}}},
             "setup_guide": {"enabled": True},
             "auto_recap": {"enabled": True},
             "updater": {"enabled": True},
             "permissions": {},
-            "modes": {
-                "code": {
-                    "memory": {"enabled": True},
-                    "rails": [],
-                    "tools": [],
-                }
-            },
+            "modes": {"code": {"memory": {"enabled": True}, "rails": [], "tools": []}},
             "hooks": {"disable_all_hooks": False},
         }
     )
@@ -747,7 +709,6 @@ def test_start_stops_detached_resident_worker_before_retry_and_changes_worker_pi
         ]
     )
     _write_executable(bin_dir / "jiuwenswarm-init", init_stub + "\n")
-
     box_stub = "\n".join(
         [
             f"#!{sys.executable}",
@@ -766,113 +727,129 @@ def test_start_stops_detached_resident_worker_before_retry_and_changes_worker_pi
     )
     _write_executable(bin_dir / "jiuwenbox-server", box_stub + "\n")
 
-    start_stub = "\n".join(
-        [
-            f"#!{sys.executable}",
-            "import json, os, socket, subprocess, sys, time",
-            "from pathlib import Path",
-            f"log_path = Path({str(attempts_log)!r})",
-            "existing = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()] if log_path.exists() else []",
-            "attempt = len(existing) + 1",
-            'endpoint = os.environ["JIUWENSWARM_RUNTIME_SOCKET"]',
-            "def _socket_alive(path):",
-            "    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)",
-            "    try:",
-            "        s.connect(path)",
-            "        return True",
-            "    except OSError:",
-            "        return False",
-            "    finally:",
-            "        s.close()",
-            "def _spawn_worker():",
-            "    proc = subprocess.Popen(",
-            '        [sys.executable, "-m", "jiuwenswarm.server.worker.main", "--socket", endpoint],',
-            "        start_new_session=True,",
-            "        stdout=subprocess.PIPE,",
-            "        text=True,",
-            "    )",
-            "    assert proc.stdout is not None",
-            "    line = proc.stdout.readline().strip()",
-            "    proc.stdout.close()",
-            '    assert line.startswith("READY "), f"unexpected worker banner: {line!r}"',
-            "    return proc.pid",
-            "if attempt == 1:",
-            "    worker_pid = _spawn_worker()",
-            '    with log_path.open("a", encoding="utf-8") as fh:',
-            '        fh.write(json.dumps({"attempt": 1, "worker_pid": worker_pid, "reused_worker": False}) + chr(10))',
-            '    sys.stderr.write("OSError: [Errno 98] address already in use" + chr(10))',
-            "    sys.stderr.flush()",
-            "    sys.exit(1)",
-            "if _socket_alive(endpoint):",
-            "    reused = True",
-            '    worker_pid = existing[0]["worker_pid"]',
-            "else:",
-            "    reused = False",
-            "    worker_pid = _spawn_worker()",
-            'with log_path.open("a", encoding="utf-8") as fh:',
-            '    fh.write(json.dumps({"attempt": 2, "worker_pid": worker_pid, "reused_worker": reused}) + chr(10))',
-            "listener_code = (",
-            '    "import socket, sys, time; "',
-            "    \"s = socket.create_server(('127.0.0.1', int(sys.argv[1]))); \"",
-            "    \"print('LISTENING', flush=True); time.sleep(60)\"",
-            ")",
-            "children = []",
-            'for port_env, role in (("GATEWAY_PORT", "jiuwenswarm.gateway.app_gateway"), ("AGENT_SERVER_PORT", "jiuwenswarm.server.app_agentserver")):',
-            "    p = subprocess.Popen(",
-            '        [sys.executable, "-c", listener_code, os.environ[port_env], role],',
-            "        stdout=subprocess.PIPE,",
-            "        text=True,",
-            "    )",
-            "    assert p.stdout is not None",
-            "    p.stdout.readline()",
-            "    p.stdout.close()",
-            "    children.append(p)",
-            "time.sleep(60)",
-        ]
-    )
-    _write_executable(bin_dir / "jiuwenswarm-start", start_stub + "\n")
 
-    inst = JiuwenInstance(
-        executable=bin_dir / "jiuwenswarm",
-        artifact_dir=artifact_dir,
-        workspace=workspace,
-        session_id="worker-retry-session",
-        api_base_url="http://127.0.0.1:8000/v1",
-        model="test-model",
-        completion_timeout_seconds=60,
-    )
-    existing_pythonpath = inst.environment.get("PYTHONPATH", "")
-    inst.environment["PYTHONPATH"] = (
-        f"{stub_pkg}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(stub_pkg)
-    )
+_WORKER_RETRY_START_BODY = """
+import json, os, socket, subprocess, sys, time
+from pathlib import Path
 
-    started_worker_pid: int | None = None
+log_path = Path(__LOG_PATH__)
+raw_lines = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+existing = [json.loads(line) for line in raw_lines]
+attempt = len(existing) + 1
+endpoint = os.environ["JIUWENSWARM_RUNTIME_SOCKET"]
 
-    async def run() -> None:
-        nonlocal started_worker_pid
+def _socket_alive(path):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+def _spawn_worker():
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "jiuwenswarm.server.worker.main", "--socket", endpoint],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    line = proc.stdout.readline().strip()
+    proc.stdout.close()
+    assert line.startswith("READY "), f"unexpected worker banner: {line!r}"
+    return proc.pid
+
+if attempt == 1:
+    worker_pid = _spawn_worker()
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"attempt": 1, "worker_pid": worker_pid, "reused_worker": False}) + chr(10))
+    sys.stderr.write("OSError: [Errno 98] address already in use" + chr(10))
+    sys.stderr.flush()
+    sys.exit(1)
+
+reused = _socket_alive(endpoint)
+worker_pid = existing[0]["worker_pid"] if reused else _spawn_worker()
+with log_path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"attempt": 2, "worker_pid": worker_pid, "reused_worker": reused}) + chr(10))
+
+listener_code = (
+    "import socket, sys, time; "
+    "s = socket.create_server(('127.0.0.1', int(sys.argv[1]))); "
+    "print('LISTENING', flush=True); time.sleep(60)"
+)
+roles = (
+    ("GATEWAY_PORT", "jiuwenswarm.gateway.app_gateway"),
+    ("AGENT_SERVER_PORT", "jiuwenswarm.server.app_agentserver"),
+)
+children = []
+for port_env, role in roles:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", listener_code, os.environ[port_env], role],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    proc.stdout.readline()
+    proc.stdout.close()
+    children.append(proc)
+time.sleep(60)
+"""
+
+
+def _write_worker_retry_start_stub(bin_dir: Path, attempts_log: Path) -> None:
+    body = _WORKER_RETRY_START_BODY.replace("__LOG_PATH__", repr(str(attempts_log)))
+    _write_executable(bin_dir / "jiuwenswarm-start", f"#!{sys.executable}\n{body}")
+
+
+def _cleanup_recorded_worker_pids(attempts_log: Path) -> None:
+    if not attempts_log.exists():
+        return
+    for line in attempts_log.read_text(encoding="utf-8").splitlines():
+        pid = json.loads(line).get("worker_pid")
+        if isinstance(pid, int):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Unix socket and session isolation")
+def test_start_stops_detached_resident_worker_before_retry_and_changes_worker_pid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Detached attempt-1 resident workers must be stopped before retry so attempt 2 starts fresh."""
+
+    monkeypatch.setattr(instance_mod, "_STARTUP_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(instance_mod, "_GROUP_REAP_TIMEOUT_SECONDS", 0.2)
+    bin_dir, artifact_dir, workspace = tmp_path / "bin", tmp_path / "artifacts", tmp_path / "workspace"
+    for directory in (bin_dir, artifact_dir, workspace):
+        directory.mkdir()
+    attempts_log, stub_pkg = tmp_path / "worker-retry-attempts.jsonl", tmp_path / "stub_pkg"
+    _write_worker_stub_package(stub_pkg)
+    _write_init_and_box_stubs(bin_dir)
+    _write_worker_retry_start_stub(bin_dir, attempts_log)
+    inst = _make_test_instance(bin_dir, artifact_dir, workspace, "worker-retry-session")
+    prev_pypath = inst.environment.get("PYTHONPATH", "")
+    inst.environment["PYTHONPATH"] = f"{stub_pkg}{os.pathsep}{prev_pypath}" if prev_pypath else str(stub_pkg)
+
+    async def run() -> int:
         try:
             await inst.start()
             assert inst._runtime_worker is not None
-            started_worker_pid = inst._runtime_worker[0].pid
+            return inst._runtime_worker[0].pid
         finally:
             await inst.stop()
 
     try:
-        asyncio.run(run())
+        started_worker_pid = asyncio.run(run())
         records = [json.loads(line) for line in attempts_log.read_text(encoding="utf-8").splitlines()]
         assert len(records) == 2
-        assert records[0]["reused_worker"] is False
-        assert records[1]["reused_worker"] is False
+        assert not records[0]["reused_worker"]
+        assert not records[1]["reused_worker"]
         assert records[0]["worker_pid"] != records[1]["worker_pid"]
         assert started_worker_pid == records[1]["worker_pid"]
         assert not _pid_is_alive(records[0]["worker_pid"])
         assert not _pid_is_alive(records[1]["worker_pid"])
     finally:
-        if attempts_log.exists():
-            for line in attempts_log.read_text(encoding="utf-8").splitlines():
-                pid = json.loads(line).get("worker_pid")
-                if isinstance(pid, int):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+        _cleanup_recorded_worker_pids(attempts_log)
