@@ -13,6 +13,7 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -36,7 +37,13 @@ _GROUP_REAP_TIMEOUT_SECONDS = 1.0
 _PORT_BIND_MAX_ATTEMPTS = 3
 _PORT_RESERVATION_LOCK = threading.Lock()
 _RESERVED_PORTS: set[int] = set()
-_ADDRESS_IN_USE_MARKERS = ("address already in use", "errno 98", "eaddrinuse")
+_ADDRESS_IN_USE_MARKERS = (
+    "address already in use",
+    "errno 98",
+    "eaddrinuse",
+    "no available port group",
+)
+_PORT_ALREADY_IN_USE_RE = re.compile(r"\bports?\b[^\n]*\balready in use\b")
 
 
 @dataclass
@@ -337,7 +344,7 @@ class JiuwenInstance:
 
         owned_process, interpreter = worker
         try:
-            with (self.artifact_dir / "jiuwenswarm-worker-stop.log").open("wb") as log:
+            with (self.artifact_dir / "jiuwenswarm-worker-stop.log").open("ab") as log:
                 try:
                     await self._request_worker_shutdown(interpreter, log)
                 except (OSError, RuntimeError) as exc:
@@ -390,8 +397,16 @@ class JiuwenInstance:
             self._jiuwenbox_port_lease = new_lease
             self.jiuwenbox_port = new_lease.port
             self.jiuwenbox_url = f"http://127.0.0.1:{self.jiuwenbox_port}"
-            self._jiuwenbox_stdout = stdout_path.open("wb")
-            self._jiuwenbox_stderr = stderr_path.open("wb")
+            self._jiuwenbox_stdout = stdout_path.open("ab")
+            self._jiuwenbox_stderr = stderr_path.open("ab")
+            if attempt > 1:
+                marker = f"\n--- jiuwenbox-server retry attempt {attempt}/{_PORT_BIND_MAX_ATTEMPTS} ---\n".encode()
+                self._jiuwenbox_stdout.write(marker)
+                self._jiuwenbox_stderr.write(marker)
+                self._jiuwenbox_stdout.flush()
+                self._jiuwenbox_stderr.flush()
+            stdout_offset = stdout_path.stat().st_size
+            stderr_offset = stderr_path.stat().st_size
             env = dict(self.environment)
             env["JIUWENBOX_POLICY_PATH"] = str(self.jiuwenbox_policy_path)
             self._jiuwenbox_process = await asyncio.create_subprocess_exec(
@@ -406,25 +421,33 @@ class JiuwenInstance:
                 stderr=self._jiuwenbox_stderr,
                 start_new_session=os.name != "nt",
             )
-            # Wait for the HTTP server to answer /health before creating a sandbox.
+            # Wait for this jiuwenbox-server process tree to own the port and answer /health.
             deadline = asyncio.get_running_loop().time() + _STARTUP_TIMEOUT_SECONDS
             exited_code: int | None = None
             while asyncio.get_running_loop().time() < deadline:
                 if self._jiuwenbox_process.returncode is not None:
                     exited_code = self._jiuwenbox_process.returncode
                     break
-                if await asyncio.to_thread(_jiuwenbox_healthy, self.jiuwenbox_url):
+                if await asyncio.to_thread(
+                    _owns_jiuwenbox_port, self._jiuwenbox_process.pid, self.jiuwenbox_port
+                ) and await asyncio.to_thread(_jiuwenbox_healthy, self.jiuwenbox_url):
                     return
                 await asyncio.sleep(0.2)
             if exited_code is None:
                 raise TimeoutError("jiuwenbox-server startup timed out")
+            process = self._jiuwenbox_process
             self._jiuwenbox_process = None
+            if process is not None:
+                await _terminate_process(process, terminate_group_on_exit=True)
             for handle_name in ("_jiuwenbox_stdout", "_jiuwenbox_stderr"):
                 handle = getattr(self, handle_name)
                 if handle is not None:
                     handle.close()
                     setattr(self, handle_name, None)
-            if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(stderr_path, stdout_path):
+            if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(
+                (stderr_path, stderr_offset),
+                (stdout_path, stdout_offset),
+            ):
                 logger.warning(
                     "jiuwenbox-server hit address-in-use on port %s (attempt %s/%s); reallocating",
                     self.jiuwenbox_port,
@@ -449,8 +472,16 @@ class JiuwenInstance:
 
         for attempt in range(1, _PORT_BIND_MAX_ATTEMPTS + 1):
             self._port_env_signatures = {path: _file_signature(path) for path in env_paths}
-            self._stdout = stdout_path.open("wb")
-            self._stderr = stderr_path.open("wb")
+            self._stdout = stdout_path.open("ab")
+            self._stderr = stderr_path.open("ab")
+            if attempt > 1:
+                marker = f"\n--- jiuwenswarm-start retry attempt {attempt}/{_PORT_BIND_MAX_ATTEMPTS} ---\n".encode()
+                self._stdout.write(marker)
+                self._stderr.write(marker)
+                self._stdout.flush()
+                self._stderr.flush()
+            stdout_offset = stdout_path.stat().st_size
+            stderr_offset = stderr_path.stat().st_size
             self._process = await asyncio.create_subprocess_exec(
                 start_executable,
                 "app",
@@ -468,12 +499,16 @@ class JiuwenInstance:
                 self._process = None
                 if process is not None:
                     await _terminate_process(process, terminate_group_on_exit=True)
+                await self._stop_runtime_worker()
                 for handle_name in ("_stdout", "_stderr"):
                     handle = getattr(self, handle_name)
                     if handle is not None:
                         handle.close()
                         setattr(self, handle_name, None)
-                if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(stderr_path, stdout_path):
+                if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(
+                    (stderr_path, stderr_offset),
+                    (stdout_path, stdout_offset),
+                ):
                     collided = (self.web_port, self.agent_server_port, self.gateway_port)
                     logger.warning(
                         "jiuwenswarm-start hit address-in-use on ports %s (attempt %s/%s); reallocating",
@@ -801,14 +836,43 @@ def _allocate_ports(count: int) -> tuple[int, ...]:
             lease.release()
 
 
-def _is_address_in_use_log(*log_paths: Path) -> bool:
-    for log_path in log_paths:
+def _is_address_in_use_log(*log_entries: Path | tuple[Path, int]) -> bool:
+    for entry in log_entries:
+        if isinstance(entry, tuple):
+            log_path, start_offset = entry
+        else:
+            log_path, start_offset = entry, 0
         try:
-            content = log_path.read_text(encoding="utf-8", errors="ignore").lower()
+            with log_path.open("rb") as fh:
+                if start_offset > 0:
+                    fh.seek(start_offset)
+                content = fh.read().decode("utf-8", errors="ignore").lower()
         except OSError:
             continue
-        if any(marker in content for marker in _ADDRESS_IN_USE_MARKERS):
+        if any(marker in content for marker in _ADDRESS_IN_USE_MARKERS) or _PORT_ALREADY_IN_USE_RE.search(content):
             return True
+    return False
+
+
+def _owns_jiuwenbox_port(launcher_pid: int, port: int) -> bool:
+    """Confirm the loopback listener on `port` belongs to this JiuwenBox process tree."""
+
+    try:
+        root = psutil.Process(launcher_pid)
+        candidates = [root, *root.children(recursive=True)]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+    for proc in candidates:
+        try:
+            if any(
+                conn.status == psutil.CONN_LISTEN
+                and conn.laddr.ip in ("127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1")
+                and conn.laddr.port == port
+                for conn in proc.net_connections(kind="tcp")
+            ):
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
     return False
 
 
