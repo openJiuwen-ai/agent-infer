@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import socket
 import stat
 import sys
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import psutil
 import pytest
 
 from agentinfer.agentbench.agents.jiuwenswarm import instance as instance_mod
@@ -29,7 +32,11 @@ def _write_executable(path: Path, body: str) -> None:
 def test_concurrent_instances_reserve_disjoint_ports_and_release_on_stop(tmp_path: Path) -> None:
     """Concurrent JiuwenInstance allocations must never receive overlapping ports."""
 
-    ports_seq = iter([41001, 41002, 41003, 41001, 41002, 41004, 41005, 41006])
+    seed_leases = _reserve_ports(6)
+    p1, p2, p3, p4, p5, p6 = (lease.port for lease in seed_leases)
+    for lease in seed_leases:
+        lease.release()
+    ports_seq = iter([p1, p2, p3, p1, p2, p4, p5, p6])
     real_socket = socket.socket
 
     class FakeTcpSocket:
@@ -74,8 +81,8 @@ def test_concurrent_instances_reserve_disjoint_ports_and_release_on_stop(tmp_pat
     try:
         ports_a = {a.web_port, a.agent_server_port, a.gateway_port}
         ports_b = {b.web_port, b.agent_server_port, b.gateway_port}
-        assert ports_a == {41001, 41002, 41003}
-        assert ports_b == {41004, 41005, 41006}
+        assert ports_a == {p1, p2, p3}
+        assert ports_b == {p4, p5, p6}
         assert ports_a.isdisjoint(ports_b)
     finally:
         asyncio.run(a.stop())
@@ -106,14 +113,15 @@ def test_concurrent_instances_reserve_disjoint_ports_and_release_on_stop(tmp_pat
 def test_cross_process_abstract_socket_claim_skips_occupied_port() -> None:
     """Ports claimed via Linux abstract socket by another process must be skipped."""
 
-    probe = _reserve_ports(1)[0]
-    busy_port = probe.port
-    probe.release()
+    seed_leases = _reserve_ports(2)
+    busy_port, free_port = seed_leases[0].port, seed_leases[1].port
+    for lease in seed_leases:
+        lease.release()
 
     external_claim = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     external_claim.bind(f"\0agentinfer.jiuwenswarm.port.{busy_port}")
     real_socket = socket.socket
-    ports_seq = iter([busy_port, busy_port + 1])
+    ports_seq = iter([busy_port, free_port])
 
     class FakeTcpSocket:
         def __init__(self, family: int, kind: int, *args: Any, **kwargs: Any) -> None:
@@ -139,7 +147,7 @@ def test_cross_process_abstract_socket_claim_skips_occupied_port() -> None:
         with patch("agentinfer.agentbench.agents.jiuwenswarm.instance.socket.socket", FakeTcpSocket):
             leases = _reserve_ports(1)
         try:
-            assert leases[0].port == busy_port + 1
+            assert leases[0].port == free_port
         finally:
             leases[0].release()
     finally:
@@ -255,3 +263,111 @@ def test_jiuwenbox_server_retries_with_fresh_port_on_bind_collision(tmp_path: Pa
     assert len(records) == 2
     assert records[0]["url"] != records[1]["url"]
     assert inst.jiuwenbox_url == records[1]["url"]
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        return instance_mod._worker_alive(psutil.Process(pid))
+    except psutil.NoSuchProcess:
+        return False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group reaping")
+def test_start_app_services_reaps_process_group_children_before_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Orphaned child processes from a failed attempt must be reaped before retrying."""
+
+    monkeypatch.setattr(instance_mod, "_GROUP_REAP_TIMEOUT_SECONDS", 0.2)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    artifact_dir = tmp_path / "artifacts"
+    artifact_dir.mkdir()
+    attempts_log = tmp_path / "reap-attempts.jsonl"
+
+    stub_lines = [
+        f"#!{sys.executable}",
+        "import json, os, subprocess, sys, time",
+        "from pathlib import Path",
+        "import psutil",
+        f"log_path = Path({str(attempts_log)!r})",
+        'existing = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()] if log_path.exists() else []',
+        "attempt = len(existing) + 1",
+        'ports = [int(os.environ["WEB_PORT"]), int(os.environ["AGENT_SERVER_PORT"]), int(os.environ["GATEWAY_PORT"])]',
+        "if attempt == 1:",
+        '    normal = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])',
+        "    stubborn = subprocess.Popen(",
+        "        [",
+        "            sys.executable,",
+        '            "-c",',
+        "            \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)\",",
+        "        ],",
+        "        stdout=subprocess.PIPE,",
+        "        text=True,",
+        "    )",
+        "    assert stubborn.stdout is not None",
+        "    stubborn.stdout.readline()",
+        "    stubborn.stdout.close()",
+        '    with log_path.open("a", encoding="utf-8") as fh:',
+        '        fh.write(json.dumps({"attempt": 1, "ports": ports, "child_pids": [normal.pid, stubborn.pid]}) + chr(10))',
+        "    sys.stderr.write(f\"OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', {ports[2]}): address already in use\" + chr(10))",
+        "    sys.stderr.flush()",
+        "    sys.exit(1)",
+        "alive = []",
+        'for pid in existing[0]["child_pids"]:',
+        "    try:",
+        "        proc = psutil.Process(pid)",
+        "        alive.append(proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE)",
+        "    except psutil.NoSuchProcess:",
+        "        alive.append(False)",
+        'with log_path.open("a", encoding="utf-8") as fh:',
+        '    fh.write(json.dumps({"attempt": 2, "ports": ports, "attempt1_children_alive": alive}) + chr(10))',
+        "time.sleep(30)",
+    ]
+    _write_executable(bin_dir / "jiuwenswarm-start", "\n".join(stub_lines) + "\n")
+
+    inst = JiuwenInstance(
+        executable=bin_dir / "jiuwenswarm",
+        artifact_dir=artifact_dir,
+        workspace=tmp_path,
+        session_id="reap-session",
+        api_base_url="http://127.0.0.1:8000/v1",
+        model="test-model",
+        completion_timeout_seconds=60,
+    )
+
+    async def fake_wait_ready() -> None:
+        assert inst._process is not None
+        for _ in range(100):
+            if inst._process.returncode is not None:
+                raise RuntimeError(f"jiuwenswarm-start exited during startup with code {inst._process.returncode}")
+            if attempts_log.exists() and len(attempts_log.read_text(encoding="utf-8").splitlines()) >= 2:
+                return
+            await asyncio.sleep(0.05)
+        raise TimeoutError("stub did not reach attempt 2")
+
+    async def run() -> None:
+        try:
+            with patch.object(inst, "_wait_ready", side_effect=fake_wait_ready):
+                await inst._start_app_services()
+        finally:
+            await inst.stop()
+
+    try:
+        asyncio.run(run())
+        records = [json.loads(line) for line in attempts_log.read_text(encoding="utf-8").splitlines()]
+        assert len(records) == 2
+        assert records[1]["attempt1_children_alive"] == [False, False]
+        for pid in records[0]["child_pids"]:
+            assert not _pid_is_alive(pid)
+        assert set(records[0]["ports"]).isdisjoint(set(records[1]["ports"]))
+    finally:
+        if attempts_log.exists():
+            first_line = attempts_log.read_text(encoding="utf-8").splitlines()
+            if first_line:
+                for pid in json.loads(first_line[0]).get("child_pids", []):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass

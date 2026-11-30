@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 _STARTUP_TIMEOUT_SECONDS = 120.0
 _STOP_TIMEOUT_SECONDS = 10.0
+_GROUP_REAP_TIMEOUT_SECONDS = 1.0
 _PORT_BIND_MAX_ATTEMPTS = 3
 _PORT_RESERVATION_LOCK = threading.Lock()
 _RESERVED_PORTS: set[int] = set()
@@ -303,7 +304,7 @@ class JiuwenInstance:
         process = self._process
         self._process = None
         if process is not None:
-            await _terminate_process(process)
+            await _terminate_process(process, terminate_group_on_exit=True)
         try:
             if self._runtime_dir is not None:
                 await self._stop_runtime_worker()
@@ -466,7 +467,7 @@ class JiuwenInstance:
                 process = self._process
                 self._process = None
                 if process is not None:
-                    await _terminate_process(process)
+                    await _terminate_process(process, terminate_group_on_exit=True)
                 for handle_name in ("_stdout", "_stderr"):
                     handle = getattr(self, handle_name)
                     if handle is not None:
@@ -901,10 +902,47 @@ def _file_signature(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
-async def _terminate_process(process: asyncio.subprocess.Process) -> None:
+async def _reap_process_group(pgid: int, timeout: float | None = None) -> None:
+    """Terminate any surviving processes in a POSIX process group after the leader exits."""
+
+    if os.name == "nt" or pgid <= 0:
+        return
+    wait_timeout = _GROUP_REAP_TIMEOUT_SECONDS if timeout is None else timeout
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_timeout
+    while loop.time() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        return
+    kill_deadline = loop.time() + min(wait_timeout, 0.5)
+    while loop.time() < kill_deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.05)
+
+
+async def _terminate_process(
+    process: asyncio.subprocess.Process,
+    *,
+    terminate_group_on_exit: bool = False,
+) -> None:
     """Terminate the process group, escalating to a kill after the stop timeout."""
 
     if process.returncode is not None:
+        if terminate_group_on_exit:
+            await _reap_process_group(process.pid)
         return
     if os.name == "nt":
         process.terminate()
@@ -915,6 +953,8 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
             pass
     try:
         await asyncio.wait_for(process.wait(), _STOP_TIMEOUT_SECONDS)
+        if terminate_group_on_exit:
+            await _reap_process_group(process.pid)
         return
     except asyncio.TimeoutError:
         pass
@@ -926,6 +966,8 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
         except ProcessLookupError:
             pass
     await process.wait()
+    if terminate_group_on_exit:
+        await _reap_process_group(process.pid)
 
 
 def _jiuwenbox_healthy(base_url: str) -> bool:
