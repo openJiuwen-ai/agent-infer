@@ -4,6 +4,7 @@
 """Harbor agent adapter that runs DSH inside the Terminal-Bench task container."""
 
 import shlex
+from pathlib import Path
 
 import yaml
 from harbor.agents.base import BaseAgent
@@ -12,8 +13,18 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from pydantic import Field
 
+from ..agents.contracts import AgentPluginSpec
 from ..agents.dsh.bridge import AGENTBENCH_BRIDGE
 from ..agents.dsh.instance import DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, build_dsh_settings
+from ..agents.dsh.plugins import (
+    DshPluginError,
+    ProvisionedPlugin,
+    build_plugins_patch,
+    load_plugin_specs,
+    parse_local_install_target,
+    resolve_local_plugin_source,
+    verify_effective_config_plugins,
+)
 from ..agents.dsh.profiles import get_profile
 from ..agents.dsh.runtime import DSH_NODE_VERSION_RANGE, DSH_VERSION, node_version_supported
 
@@ -30,6 +41,7 @@ class DshHarborOptions(AgentOptions):
     context_window: int = Field(default=DEFAULT_CONTEXT_WINDOW, ge=1)
     max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
     version: str = Field(default=DSH_VERSION)
+    plugins_config: str | None = None
 
 
 class DshHarborAgent(BaseAgent):
@@ -85,6 +97,112 @@ class DshHarborAgent(BaseAgent):
         source.write_text(content, encoding="utf-8")
         await environment.upload_file(source, f"{_REMOTE_HOME}/{name}")
 
+    async def _ensure_remote_dir(self, environment: BaseEnvironment, path: str, label: str) -> None:
+        created = await environment.exec(f"mkdir -p {shlex.quote(path)}", timeout_sec=30)
+        if created.return_code:
+            raise RuntimeError(f"DSH plugin directory setup failed for {label}: {created.stderr or created.stdout}")
+
+    async def _stage_local_path_plugin(
+        self, environment: BaseEnvironment, spec: AgentPluginSpec, remote_plugin_dir: str
+    ) -> ProvisionedPlugin:
+        source_root, rel_entry, is_dir = resolve_local_plugin_source(spec)
+        if is_dir:
+            await environment.upload_dir(str(source_root), remote_plugin_dir)
+            remote_entry = f"{remote_plugin_dir}/{rel_entry.as_posix()}"
+        else:
+            await self._ensure_remote_dir(environment, remote_plugin_dir, repr(spec.id))
+            remote_entry = f"{remote_plugin_dir}/{rel_entry.name}"
+            await environment.upload_file(source_root, remote_entry)
+        return ProvisionedPlugin(
+            id=spec.id,
+            mode="local_dir" if is_dir else "local_file",
+            source=str(source_root),
+            mount_name=remote_entry,
+            config=dict(spec.config),
+        )
+
+    async def _install_remote_plugin(
+        self,
+        environment: BaseEnvironment,
+        env: dict[str, str],
+        spec: AgentPluginSpec,
+        index: int,
+        remote_plugin_dir: str,
+    ) -> str:
+        install_spec = spec.install
+        if install_spec is None:
+            raise DshPluginError(f"DSH plugin {spec.id!r} is missing an install specifier")
+        local = parse_local_install_target(install_spec)
+        if local is not None:
+            scheme, target = local
+            resolved_target = target.expanduser().resolve()
+            if resolved_target.is_dir():
+                await environment.upload_dir(str(resolved_target), remote_plugin_dir)
+                install_spec = f"{scheme}{remote_plugin_dir}"
+            else:
+                await self._ensure_remote_dir(environment, remote_plugin_dir, repr(spec.id))
+                remote_file = f"{remote_plugin_dir}/{resolved_target.name}"
+                await environment.upload_file(resolved_target, remote_file)
+                install_spec = f"{scheme}{remote_file}"
+        install_cmd = (
+            f"dsh plugin --profile headless add {shlex.quote(install_spec)}"
+            f" > {_REMOTE_LOGS}/plugin-install-{index}-{spec.id}.stdout.log"
+            f" 2> {_REMOTE_LOGS}/plugin-install-{index}-{spec.id}.stderr.log"
+        )
+        installed = await environment.exec(install_cmd, env=env, timeout_sec=180)
+        if installed.return_code:
+            raise RuntimeError(
+                f"DSH plugin install failed for {spec.id!r} ({install_spec}): {installed.stderr or installed.stdout}"
+            )
+        return install_spec
+
+    async def _provision_plugins(
+        self, environment: BaseEnvironment, env: dict[str, str]
+    ) -> tuple[ProvisionedPlugin, ...]:
+        """Stage and install configured DSH plugins inside the task container's DSH_HOME."""
+
+        if not self.options.plugins_config:
+            return ()
+        specs = load_plugin_specs(Path(self.options.plugins_config))
+        if not specs:
+            return ()
+        await self._ensure_remote_dir(environment, f"{_REMOTE_HOME}/plugins", "plugins root")
+        provisioned: list[ProvisionedPlugin] = []
+        for index, spec in enumerate(specs):
+            remote_plugin_dir = f"{_REMOTE_HOME}/plugins/{spec.id}"
+            if spec.path is not None:
+                provisioned.append(await self._stage_local_path_plugin(environment, spec, remote_plugin_dir))
+                continue
+            effective_install = (
+                await self._install_remote_plugin(environment, env, spec, index, remote_plugin_dir)
+                if spec.install is not None
+                else None
+            )
+            if spec.package is not None:
+                provisioned.append(
+                    ProvisionedPlugin(
+                        id=spec.id,
+                        mode="install_package" if effective_install is not None else "package",
+                        source=spec.install or spec.package,
+                        mount_name=spec.package,
+                        install_spec=effective_install,
+                        config=dict(spec.config),
+                    )
+                )
+            elif effective_install is not None:
+                provisioned.append(
+                    ProvisionedPlugin(
+                        id=spec.id,
+                        mode="install",
+                        source=spec.install or effective_install,
+                        install_spec=effective_install,
+                        config=dict(spec.config),
+                    )
+                )
+            else:
+                raise DshPluginError(f"DSH plugin {spec.id!r} has neither package nor install specifier")
+        return tuple(provisioned)
+
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         """Configure the isolated DSH profile and execute the supplied task."""
 
@@ -109,6 +227,7 @@ class DshHarborAgent(BaseAgent):
         )
         if init.return_code:
             raise RuntimeError(f"DSH profile initialization failed: {init.stderr or init.stdout}")
+        provisioned_plugins = await self._provision_plugins(environment, env)
         settings = build_dsh_settings(
             remote_url,
             self.model_name,
@@ -130,10 +249,11 @@ class DshHarborAgent(BaseAgent):
             f"        apiBaseURL: {remote_url!r}\n"
             f"        lineagePath: {_REMOTE_LOGS}/dsh-lineage.json\n"
         )
+        plugins_patch = build_plugins_patch(provisioned_plugins)
         await self._upload_text(
             environment,
             "agentbench.patch.yml",
-            "- id: session-title-llm\n  disabled: true\n" + self.profile.policy_patch + bridge_patch,
+            "- id: session-title-llm\n  disabled: true\n" + self.profile.policy_patch + bridge_patch + plugins_patch,
         )
         if self.profile.enforce_plan_mode:
             prompt = (
@@ -158,12 +278,19 @@ class DshHarborAgent(BaseAgent):
         )
         if checked.return_code:
             raise RuntimeError(f"DSH profile configuration failed: {checked.stderr or checked.stdout}")
+        effective_config_path = self.logs_dir / "agentbench-dsh" / "effective-config.yaml"
+        if provisioned_plugins and effective_config_path.is_file():
+            rows = yaml.safe_load(effective_config_path.read_text(encoding="utf-8"))
+            verify_effective_config_plugins(rows, provisioned_plugins)
         completed = await environment.exec(
             f"dsh --profile headless --patch {patch} --json < {_REMOTE_HOME}/prompt.txt"
             f" > {_REMOTE_LOGS}/stdout.jsonl 2> {_REMOTE_LOGS}/stderr.log",
             env=env,
         )
-        context.metadata = {"profile": self.profile.name, "dsh_version": self.options.version}
+        metadata: dict[str, object] = {"profile": self.profile.name, "dsh_version": self.options.version}
+        if provisioned_plugins:
+            metadata["plugins"] = [item.id for item in provisioned_plugins]
+        context.metadata = metadata
         if completed.return_code:
             raise RuntimeError(
                 f"DSH exited with status {completed.return_code}: {completed.stderr or completed.stdout}"

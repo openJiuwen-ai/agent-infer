@@ -395,6 +395,7 @@ async def _run_single_task(
                 cleanup_timeout_seconds=config.experiment.cleanup_timeout_seconds,
                 max_subagents=config.agent.max_subagents,
                 max_concurrent_subagents=config.agent.max_concurrent_subagents,
+                plugins=tuple(plugin.to_spec() for plugin in config.agent.plugins),
             )
         )
     except asyncio.CancelledError as exc:
@@ -519,6 +520,10 @@ async def check_preflight(
 ) -> AgentPreflightReport | None:
     if upstream_api_key is None:
         upstream_api_key = _resolve_backend_api_key(config.backend.api_key_env)
+    if config.agent.plugins:
+        from ..agents.dsh.plugins import validate_plugin_specs
+
+        validate_plugin_specs(tuple(plugin.to_spec() for plugin in config.agent.plugins), check_filesystem=True)
     if config.dataset.name == "terminalbench":
         from .terminalbench import check_terminalbench_preflight
 

@@ -477,6 +477,15 @@ def _harbor_command(context: "RunContext", task: Task, directory: Path, model_ur
                 context_window=agent.context_window,
                 max_tokens=agent.max_tokens,
             )
+            if agent.plugins:
+                from ..agents.dsh.plugins import serialize_plugin_specs
+
+                plugins_manifest = directory / "dsh-plugins-spec.json"
+                atomic_write_json(
+                    plugins_manifest,
+                    serialize_plugin_specs(tuple(plugin.to_spec() for plugin in agent.plugins)),
+                )
+                options["plugins_config"] = str(plugins_manifest)
     for key, value in options.items():
         command += ["--agent-kwarg", f"{key}={value}"]
     if timeout != 28800:

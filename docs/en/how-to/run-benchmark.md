@@ -363,6 +363,34 @@ DSH uses pi-ai Chat Completions through the Request Proxy and receives the promp
 Runtime versions and the npm lockfile hash are recorded in `evidence/dsh-runtime.json`.
 DSH runs currently reject a nonempty `backend.api_key_env`.
 
+To run DSH with task-isolated plugins, declare `agent.plugins` in YAML or repeat `--agent-plugin`:
+
+```yaml
+agent:
+  type: dsh
+  profile: single
+  executable: dsh
+  plugins:
+    - id: custom-tool
+      path: ./plugins/custom-tool.mjs
+      config:
+        enabled: true
+    - package: "@scope/dsh-extra-tool"
+```
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_dsh.yaml \
+  --agent-executable "$DSH_EXECUTABLE" \
+  --agent-plugin ./plugins/custom-tool.mjs \
+  --task-num 2 --max-concurrency 2 --result-dir results/dsh-plugins
+```
+
+Each task receives its own `DSH_HOME` and staged copies under `tasks/<instance_id>/dsh-home/plugins/<id>/`.
+Install specs (such as `link:` or `github:`) run `dsh plugin --profile headless add` inside the task home,
+and `--dump-config` verifies that every mounted plugin is active before the prompt starts.
+See [Benchmark Configuration](../reference/benchmark-config.md) for all supported fields.
+
 The default DSH cleanup budget is 10 seconds. Configure it through YAML's `experiment.cleanup_timeout_seconds`.
 For example, increase it for large logs or slow storage:
 
