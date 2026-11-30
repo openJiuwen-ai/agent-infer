@@ -136,8 +136,8 @@ are sent to `/v1/completions`. The backend must stream output token IDs and usag
 | `replay.trace_type: agentX` | Nested session JSONL with 64-token local hash blocks; uses complete token-ID snapshots and `/v1/completions`. Source requests with `out=0` generate one token during Replay. |
 | `replay.interval_mode` | `trace` preserves historical intervals; `lognormal` generates configured intervals. |
 | `replay.trace_same_agent_gap_scale` | Scales historical completion-to-next-start gaps only for `same_agent` edges (`>= 0`, default `1.0`); does not scale cross-agent gaps. |
-| `replay.trace_gap_scale` | Optional scale factor (`>= 0`, default `null`) applied to all historical trace gaps regardless of `dependency_kind`; multiplies `trace_same_agent_gap_scale` on same-agent trace edges. |
-| `replay.max_replay_idle_seconds` | Optional upper bound in seconds (`>= 0`, default `null`) on any single planned replay idle gap across both `trace` and `lognormal` modes. |
+| `replay.trace_gap_scale` | Optional scale factor (`>= 0`, default `null`) applied to all historical trace gaps regardless of `dependency_kind`; multiplies `trace_same_agent_gap_scale` on same-agent trace edges. Enters `plan_namespace` when set; keep fixed across backend performance comparisons. |
+| `replay.max_replay_idle_seconds` | Optional upper bound in seconds (`>= 0`, default `null`) on each node's planned pre-request wait (`effective_interval_seconds`) across both `trace` and `lognormal` modes; does not cap `timing_dependency` simulated durations (`effective_duration_seconds`). Enters `plan_namespace` when set; keep fixed across backend performance comparisons. |
 | `replay.sample_seed` | Reproducible session selection and backend sampling seed. |
 | `replay.context_adjustment_mode` | Controls generic synthetic prompt calibration; TraceLab uses the token prefix rule above. |
 | `experiment.task_timeout_seconds` | Per-session timeout; `null` disables it. |
@@ -147,6 +147,18 @@ For all fields, defaults, and constraints see the [Replay configuration
 model](../../../agentinfer/agentbench/replay/config.py)
 and [AgentInfer template](../../../agentinfer/agentbench/configs/replay_agentinfer.yaml).
 Run `vllm bench serve --agentinfer replay --help` to list supported CLI overrides.
+
+`replay.max_replay_idle_seconds` caps only the pre-request wait (`effective_interval_seconds`) before a node starts;
+it does not cap the simulated execution duration (`effective_duration_seconds`) of `timing_dependency` placeholder
+nodes (historical requests lacking replayable token counts). Plan construction emits summarized warnings (count,
+maximum, and representative `runtime_request_id` entries; full details in `replay-plan.json`) when planned
+pre-request waits exceed 300 seconds (separating historical trace gaps from `lognormal`-sampled same-agent gaps) and
+independently when `timing_dependency` simulated durations exceed 300 seconds.
+
+Whenever `replay.trace_gap_scale` or `replay.max_replay_idle_seconds` is non-null, it enters `plan_namespace`,
+which changes runtime session IDs, `lognormal` interval samples, generated AgentX token blocks, and backend sampling
+`seed` values (leaving both unset preserves byte-identical plans). Keep both timing parameters fixed when comparing
+backend performance across runs.
 
 ### Replay AgentX hash snapshots
 
@@ -168,10 +180,15 @@ interleaves lead and subagent turns, transitions across agent scopes carry
 `dependency_kind != "same_agent"` and are not scaled by
 `replay.trace_same_agent_gap_scale` alone. Set `replay.trace_gap_scale` (for
 example `0.0`) to scale all historical trace gaps regardless of
-`dependency_kind`, or set `replay.max_replay_idle_seconds` to cap any single
-planned idle gap so one long source pause cannot stall a replay session for
-hours. Plan construction logs a warning whenever a planned idle gap exceeds
-300 seconds. The converter
+`dependency_kind`, or set `replay.max_replay_idle_seconds` to cap each node's
+planned pre-request wait (`effective_interval_seconds`) so one long source pause
+cannot stall a replay session for hours. Plan construction emits summarized
+warnings whenever planned pre-request waits exceed 300 seconds (identifying
+representative nodes by `runtime_request_id`; inspect `replay-plan.json` for
+full details). Because non-null values for either timing parameter enter
+`plan_namespace`, changing them also changes generated AgentX token blocks and
+backend sampling `seed` values; keep both fixed across backend comparisons. The
+converter
 keeps zero-output records for coverage; planning maps their output target to one
 token for Backend execution and exact response validation. The source output count
 remains zero in analysis. Set the Backend context limit high enough for the selected
@@ -222,7 +239,8 @@ It does not treat an incomplete run as a successful performance sample. Add `--j
 confidence intervals and significance are omitted (`null`) when any run failed. See
 [CLI reference](../reference/benchmark-cli.md#compare) for artifact requirements.
 
-Fair comparisons use the same trace, seed, prefix budgets, concurrency, and deployment settings. Restart the service
+Fair comparisons use the same trace, seed, timing parameters (including `trace_gap_scale` and
+`max_replay_idle_seconds`), prefix budgets, concurrency, and deployment settings. Restart the service
 before each cold run and verify starting Prefix Cache metrics. Replay provides no task correctness conclusion;
 see [benchmark methodology](../explanation/benchmark-methodology.md).
 

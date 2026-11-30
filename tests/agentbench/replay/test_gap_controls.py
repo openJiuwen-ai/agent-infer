@@ -120,6 +120,70 @@ def _agentx_request(t: float, duration: float, hashes: list[int], *, output: int
     }
 
 
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
+class _FakePrompts:
+    async def build(self, task: object, node: object, context: object) -> SyntheticPrompt:
+        return SyntheticPrompt(system=None, tools=(), messages=(), calibration=None, token_ids=(1,) * 64)
+
+
+class _FakeTransport:
+    def __init__(self, clock: _FakeClock) -> None:
+        self.clock = clock
+
+    async def send(self, task: object, node: object, prompt: SyntheticPrompt) -> TransportResult:
+        return TransportResult(
+            True,
+            "ok",
+            self.clock.monotonic(),
+            200,
+            None,
+            input_tokens=64,
+            output_tokens=3,
+        )
+
+
+def _agentinfer_row(
+    request_id: str,
+    session_id: str,
+    actor_id: str,
+    window: tuple[float, float],
+    *,
+    tokens: tuple[int | None, int | None] = (12, 2),
+    status: str = "success",
+) -> dict[str, object]:
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    started_offset, finished_offset = window
+    input_tokens, output_tokens = tokens
+    return {
+        "request_id": request_id,
+        "session_id": session_id,
+        "actor_id": actor_id,
+        "actor_role": "lead" if actor_id == "lead" else "subagent",
+        "started_at": (base + timedelta(seconds=started_offset)).isoformat(),
+        "finished_at": (base + timedelta(seconds=finished_offset)).isoformat(),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "status": status,
+    }
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
 @pytest.mark.parametrize("field", ["trace_gap_scale", "max_replay_idle_seconds"])
 @pytest.mark.parametrize("value", [None, 0.0, 0.5, 60.0])
 def test_replay_gap_controls_accept_valid_values(field: str, value: float | None) -> None:
@@ -330,8 +394,15 @@ def test_plan_warns_on_large_idle_gap_and_roundtrips_with_plan_loader(
         plan = build_replay_plan(unmitigated, analysis)
     tail_node = plan.tasks[0].requests[-1]
     assert tail_node.effective_interval_seconds == pytest.approx(4207.959)
-    assert f"planned idle gap 4208.0s before request {tail_node.runtime_request_id}" in caplog.text
+    assert len(caplog.records) == 1
+    assert "1 planned pre-request idle gap from historical trace timing exceeding 300s" in caplog.text
+    assert "max=4208.0s" in caplog.text
+    assert f"request {tail_node.runtime_request_id}" in caplog.text
     assert "blocking_subagent_to_parent" in caplog.text
+    assert "replay.trace_gap_scale" in caplog.text
+    assert "replay.max_replay_idle_seconds" in caplog.text
+    assert "replay-plan.json" in caplog.text
+    assert tail_node.source_key not in caplog.text
 
     caplog.clear()
     above_boundary = ReplayBenchConfig.model_validate(
@@ -345,7 +416,8 @@ def test_plan_warns_on_large_idle_gap_and_roundtrips_with_plan_loader(
     )
     with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
         build_replay_plan(above_boundary, analysis)
-    assert "planned idle gap 300.1s before request" in caplog.text
+    assert len(caplog.records) == 1
+    assert "max=300.1s" in caplog.text
 
     caplog.clear()
     at_boundary = ReplayBenchConfig.model_validate(
@@ -360,7 +432,7 @@ def test_plan_warns_on_large_idle_gap_and_roundtrips_with_plan_loader(
     with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
         boundary_plan = build_replay_plan(at_boundary, analysis)
     assert boundary_plan.tasks[0].requests[-1].effective_interval_seconds == LARGE_IDLE_GAP_WARNING_SECONDS
-    assert "planned idle gap" not in caplog.text
+    assert caplog.records == []
     assert boundary_plan.workload_fingerprint != plan.workload_fingerprint
 
     caplog.clear()
@@ -373,7 +445,7 @@ def test_plan_warns_on_large_idle_gap_and_roundtrips_with_plan_loader(
     with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
         scaled_plan = build_replay_plan(scaled, analysis)
     assert [node.effective_interval_seconds for node in scaled_plan.tasks[0].requests] == [0.0, 0.0, 0.0]
-    assert "planned idle gap" not in caplog.text
+    assert caplog.records == []
     assert scaled_plan.workload_fingerprint != plan.workload_fingerprint
 
     plan_path = tmp_path / "scaled-plan.json"
@@ -454,13 +526,15 @@ def test_agentx_cross_agent_idle_gap_scaling_capping_and_execution(
     same_only = agentx_config("same-only", same_scale=0.0)
     with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
         same_only_plan = build_replay_plan(same_only, analysis, ir)
-    assert same_only_plan.tasks[0].requests[3].effective_interval_seconds == pytest.approx(4207.959)
+    cross_node = same_only_plan.tasks[0].requests[3]
+    assert cross_node.effective_interval_seconds == pytest.approx(4207.959)
     assert same_only_plan.tasks[0].requests[4].effective_interval_seconds == 0.0
-    assert (
-        f"planned idle gap 4208.0s before request {same_only_plan.tasks[0].requests[3].runtime_request_id}"
-        in caplog.text
-    )
+    assert len(caplog.records) == 1
+    assert "max=4208.0s" in caplog.text
+    assert f"request {cross_node.runtime_request_id}" in caplog.text
     assert "cross_agent_completion" in caplog.text
+    assert "stalled-session" not in caplog.text
+    assert cross_node.source_key not in caplog.text
 
     # Scaling all trace gaps collapses both cross-agent and same-agent gaps and suppresses the warning.
     caplog.clear()
@@ -468,7 +542,7 @@ def test_agentx_cross_agent_idle_gap_scaling_capping_and_execution(
     with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
         scaled_plan = build_replay_plan(scaled, analysis, ir)
     assert [node.effective_interval_seconds for node in scaled_plan.tasks[0].requests] == [0.0, 0.0, 0.0, 0.0, 0.0]
-    assert "planned idle gap" not in caplog.text
+    assert caplog.records == []
 
     # Capping bounds the 4208s cross-agent gap while preserving smaller gaps.
     caplog.clear()
@@ -482,46 +556,14 @@ def test_agentx_cross_agent_idle_gap_scaling_capping_and_execution(
         30.0,
         10.0,
     ]
-    assert "planned idle gap" not in caplog.text
+    assert caplog.records == []
 
-    class FakeClock:
-        def __init__(self) -> None:
-            self.now = 0.0
-            self.sleeps: list[float] = []
-
-        def monotonic(self) -> float:
-            return self.now
-
-        async def sleep(self, seconds: float) -> None:
-            self.sleeps.append(seconds)
-            self.now += seconds
-            await asyncio.sleep(0)
-
-    class FakePrompts:
-        async def build(self, task: object, node: object, context: object) -> SyntheticPrompt:
-            return SyntheticPrompt(system=None, tools=(), messages=(), calibration=None, token_ids=(1,) * 64)
-
-    class FakeTransport:
-        def __init__(self, clock: FakeClock) -> None:
-            self.clock = clock
-
-        async def send(self, task: object, node: object, prompt: SyntheticPrompt) -> TransportResult:
-            return TransportResult(
-                True,
-                "ok",
-                self.clock.monotonic(),
-                200,
-                None,
-                input_tokens=64,
-                output_tokens=3,
-            )
-
-    capped_clock = FakeClock()
+    capped_clock = _FakeClock()
     capped_executor = ReplayExecutor(
         capped,
         capped_plan,
-        FakePrompts(),  # type: ignore[arg-type]
-        FakeTransport(capped_clock),  # type: ignore[arg-type]
+        _FakePrompts(),  # type: ignore[arg-type]
+        _FakeTransport(capped_clock),  # type: ignore[arg-type]
         clock=capped_clock,
     )
     capped_results = asyncio.run(capped_executor.execute())
@@ -529,15 +571,306 @@ def test_agentx_cross_agent_idle_gap_scaling_capping_and_execution(
     assert max(capped_clock.sleeps) == 30.0
     assert capped_clock.now == pytest.approx(43.0)
 
-    scaled_clock = FakeClock()
+    scaled_clock = _FakeClock()
     scaled_executor = ReplayExecutor(
         scaled,
         scaled_plan,
-        FakePrompts(),  # type: ignore[arg-type]
-        FakeTransport(scaled_clock),  # type: ignore[arg-type]
+        _FakePrompts(),  # type: ignore[arg-type]
+        _FakeTransport(scaled_clock),  # type: ignore[arg-type]
         clock=scaled_clock,
     )
     scaled_results = asyncio.run(scaled_executor.execute())
     assert scaled_results[0].status == "completed"
     assert max(scaled_clock.sleeps) == 0.0
     assert scaled_clock.now == 0.0
+
+
+def test_timing_placeholder_duration_preserved_executed_and_warned_independently(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Long timing_dependency durations stay uncapped and emit an independent planning warning."""
+
+    source = tmp_path / "timing-placeholder.jsonl"
+    _write_jsonl(
+        source,
+        [
+            _agentinfer_row("lead-1", "s-placeholder", "lead", (0.0, 1.0)),
+            _agentinfer_row(
+                "orphan-slow",
+                "s-placeholder",
+                "orphan",
+                (2.0, 4202.0),
+                tokens=(None, None),
+                status="failed",
+            ),
+            _agentinfer_row("lead-2", "s-placeholder", "lead", (4203.0, 4204.0)),
+        ],
+    )
+    analysis = analyze_replay_trace(source)
+    config = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "placeholder-run"},
+            "replay": {
+                "trace_path": source,
+                "trace_gap_scale": 0.0,
+                "max_replay_idle_seconds": 30.0,
+            },
+        }
+    )
+
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        plan = build_replay_plan(config, analysis)
+
+    nodes = plan.tasks[0].requests
+    assert [node.effective_interval_seconds for node in nodes] == [0.0, 0.0, 0.0]
+    timing_node = nodes[1]
+    assert timing_node.node_type == "timing_dependency"
+    assert timing_node.effective_duration_seconds == pytest.approx(4200.0)
+
+    assert len(caplog.records) == 1
+    assert "1 timing_dependency placeholder simulated duration exceeding 300s" in caplog.text
+    assert "max=4200.0s" in caplog.text
+    assert f"timing_dependency {timing_node.runtime_request_id}" in caplog.text
+    assert "max_replay_idle_seconds caps only pre-request waits" in caplog.text
+    assert "replay-plan.json" in caplog.text
+    assert "pre-request idle gap" not in caplog.text
+    assert timing_node.source_key not in caplog.text
+    assert "orphan-slow" not in caplog.text
+    assert "s-placeholder" not in caplog.text
+
+    plan_path = tmp_path / "replay-plan.json"
+    plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+    reloaded = ReplayPlan.load(plan_path)
+    assert reloaded.tasks[0].requests[1].effective_duration_seconds == pytest.approx(4200.0)
+
+    clock = _FakeClock()
+    executor = ReplayExecutor(
+        config,
+        reloaded,
+        _FakePrompts(),  # type: ignore[arg-type]
+        _FakeTransport(clock),  # type: ignore[arg-type]
+        clock=clock,
+    )
+    results = asyncio.run(executor.execute())
+    assert results[0].status == "completed"
+    assert 4200.0 in clock.sleeps
+    assert clock.now == pytest.approx(4200.0)
+
+
+@pytest.mark.parametrize(("duration_seconds", "should_warn"), [(300.0, False), (300.1, True)])
+def test_timing_placeholder_warning_boundary(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    duration_seconds: float,
+    should_warn: bool,
+) -> None:
+    source = tmp_path / f"placeholder-{duration_seconds}.jsonl"
+    _write_jsonl(
+        source,
+        [
+            _agentinfer_row("lead-1", "s-boundary", "lead", (0.0, 1.0)),
+            _agentinfer_row(
+                "orphan",
+                "s-boundary",
+                "orphan",
+                (1.0, 1.0 + duration_seconds),
+                tokens=(None, None),
+                status="failed",
+            ),
+            _agentinfer_row("lead-2", "s-boundary", "lead", (1.0 + duration_seconds, 2.0 + duration_seconds)),
+        ],
+    )
+    config = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "out"},
+            "replay": {"trace_path": source, "trace_gap_scale": 0.0, "max_replay_idle_seconds": 30.0},
+        }
+    )
+
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        build_replay_plan(config, analyze_replay_trace(source))
+
+    if should_warn:
+        assert len(caplog.records) == 1
+        assert "timing_dependency placeholder simulated duration" in caplog.text
+        assert "max=300.1s" in caplog.text
+    else:
+        assert caplog.records == []
+
+
+def _write_lognormal_mixed_trace(path: Path) -> None:
+    rows = [
+        _agentinfer_row(f"lead-{index}", "s-lognormal", "lead", (index * 2.0, index * 2.0 + 1.0)) for index in range(10)
+    ]
+    rows.append(_agentinfer_row("child-1", "s-lognormal", "child", (22.0, 23.0)))
+    rows.append(_agentinfer_row("lead-tail", "s-lognormal", "lead", (623.0, 624.0)))
+    _write_jsonl(path, rows)
+
+
+def test_lognormal_long_gap_warning_suggests_cap_and_anchors_not_trace_gap_scale(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lognormal same-agent gap warnings recommend max_replay_idle_seconds and distribution anchors."""
+
+    source = tmp_path / "lognormal-same-agent.jsonl"
+    _write_lognormal_mixed_trace(source)
+    analysis = analyze_replay_trace(source)
+
+    # With trace_gap_scale=0.0, cross-agent gaps collapse to 0 and only lognormal same-agent gaps exceed 300s.
+    lognormal_only = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "lognormal-only"},
+            "replay": {
+                "trace_path": source,
+                "interval_mode": "lognormal",
+                "interval_lognormal": {"p50_seconds": 100, "p95_seconds": 1500, "p99_seconds": 4500},
+                "trace_gap_scale": 0.0,
+            },
+        }
+    )
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        plan = build_replay_plan(lognormal_only, analysis)
+
+    long_same_agent = [
+        node for node in plan.tasks[0].requests if node.effective_interval_seconds > LARGE_IDLE_GAP_WARNING_SECONDS
+    ]
+    assert long_same_agent
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "lognormal same-agent sampling" in message
+    assert "replay.max_replay_idle_seconds" in message
+    assert "replay.interval_lognormal" in message
+    assert "p50_seconds/p95_seconds/p99_seconds" in message
+    assert "replay-plan.json" in message
+    assert "trace_gap_scale" not in message
+    assert not any(node.source_key in message for node in long_same_agent)
+
+
+def test_lognormal_and_historical_cross_agent_warnings_emit_separately(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In lognormal mode without trace_gap_scale, historical cross-agent and lognormal gaps warn separately."""
+
+    source = tmp_path / "lognormal-mixed.jsonl"
+    _write_lognormal_mixed_trace(source)
+    config = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "both-sources"},
+            "replay": {
+                "trace_path": source,
+                "interval_mode": "lognormal",
+                "interval_lognormal": {"p50_seconds": 100, "p95_seconds": 1500, "p99_seconds": 4500},
+            },
+        }
+    )
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        build_replay_plan(config, analyze_replay_trace(source))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 2
+    trace_msg = next(msg for msg in messages if "historical trace timing" in msg)
+    lognormal_msg = next(msg for msg in messages if "lognormal same-agent sampling" in msg)
+    assert "replay.trace_gap_scale" in trace_msg
+    assert "trace_gap_scale" not in lognormal_msg
+
+
+def test_warning_omits_raw_source_key_and_identifies_nodes_by_runtime_id(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Warnings must never echo raw AgentX source_key identifiers containing source session IDs."""
+
+    raw_session_id = "secret-tenant-session-42"
+    source = tmp_path / "agentx-redact.jsonl"
+    source.write_text(
+        json.dumps(
+            {
+                "id": raw_session_id,
+                "models": ["model-a"],
+                "block_size": 64,
+                "hash_id_scope": "local",
+                "requests": [
+                    _agentx_request(0.0, 1.0, [0]),
+                    {
+                        "t": 2.0,
+                        "type": "subagent",
+                        "agent_id": "child",
+                        "requests": [_agentx_request(2.0, 1.0, [0, 1])],
+                    },
+                    _agentx_request(903.0, 1.0, [0, 2]),
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    AgentXConverter().convert(source, tmp_path / "convert")
+    ir = validate_trace_ir(tmp_path / "convert/requests.jsonl")
+    analysis = analyze_agentx_trace_ir(ir)
+    config = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "agentx-redact-out"},
+            "backend": {"endpoint": "/v1/completions"},
+            "replay": {"trace_type": "agentX", "trace_path": source},
+        }
+    )
+
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        plan = build_replay_plan(config, analysis, ir)
+
+    task = plan.tasks[0]
+    delayed_node = task.requests[-1]
+    assert raw_session_id in delayed_node.source_key
+    assert len(caplog.records) == 1
+    assert raw_session_id not in caplog.text
+    assert delayed_node.source_key not in caplog.text
+    assert delayed_node.runtime_request_id in caplog.text
+    assert task.task_id in caplog.text
+    assert task.runtime_session_id in caplog.text
+    assert "replay-plan.json" in caplog.text
+
+
+def test_large_trace_aggregates_many_long_idle_gaps_into_one_summary_warning(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Many exceeding nodes aggregate into one summary warning with count, max, and top 5 examples."""
+
+    source = tmp_path / "many-long-gaps.jsonl"
+    rows = [_agentinfer_row("lead-0", "s-many", "lead", (0.0, 1.0))]
+    cursor = 1.0
+    for index in range(1, 13):
+        gap = 300.0 + index * 100.0  # 400s .. 1500s
+        start = cursor + gap
+        end = start + 1.0
+        rows.append(_agentinfer_row(f"lead-{index}", "s-many", "lead", (start, end)))
+        cursor = end
+    _write_jsonl(source, rows)
+    config = ReplayBenchConfig.model_validate(
+        {
+            "experiment": {"task_num": 1, "result_dir": tmp_path / "many-out"},
+            "replay": {"trace_path": source},
+        }
+    )
+
+    with caplog.at_level(logging.WARNING, logger="agentinfer.agentbench.replay.planner"):
+        plan = build_replay_plan(config, analyze_replay_trace(source))
+
+    exceeding_nodes = [
+        node for node in plan.tasks[0].requests if node.effective_interval_seconds > LARGE_IDLE_GAP_WARNING_SECONDS
+    ]
+    assert len(exceeding_nodes) == 12
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "12 planned pre-request idle gaps from historical trace timing exceeding 300s" in message
+    assert "max=1500.0s" in message
+    assert "+7 more" in message
+    assert "replay-plan.json" in message
+    top_five = sorted(exceeding_nodes, key=lambda node: -node.effective_interval_seconds)[:5]
+    remaining_seven = sorted(exceeding_nodes, key=lambda node: -node.effective_interval_seconds)[5:]
+    assert all(node.runtime_request_id in message for node in top_five)
+    assert all(node.runtime_request_id not in message for node in remaining_seven)
+    assert all(node.source_key not in message for node in exceeding_nodes)

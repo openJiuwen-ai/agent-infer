@@ -123,7 +123,10 @@ class ReplayConfig(ReplayStrictModel):
     max_replay_idle_seconds: float | None = Field(
         None,
         ge=0,
-        description="Optional upper bound in seconds for any single planned replay idle gap.",
+        description=(
+            "Optional upper bound in seconds for any single planned pre-request idle wait "
+            "(does not cap timing_dependency simulated durations)."
+        ),
         json_schema_extra={"cli": True},
     )
     interval_mode: Literal["trace", "lognormal"] = Field("trace", json_schema_extra={"cli": True})
