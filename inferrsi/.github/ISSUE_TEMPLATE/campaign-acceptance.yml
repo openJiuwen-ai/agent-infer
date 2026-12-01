@@ -2,13 +2,24 @@ name: Campaign acceptance
 description: Acceptance-first campaign (baseline vs candidate) — pin SHAs in this issue only
 title: "acceptance: <campaign-name>"
 labels:
-  - acceptance
+  - kind:acceptance
 body:
   - type: markdown
     attributes:
       value: |
         Pattern: acceptance issue **before** feature work. Verdicts: `PASS` / `FAIL` / `INCONCLUSIVE` only.
         Evidence tree: `evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
+  - type: textarea
+    id: progress
+    attributes:
+      label: Issue progress
+      description: Keep these three lines current. Use proposed, active, blocked, delivered or done as the first word.
+      value: |
+        **Current state:** proposed —
+        **Decision needed:**
+        **Next action:**
+    validations:
+      required: true
   - type: input
     id: campaign_id
     attributes:
@@ -45,6 +56,20 @@ body:
         device:
         model:
         scenario:
+    validations:
+      required: true
+  - type: textarea
+    id: criteria_source
+    attributes:
+      label: Acceptance criteria source and derivation
+      description: Use user criteria when supplied; otherwise use performance-ceiling-analysis. Preserve partial requirements and identify derived fields and missing evidence.
+      value: |
+        Source: <user | ceiling-derived | mixed>
+        User request or accepted plan: <reference or none>
+        Derived fields: <fields or none; preserve supplied criteria>
+        Analysis: <skill revision, baseline, calibration, attainable range, uncertainty and target-selection rationale, or not needed>
+        Evidence gaps and next measurements: <paths or none>
+        Freeze authority: <existing user or delegated authority>
     validations:
       required: true
   - type: textarea
