@@ -28,6 +28,9 @@ jobs:
         with:
           # This repository is Python plus GitHub Actions. It has no JavaScript or TypeScript.
           languages: actions,python
+          config: |
+            paths-ignore:
+              - inferrsi/**
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4

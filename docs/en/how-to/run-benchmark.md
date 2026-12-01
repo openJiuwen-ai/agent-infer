@@ -46,6 +46,46 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+## Run Terminal-Bench 4.1.0
+
+Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0
+installed in a Python 3.12 environment. Agent binaries must match the Docker platform.
+Set `HARBOR_EXECUTABLE` to select the Harbor CLI for `prepare` and `run`.
+The default data directory is `agentinfer/agentbench/data/terminalbench`.
+
+```bash
+vllm bench serve --agentinfer prepare terminalbench
+vllm bench serve --agentinfer prepare terminalbench --with-images --task-nums 4
+```
+
+An existing complete export of the same version can be reused with `--with-images`. Increasing `--task-nums`
+extends the prefix and reuses compatible images. Docker selects the native platform for each pinned image.
+The preparation report is `images.json`. Retry an interrupted export with the same `--output-dir`.
+For a new export, choose an empty directory and update the dataset paths in the run config.
+
+The example config defaults to JiuwenSwarm 0.2.8 `agent.code.normal`. Build its container runtime once
+from an environment with WorkSwarm 0.2.8, OpenJiuwen 0.1.20, and uv. Set `AGENTBENCH_JIUWENSWARM_RUNTIME`
+to an existing runtime directory to reuse it.
+
+```bash
+python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime --output-dir "$PWD/.runtime/jiuwen"
+export AGENTBENCH_JIUWENSWARM_RUNTIME="$PWD/.runtime/jiuwen"
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/terminalbench_vllm.yaml \
+  --task-num 4 --max-concurrency 2 --result-dir results/terminalbench
+```
+
+Set the model and URL in the example config. To select Claude `single` or DSH `single`/`plan-subagent`,
+use the commented examples with their endpoints. Claude needs a native Linux CLI. DSH needs 0.2.1-rc.2
+and Node.js 22.19.0 or later within the 22.x series, or Node.js 24 or later.
+Use `DSH_NODE_EXECUTABLE` to select a specific Node binary.
+
+By default, `run` executes the agent, keeps its artifacts and logs, and records requests in `requests.jsonl`.
+Image preparation covers only what the agent needs and the summary marks scoring as `skipped`.
+Add `--with-correctness` to enable Harbor's official verifier for each task. `correctness.json` then records
+rewards and coverage, including available rewards after an incomplete run. Both modes prepare the required
+images before timing starts and show per-task progress.
+
 ## Run One Cold Comparison
 
 The repository script starts the baseline, runs the workload, stops the service completely, starts the candidate,
@@ -242,9 +282,13 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 ## Select an agent and transparent Router
 
 The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
-Claude Code also supports `single` and requires the Claude CLI and tmux. The same YAML includes the commented
-JiuwenSwarm settings. This command selects WorkSwarm team mode for one task, with up to eight child launches
-and four children executing model or tool work at a time. For single-agent mode, use `--agent-profile agent.code.normal`.
+The `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
+with a text-only summary of the changes and test results. Claude Code also supports `single` and requires the
+Claude CLI and tmux.
+
+The same YAML includes the commented JiuwenSwarm settings. This command selects WorkSwarm team mode for one task,
+with up to eight child launches and four children executing model or tool work at a time.
+For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
@@ -297,6 +341,7 @@ vllm bench serve --agentinfer run \
 
 BenchKit creates the result directory; it must not already exist. For a global installation, replace
 `--agent-executable` with the actual DSH path. Use `--agent-profile single` for a single agent.
+The `single` profile runs without plan mode and omits `exit_plan_mode` from the model's tool list.
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
@@ -310,8 +355,8 @@ to submit its plan. Finishing again without approval produces `plan_not_approved
 plan mode or approve the plan. Model length truncation is reported as `max_tokens`.
 For both roles, four equivalent argument-validation errors or inactive-plan exit errors from the same tool
 within the last eight tool results produce `validation_error_loop`. Successful calls age old errors out of the window.
-Calling `exit_plan_mode` after plan mode closes returns guidance to continue implementation or reply with the final
-result; it is not a task-completion tool.
+In `plan-subagent`, the lead receives guidance to continue implementation or reply with the final result if it calls
+`exit_plan_mode` after plan mode closes.
 These controls run on DSH lifecycle events; the overall task timeout still applies.
 
 DSH uses pi-ai Chat Completions through the Request Proxy and receives the prompt on stdin.

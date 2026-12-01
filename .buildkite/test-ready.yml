@@ -35,10 +35,13 @@ steps:
           - "test-results/function/agentbench/run-*/tasks/*/*.{json,jsonl,log,txt,yaml,patch}"
           - "test-results/function/agentbench/run-*/tasks/*/claude_state/projects/**/*.jsonl"
           - "test-results/function/agentbench/run-*/tasks/*/dsh-{sessions,home/sessions}/**/*.{json,jsonl,zstd}"
-          - "test-results/function/agentbench/run-*/tasks/*/jiuwenswarm-instance/**/worker-logs/*.log"
+          - "test-results/function/agentbench/run-*/tasks/*/jiuwenswarm-worker/**/*.log"
           - "test-results/function/agentbench/run-*/tasks/*/jiuwenbox-audit/**/*.log"
           - "test-results/function/agentbench/run-*/tasks/*/zcode-home/logs/**/*.jsonl"
           - "test-results/function/agentbench/run-*/workspaces/*/addition.py"
+          - "test-results/function/agentbench/native-runtime/**/artifacts/*.{json,jsonl,log,yaml,patch}"
+          - "test-results/function/agentbench/native-runtime/**/artifacts/jiuwenswarm-worker/**/*.log"
+          - "test-results/function/agentbench/native-runtime/**/artifacts/jiuwenbox-audit/**/*.log"
         commands:
           - |
             set -eu
@@ -61,6 +64,12 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+          # Reuse the upstream runtime checks with a simulated model before loading vLLM.
+          - |
+            mkdir -p test-results/function/agentbench
+            AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu and ready" \
+              tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py \
+              --basetemp=test-results/function/agentbench/native-runtime --timeout=240
           - pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py --benchmark-run-as-user test-user
 
   - group: ":card_index_dividers: e2e accuracy"
@@ -128,9 +137,19 @@ steps:
           - pytest tests/agentcache/core -sv -m cpu
         timeout_in_minutes: 10
         mirror_hardwares: cpu_small
+      - label: "Terminal-Bench adapters"
+        key: terminalbench-adapters
+        commands:
+          - >-
+            HARBOR_EXECUTABLE=/opt/agentbench/harbor-venv/bin/harbor
+            /opt/agentbench/harbor-venv/bin/python -m pytest -q tests/agentbench/test_terminalbench_offline.py
+        timeout_in_minutes: 10
+        mirror_hardwares: cpu_small
 
   - label: ":broom: Cleanup CPU agent"
-    depends_on: unit-tests
+    depends_on:
+      - unit-tests
+      - terminalbench-adapters
     allow_dependency_failure: true
     mirror_hardwares: cpu_small
     host_only: true

@@ -58,9 +58,17 @@ def test_anthropic_replay_sampling_metadata_rejects_malformed_values(
         _parse_anthropic_replay_sampling({"_agentinfer_replay_sampling": sampling})
 
 
+def _convert_messages_to_chat(request):
+    from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
+
+    convert = getattr(AnthropicServingMessages, "to_chat_completion_request", None)
+    if convert is None:
+        convert = AnthropicServingMessages._convert_anthropic_to_openai_request
+    return convert(request)
+
+
 def test_anthropic_bridge_without_replay_sampling_keeps_vllm_defaults() -> None:
     from vllm.entrypoints.anthropic.protocol import AnthropicMessagesRequest
-    from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
 
     api_adapter._install_anthropic_identity_bridge()
     anthropic_request = AnthropicMessagesRequest.model_validate(
@@ -72,7 +80,7 @@ def test_anthropic_bridge_without_replay_sampling_keeps_vllm_defaults() -> None:
         }
     )
 
-    chat_request = AnthropicServingMessages.to_chat_completion_request(anthropic_request)
+    chat_request = _convert_messages_to_chat(anthropic_request)
 
     assert chat_request.seed is None
     assert chat_request.min_tokens == 0
@@ -258,7 +266,6 @@ def test_middleware_initialization_explicitly_attaches_vllm_logging(tmp_path, mo
 def test_identity_middleware_carries_anthropic_headers_to_internal_vllm_xargs() -> None:
     """Anthropic Messages must preserve canonical identity through vLLM's Chat conversion."""
     from vllm.entrypoints.anthropic.protocol import AnthropicMessagesRequest
-    from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
 
     captured_body = b""
 
@@ -317,7 +324,7 @@ def test_identity_middleware_carries_anthropic_headers_to_internal_vllm_xargs() 
     assert adapted_payload["metadata"]["caller"] == "benchkit"
     assert "vllm_xargs" not in adapted_payload
     anthropic_request = AnthropicMessagesRequest.model_validate(adapted_payload)
-    chat_request = AnthropicServingMessages.to_chat_completion_request(anthropic_request)
+    chat_request = _convert_messages_to_chat(anthropic_request)
     assert chat_request.seed == 7
     assert chat_request.min_tokens == 8
     assert chat_request.ignore_eos is True
