@@ -110,7 +110,8 @@ RUN python3 -m venv --system-site-packages /opt/jiuwenswarm \
 
 # The scorer uses a separate Python environment to preserve vLLM dependencies.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends docker.io \
+ && apt-get install -y --no-install-recommends docker.io docker-compose-v2 \
+ && docker compose version \
  && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/agentbench/swebench-venv \
@@ -124,7 +125,7 @@ RUN python3 -m venv /opt/agentbench/swebench-venv \
 # One target serves ready, nightly and CPU jobs; dependency layers precede the checkout.
 FROM agent-deps AS ci
 
-# The CPU adapter tests use Harbor without modifying the system Python packages.
+# Keep Harbor separate from the Python environment used by vLLM and pytest.
 ARG CI_INSTALL_HARBOR=0
 RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
       python3 -m venv --system-site-packages /opt/agentbench/harbor-venv \

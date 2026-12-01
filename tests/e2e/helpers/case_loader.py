@@ -578,6 +578,8 @@ def benchmark_params_to_run_args(params: dict[str, Any], result_dir: Path, repo:
         "max-tokens": "--max-tokens",
         "endpoint": "--endpoint",
         "metrics-url": "--metrics-url",
+        "index-path": "--index-path",
+        "selection-path": "--selection-path",
         "task-num": "--task-num",
         "max-concurrency": "--max-concurrency",
         "timeout": "--timeout",
@@ -587,7 +589,7 @@ def benchmark_params_to_run_args(params: dict[str, Any], result_dir: Path, repo:
         if key not in params:
             continue
         value = params[key]
-        if key in {"config", "evaluation-config"}:
+        if key in {"config", "evaluation-config", "index-path", "selection-path"}:
             path = Path(str(value)).expanduser()
             if not path.is_absolute():
                 path = (repo / path).resolve()
