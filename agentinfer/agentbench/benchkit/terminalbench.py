@@ -374,6 +374,12 @@ def check_terminalbench_preflight(config: AgentBenchConfig) -> AgentPreflightRep
             raise ValueError(f"Expected DSH {DSH_VERSION}, got {output}")
         versions.update(dsh=DSH_VERSION, node=_command_output([str(node), "--version"], "DSH Node.js"))
         installation.update(dsh_package=str(package), node_executable=str(node))
+        if any(plugin.install is not None for plugin in agent.plugins):
+            from ..agents.dsh.plugins import find_host_pnpm
+
+            pnpm = find_host_pnpm(node_executable=node, dsh_package=package)
+            if pnpm is not None:
+                installation["pnpm_executable"] = str(pnpm)
     return AgentPreflightReport(
         runtime=agent.type,
         executable=str(executable),
@@ -486,6 +492,8 @@ def _harbor_command(context: "RunContext", task: Task, directory: Path, model_ur
                     serialize_plugin_specs(tuple(plugin.to_spec() for plugin in agent.plugins)),
                 )
                 options["plugins_config"] = str(plugins_manifest)
+                if installation.get("pnpm_executable"):
+                    options["host_pnpm_executable"] = installation["pnpm_executable"]
     for key, value in options.items():
         command += ["--agent-kwarg", f"{key}={value}"]
     if timeout != 28800:

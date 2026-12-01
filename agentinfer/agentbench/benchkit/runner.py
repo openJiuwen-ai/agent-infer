@@ -521,9 +521,12 @@ async def check_preflight(
     if upstream_api_key is None:
         upstream_api_key = _resolve_backend_api_key(config.backend.api_key_env)
     if config.agent.plugins:
-        from ..agents.dsh.plugins import validate_plugin_specs
+        from ..agents.dsh.plugins import require_pnpm_on_path, validate_plugin_specs
 
-        validate_plugin_specs(tuple(plugin.to_spec() for plugin in config.agent.plugins), check_filesystem=True)
+        specs = tuple(plugin.to_spec() for plugin in config.agent.plugins)
+        validate_plugin_specs(specs, check_filesystem=True)
+        if config.dataset.name != "terminalbench" and any(spec.install is not None for spec in specs):
+            require_pnpm_on_path()
     if config.dataset.name == "terminalbench":
         from .terminalbench import check_terminalbench_preflight
 

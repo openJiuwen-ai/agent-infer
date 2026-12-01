@@ -100,7 +100,10 @@ Each item in `agent.plugins` accepts either a shorthand string or a structured o
   during instance initialization (for example `link:./my-plugin`, `file:./pkg.tgz`, `github:owner/repo#ref`, or a
   versioned npm spec). Local `link:` and `file:` targets are staged per task before installation. Combine `install`
   with `package` to install and explicitly mount/configure the package, or set explicit `id` with `config` to
-  override an installed plugin's config.
+  override an installed plugin's config. `install`-mode plugins require `pnpm` on `PATH`: local runs fail fast before
+  starting DSH if `pnpm` is unavailable, while Harbor/Terminal-Bench runs automatically provision host `pnpm` during
+  container setup (checking `DSH_PNPM_EXECUTABLE`, Node/DSH-adjacent binaries, then `PATH`) and fail fast if `pnpm` is
+  still unavailable inside the task container.
 - `id`: Optional unique Cordis plugin ID (`[A-Za-z0-9][A-Za-z0-9._-]*`). Derived deterministically when omitted.
   Reserved internal IDs (`agentbench-bridge`, `agent-default-model`, `llm-pi-ai`, `session-title-llm`) and duplicate
   IDs are rejected.
@@ -108,8 +111,9 @@ Each item in `agent.plugins` accepts either a shorthand string or a structured o
   and versioned specs (`pkg@ver`) as `install`, paths (leading `.`/`/`/`~`, path separators, or `.mjs`/`.js`/`.cjs`)
   as `path`, and bare/scoped names (`@scope/pkg`, `pkg`) as `package`.
 
-Non-DSH runtimes reject non-empty `agent.plugins`. Missing local paths, invalid entrypoints, failed plugin installs,
-or plugins missing/disabled in `dsh-effective-config.yaml` fail closed during preflight or startup.
+Non-DSH runtimes reject non-empty `agent.plugins`. Missing local paths, invalid entrypoints, broken/absolute/escaping
+symlinks in local plugin directories, missing `pnpm` for `install`-mode plugins, failed plugin installs, or plugins
+missing/disabled in `dsh-effective-config.yaml` fail closed during preflight or startup.
 
 ## `backend`
 

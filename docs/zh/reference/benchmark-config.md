@@ -95,14 +95,17 @@ Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户
 - `install`：初始化阶段在任务独立 `DSH_HOME` 内执行 `dsh plugin --profile headless add <spec>` 安装的插件规格
   （如 `link:./my-plugin`、`file:./pkg.tgz`、`github:owner/repo#ref` 或带版本号的 npm 包规格）。
   本地 `link:` 与 `file:` 目标同样按任务隔离复制后再安装。可与 `package` 组合使用，或在显式提供 `id` 时配合
-  `config` 覆盖已安装插件的配置。
+  `config` 覆盖已安装插件的配置。`install` 模式要求 `PATH` 中存在 `pnpm`：本地运行在 `pnpm` 缺失时会在启动 DSH 前
+  快速失败；Harbor/Terminal-Bench 运行会在容器初始化阶段自动部署宿主机 `pnpm`（依次查找 `DSH_PNPM_EXECUTABLE`、
+  Node/DSH 同级目录与 `PATH`），若容器内仍缺少 `pnpm` 则立即失败。
 - `id`：可选的唯一 Cordis 插件 ID（`[A-Za-z0-9][A-Za-z0-9._-]*`），省略时按来源确定性派生。
   禁止重复 ID 及内部保留 ID（`agentbench-bridge`、`agent-default-model`、`llm-pi-ai`、`session-title-llm`）。
 - 字符串简写规则：显式协议前缀（`link:`、`file:`、`github:`、`npm:`、`git+`、`http://`、`https://`）和带版本规格
   （`pkg@ver`）识别为 `install`；路径（`.`/`/`/`~` 开头、含路径分隔符或 `.mjs`/`.js`/`.cjs` 后缀）识别为 `path`；
   其余普通或带作用域包名（`@scope/pkg`、`pkg`）识别为 `package`。
 
-非 DSH 运行时会拒绝非空的 `agent.plugins`。缺失本地路径、入口无效、安装失败或插件未出现在有效配置中均会立即失败。
+非 DSH 运行时会拒绝非空的 `agent.plugins`。缺失本地路径、入口无效、本地插件目录包含悬空/绝对/越界软链接、
+`install` 模式缺少 `pnpm`、安装失败或插件未出现在有效配置中（或被禁用）均会立即失败。
 
 ## `backend`
 

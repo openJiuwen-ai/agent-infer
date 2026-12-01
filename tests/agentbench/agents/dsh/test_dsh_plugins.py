@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,11 +33,14 @@ from agentinfer.agentbench.agents.contracts import (
 from agentinfer.agentbench.agents.dsh.instance import DshInstance
 from agentinfer.agentbench.agents.dsh.plugins import (
     DshPluginError,
+    ProvisionedPlugin,
     load_plugin_specs,
     provision_plugins,
+    resolve_install_package_name,
     resolve_local_plugin_source,
     serialize_plugin_specs,
     validate_plugin_specs,
+    verify_effective_config_plugins,
 )
 from agentinfer.agentbench.agents.dsh.runner import run_dsh
 from agentinfer.agentbench.benchkit.cli import _apply_cli_overrides, _parser, main
@@ -60,6 +66,14 @@ def _init_git_workspace(workspace: Path) -> None:
     )
 
 
+def _make_fake_pnpm(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    pnpm_path = directory / "pnpm"
+    pnpm_path.write_text("#!/bin/sh\necho 10.33.2\n", encoding="utf-8")
+    pnpm_path.chmod(0o755)
+    return pnpm_path
+
+
 def _make_fake_dsh(path: Path) -> Path:
     path.write_text(
         f"#!{sys.executable}\n"
@@ -73,6 +87,24 @@ home.mkdir(parents=True, exist_ok=True)
 artifact = home.parent
 scenario = os.environ.get("TEST_PLUGIN_SCENARIO", "complete")
 argv = sys.argv[1:]
+SYSTEM_IDS = {"agent-default-model", "llm-pi-ai", "agentbench-bridge", "session-title-llm"}
+
+def derive_installed_name(spec: str) -> str:
+    for scheme in ("link:", "file:"):
+        if spec.startswith(scheme):
+            target = Path(spec[len(scheme):])
+            pkg_json = target / "package.json"
+            if pkg_json.is_file():
+                data = json.loads(pkg_json.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"]:
+                    return data["name"]
+            return target.name
+    stripped = spec.removeprefix("npm:")
+    if stripped.startswith("github:"):
+        return stripped.removeprefix("github:").split("#", 1)[0].split("/")[-1]
+    if stripped.startswith("@"):
+        return "@" + stripped[1:].split("@", 1)[0]
+    return stripped.split("@", 1)[0]
 
 if argv[:1] == ["plugin"]:
     log = artifact / "plugin-install-calls.jsonl"
@@ -87,12 +119,31 @@ if argv[:1] == ["plugin"]:
     installed = json.loads(installed_file.read_text(encoding="utf-8")) if installed_file.exists() else []
     installed.append(argv[-1])
     installed_file.write_text(json.dumps(installed), encoding="utf-8")
+    if scenario != "install-no-register":
+        base_patch = home / "cordis.patch.yml"
+        existing = yaml.safe_load(base_patch.read_text(encoding="utf-8")) if base_patch.exists() else []
+        if not isinstance(existing, list):
+            existing = []
+        pkg_name = derive_installed_name(argv[-1])
+        existing.append({"id": f"installed-{pkg_name}", "name": pkg_name})
+        base_patch.write_text(yaml.safe_dump(existing, sort_keys=False), encoding="utf-8")
     print(f"installed {argv[-1]}")
     sys.exit(0)
 
 if "--dump-config" in argv:
     base_patch = home / "cordis.patch.yml"
-    rows = yaml.safe_load(base_patch.read_text(encoding="utf-8")) if base_patch.exists() else []
+    raw_rows = yaml.safe_load(base_patch.read_text(encoding="utf-8")) if base_patch.exists() else []
+    rows = []
+    for entry in raw_rows or []:
+        if not isinstance(entry, dict):
+            continue
+        row = dict(entry)
+        if row.get("id") not in SYSTEM_IDS:
+            if scenario == "drop-plugin":
+                continue
+            if scenario == "disable-plugin":
+                row["disabled"] = True
+        rows.append(row)
     if "--patch" in argv:
         patch_path = Path(argv[argv.index("--patch") + 1])
         ops = yaml.safe_load(patch_path.read_text(encoding="utf-8")) or []
@@ -447,6 +498,9 @@ def test_concurrent_dsh_tasks_have_isolated_plugin_instances(tmp_path: Path, mon
     (src_linked / "package.json").write_text(json.dumps({"name": "linked-plugin"}), encoding="utf-8")
 
     fake_dsh = _make_fake_dsh(tmp_path / "fake-dsh")
+    pnpm_dir = tmp_path / "pnpm-bin"
+    _make_fake_pnpm(pnpm_dir)
+    monkeypatch.setenv("PATH", f"{pnpm_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     barrier_dir = tmp_path / "barrier"
     barrier_dir.mkdir()
     monkeypatch.setenv("TEST_BARRIER_DIR", str(barrier_dir))
@@ -507,6 +561,7 @@ def test_concurrent_dsh_tasks_have_isolated_plugin_instances(tmp_path: Path, mon
     [
         ("install-fail", TerminationReason.AGENT_STARTUP_FAILED, "registry unreachable"),
         ("install-timeout", TerminationReason.AGENT_STARTUP_TIMEOUT, "Timed out installing DSH plugin"),
+        ("install-no-register", TerminationReason.AGENT_STARTUP_FAILED, "missing from effective config"),
         ("drop-plugin", TerminationReason.AGENT_STARTUP_FAILED, "missing from effective config"),
         ("disable-plugin", TerminationReason.AGENT_STARTUP_FAILED, "disabled in effective config"),
     ],
@@ -525,6 +580,9 @@ def test_runner_fails_closed_on_plugin_init_and_verification_errors(
 
     plugins: tuple[AgentPluginSpec, ...]
     if scenario.startswith("install-"):
+        pnpm_dir = tmp_path / "pnpm-bin"
+        _make_fake_pnpm(pnpm_dir)
+        monkeypatch.setenv("PATH", f"{pnpm_dir}{os.pathsep}{os.environ.get('PATH', '')}")
         plugins = (AgentPluginSpec(id="remote-tool", install="github:owner/repo#v1"),)
     else:
         plugins = (AgentPluginSpec(id="tool", path=plugin_file),)
@@ -685,3 +743,186 @@ def test_harbor_command_serializes_dsh_plugins_only_when_configured(tmp_path: Pa
     second = provision_plugins(home, loaded_specs)
     assert first == second
     assert SimpleNamespace(staged=second[0].staged_path).staged == home / "plugins" / "tb-tool" / "tb-tool.mjs"
+
+
+def test_directory_plugin_rejects_escaping_broken_and_absolute_symlinks(tmp_path: Path) -> None:
+    outside_file = tmp_path / "outside-state.txt"
+    outside_file.write_text("shared-secret\n", encoding="utf-8")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "data.txt").write_text("outside\n", encoding="utf-8")
+
+    # Relative escaping symlink inside directory plugin fails closed.
+    rel_escape = tmp_path / "rel-escape"
+    rel_escape.mkdir()
+    (rel_escape / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (rel_escape / "leak.txt").symlink_to("../outside-state.txt")
+    with pytest.raises(DshPluginError, match="symlink escapes plugin directory"):
+        provision_plugins(tmp_path / "home-rel", (AgentPluginSpec(id="rel-escape", path=rel_escape),))
+
+    # Symlink to outside directory fails closed.
+    dir_escape = tmp_path / "dir-escape"
+    dir_escape.mkdir()
+    (dir_escape / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (dir_escape / "ext").symlink_to(outside_dir)
+    with pytest.raises(DshPluginError, match="symlink escapes plugin directory"):
+        validate_plugin_specs((AgentPluginSpec(id="dir-escape", path=dir_escape),))
+
+    # Broken symlink fails closed.
+    broken_dir = tmp_path / "broken-dir"
+    broken_dir.mkdir()
+    (broken_dir / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (broken_dir / "dangling.mjs").symlink_to("./missing.mjs")
+    with pytest.raises(DshPluginError, match="broken or cyclic symlink"):
+        provision_plugins(tmp_path / "home-broken", (AgentPluginSpec(id="broken", path=broken_dir),))
+
+    # Absolute symlink pointing back inside source dir fails closed to prevent mutating shared source.
+    abs_self = tmp_path / "abs-self"
+    abs_self.mkdir()
+    (abs_self / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (abs_self / "state.txt").write_text("source\n", encoding="utf-8")
+    (abs_self / "alias.txt").symlink_to((abs_self / "state.txt").resolve())
+    with pytest.raises(DshPluginError, match="symlink must be relative"):
+        provision_plugins(tmp_path / "home-abs", (AgentPluginSpec(id="abs-self", path=abs_self),))
+
+    # Relative symlink bouncing out of root and back by directory name fails closed.
+    bounce_dir = tmp_path / "bounce-dir"
+    bounce_dir.mkdir()
+    (bounce_dir / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (bounce_dir / "state.txt").write_text("source\n", encoding="utf-8")
+    (bounce_dir / "bounce.txt").symlink_to("../bounce-dir/state.txt")
+    with pytest.raises(DshPluginError, match="symlink escapes plugin directory"):
+        provision_plugins(tmp_path / "home-bounce", (AgentPluginSpec(id="bounce", path=bounce_dir),))
+
+    # Local link: install directory with escaping symlink fails closed.
+    linked_escape = tmp_path / "linked-escape"
+    linked_escape.mkdir()
+    (linked_escape / "package.json").write_text(json.dumps({"name": "linked-escape"}), encoding="utf-8")
+    (linked_escape / "escape.txt").symlink_to(outside_file)
+    with pytest.raises(DshPluginError, match="symlink escapes plugin directory"):
+        validate_plugin_specs((AgentPluginSpec(id="linked-escape", install=f"link:{linked_escape}"),))
+
+
+def test_internal_relative_symlinks_stay_isolated_across_task_homes(tmp_path: Path) -> None:
+    source_dir = tmp_path / "internal-link-plugin"
+    (source_dir / "sub").mkdir(parents=True)
+    (source_dir / "index.mjs").write_text("export function apply() {}\n", encoding="utf-8")
+    (source_dir / "state.txt").write_text("original\n", encoding="utf-8")
+    (source_dir / "alias.txt").symlink_to("state.txt")
+    (source_dir / "sub" / "nested.txt").symlink_to("../state.txt")
+
+    spec = (AgentPluginSpec(id="rel-tool", path=source_dir),)
+    home_a = tmp_path / "home-a"
+    home_b = tmp_path / "home-b"
+    provision_plugins(home_a, spec)
+    provision_plugins(home_b, spec)
+
+    staged_a = home_a / "plugins" / "rel-tool"
+    staged_b = home_b / "plugins" / "rel-tool"
+    assert (staged_a / "alias.txt").resolve() == (staged_a / "state.txt").resolve()
+    assert (staged_a / "sub" / "nested.txt").resolve() == (staged_a / "state.txt").resolve()
+
+    (staged_a / "alias.txt").write_text("mutated-by-a\n", encoding="utf-8")
+    assert (staged_a / "state.txt").read_text(encoding="utf-8") == "mutated-by-a\n"
+    assert (source_dir / "state.txt").read_text(encoding="utf-8") == "original\n"
+    assert (staged_b / "state.txt").read_text(encoding="utf-8") == "original\n"
+
+
+def test_install_only_plugins_require_and_verify_effective_config_rows(tmp_path: Path) -> None:
+    # Tarball package.json name extraction works for file: install specs.
+    archive_path = tmp_path / "custom-tool.tgz"
+    payload = json.dumps({"name": "@acme/dsh-plugin-tar"}).encode("utf-8")
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo(name="package/package.json")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    assert resolve_install_package_name(f"file:{archive_path}") == "@acme/dsh-plugin-tar"
+
+    install_scoped = ProvisionedPlugin(
+        id="scope-extra",
+        mode="install",
+        source="@scope/dsh-extra@1.2.3",
+        install_spec="@scope/dsh-extra@1.2.3",
+        package_name="@scope/dsh-extra",
+    )
+    assert install_scoped.requires_effective_config_row is True
+
+    # Matches by package name even when Cordis assigns a distinct plugin ID.
+    verify_effective_config_plugins(
+        [{"id": "cordis-auto-1", "name": "@scope/dsh-extra"}],
+        (install_scoped,),
+    )
+
+    # Fails closed when install-only plugin is absent from effective config.
+    with pytest.raises(DshPluginError, match="missing from effective config"):
+        verify_effective_config_plugins(
+            [{"id": "agentbench-bridge", "name": str(tmp_path / "agentbench-bridge.mjs")}],
+            (install_scoped,),
+        )
+
+    # Fails closed when install-only plugin is disabled in effective config.
+    with pytest.raises(DshPluginError, match="disabled in effective config"):
+        verify_effective_config_plugins(
+            [{"id": "cordis-auto-1", "name": "@scope/dsh-extra", "disabled": "true"}],
+            (install_scoped,),
+        )
+
+    # Two install-only plugins cannot share a single effective-config row.
+    second_install = ProvisionedPlugin(
+        id="bob-tool",
+        mode="install",
+        source="github:bob/extra#v1",
+        install_spec="github:bob/extra#v1",
+    )
+    first_install = ProvisionedPlugin(
+        id="alice-tool",
+        mode="install",
+        source="github:alice/extra#v1",
+        install_spec="github:alice/extra#v1",
+    )
+    with pytest.raises(DshPluginError, match="missing from effective config"):
+        verify_effective_config_plugins(
+            [{"id": "extra", "name": "extra"}],
+            (first_install, second_install),
+        )
+
+
+def test_local_install_plugin_fails_fast_when_pnpm_missing_from_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_pnpm_bin = tmp_path / "no-pnpm-bin"
+    no_pnpm_bin.mkdir()
+    git_exe = shutil.which("git")
+    if git_exe is not None:
+        (no_pnpm_bin / "git").symlink_to(git_exe)
+    monkeypatch.setenv("PATH", str(no_pnpm_bin))
+
+    fake_dsh = _make_fake_dsh(tmp_path / "fake-dsh")
+    req = _make_request(
+        tmp_path,
+        executable=fake_dsh,
+        task_id="no-pnpm",
+        plugins=(AgentPluginSpec(id="remote-tool", install="github:owner/repo#v1"),),
+    )
+    result = asyncio.run(run_dsh(req))
+    assert result.outcome is AgentRunOutcome.FAILED
+    assert result.termination_reason is TerminationReason.AGENT_STARTUP_FAILED
+    assert not (req.artifact_dir / "dsh-init-config.yaml").exists()
+    assert not (req.artifact_dir / "dsh-processes.jsonl").exists()
+    status = json.loads((req.artifact_dir / "dsh-run-status.json").read_text(encoding="utf-8"))
+    assert "pnpm" in str(status["plugins"])
+
+    # BenchKit preflight also fails fast for local install-mode plugins when pnpm is absent.
+    config = AgentBenchConfig.model_validate(
+        {
+            "experiment": {"result_dir": str(tmp_path / "run-no-pnpm")},
+            "agent": {"type": "dsh", "plugins": [{"id": "remote-tool", "install": "github:owner/repo#v1"}]},
+            "backend": {"endpoint": "/v1/chat/completions"},
+        }
+    )
+    monkeypatch.setattr(
+        "agentinfer.agentbench.benchkit.runner.check_agent_preflight",
+        lambda *_args: pytest.fail("agent preflight should not run when pnpm is missing for install plugin"),
+    )
+    with pytest.raises(DshPluginError, match="pnpm"):
+        asyncio.run(check_preflight(config))

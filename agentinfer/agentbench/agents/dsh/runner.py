@@ -15,9 +15,14 @@ from pathlib import Path
 import yaml
 
 from ...benchkit.workspace import WorkspaceProcessOwner, export_patch
-from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from ..contracts import AgentPluginSpec, AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from .instance import DshInstance
-from .plugins import DshPluginError, validate_plugin_specs, verify_effective_config_plugins
+from .plugins import (
+    DshPluginError,
+    require_pnpm_on_path,
+    validate_plugin_specs,
+    verify_effective_config_plugins,
+)
 from .profiles import get_profile
 from .transcript import (
     DshStuckDetector,
@@ -76,7 +81,7 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
         if request.plugins:
             status["plugins"] = "validating"
-            validate_plugin_specs(request.plugins, check_filesystem=True)
+            _validate_request_plugins(request.plugins, instance.environment().get("PATH"))
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
         if instance.provisioned_plugins:
@@ -221,9 +226,16 @@ async def _initialize_profile(request: AgentRunRequest, instance: DshInstance, d
         )
 
 
+def _validate_request_plugins(plugins: tuple[AgentPluginSpec, ...], env_path: str | None) -> None:
+    validate_plugin_specs(plugins, check_filesystem=True)
+    if any(plugin.install is not None for plugin in plugins):
+        require_pnpm_on_path(env_path)
+
+
 async def _install_plugins(request: AgentRunRequest, instance: DshInstance, deadline: float) -> None:
     """Install configured ``install``-mode plugins into the task-local DSH home."""
 
+    require_pnpm_on_path(instance.environment().get("PATH"))
     for index, plugin in enumerate(instance.provisioned_plugins):
         if plugin.install_spec is None:
             continue
