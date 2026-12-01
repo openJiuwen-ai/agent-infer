@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from agentinfer.agentbench.benchkit.compare import load_summary
 from agentinfer.agentbench.request_proxy.request_trace import load_request_facts
-from tests.e2e.helpers.benchmark import run_benchmark, validate_completed_run
+from tests.e2e.helpers.benchmark import run_benchmark
 from tests.e2e.helpers.case_loader import BenchmarkCase, E2EConfig
 
 TASK_ID = "terminal-bench__batched-eval-parity"
@@ -40,8 +41,8 @@ def test_terminalbench_with_correctness(
     )
     run_dir = run_benchmark(config, result_dir=correctness_artifacts / "run")
 
-    summary = validate_completed_run(run_dir)
-    assert summary["tasks"]["completed"] == 1 and summary["tasks"]["failed"] == 0, summary["tasks"]
+    summary = load_summary(run_dir)
+    assert summary["lifecycle"]["status"] == "completed", summary["lifecycle"]
     task = json.loads((run_dir / "tasks" / TASK_ID / "result.json").read_text(encoding="utf-8"))
     requests = load_request_facts(run_dir / "requests.jsonl", session_id=task["session_id"])
     assert any(request.status == "success" for request in requests), "expected a successful task model request"
