@@ -113,7 +113,6 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 pytestmark = test_marks(hardware="L20", num_cards=1, ci="ready")
 ```
 
-`agentcache/core` uses `test_marks(hardware="cpu")`, without a CI lane.
 Mechanism marks such as `skipif` and `parametrize` remain unchanged;
 combine them with `[*test_marks(...), pytest.mark.skipif(...)]` when necessary.
 Real-runtime tests retain per-test `timeout` limits through `pytest-timeout`;
@@ -198,11 +197,12 @@ pytest -q -m "cpu and ready" \
   tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
 ```
 
-Buildkite runs the AgentCache core suite separately in the CI image with vLLM installed. The suite uses the
-`cpu` marker without a `ready` marker, so this command selects it by path.
+AgentCache core tests use `test_marks(hardware="cpu", ci="ready")`.
+The standard Buildkite CPU suite includes them in the CI image with vLLM installed.
+The core tests can also run on their own in a local vLLM environment.
 
 ```bash
-pytest tests/agentcache/core -sv -m cpu
+pytest tests/agentcache/core -sv -m "cpu and ready"
 ```
 
 ### Implementation differences from the initial RFC #81 proposal

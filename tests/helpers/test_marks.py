@@ -110,7 +110,7 @@ def test_collection_rejects_invalid_marks(collection_tree, declaration, message)
     assert message in result.stderr.str()
 
 
-def test_core_declarations_excluded_from_ready(collection_tree):
+def test_core_declarations_included_in_ready(collection_tree):
     core = collection_tree.path / "tests/agentcache/core"
     core.mkdir(parents=True)
     sources = sorted((ROOT / "tests/agentcache/core").glob("test_*.py"))
@@ -136,7 +136,7 @@ def test_core_declarations_excluded_from_ready(collection_tree):
         encoding="utf-8",
     )
     result = collection_tree.runpytest_subprocess("tests", "-q", "-m", "cpu and ready", "-p", "no:cacheprovider")
-    result.assert_outcomes(passed=1, deselected=len(sources))
+    result.assert_outcomes(passed=len(sources) + 1)
 
 
 @pytest.mark.parametrize(
