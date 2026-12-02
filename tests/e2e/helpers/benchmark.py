@@ -59,7 +59,7 @@ def run_benchmark(
 @contextmanager
 def _repo_cache_owner(config: E2EConfig):
     """Return the cache to root after each case, including failed benchmarks."""
-    if config.prepare_dataset == "terminalbench" or os.name == "nt" or os.geteuid() != 0:
+    if os.name == "nt" or os.geteuid() != 0 or config.prepare_dataset == "terminalbench":
         yield
         return
 
