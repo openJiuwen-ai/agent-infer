@@ -6,12 +6,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from vllm import SamplingParams
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.engine import EngineCoreEvent, EngineCoreEventType
+from vllm.v1.request import Request, RequestStatus
 
 from agentinfer.agentcache.core.scheduler import (
     AgentCacheAsyncSchedulerBridge,
+    AgentCacheSyncSchedulerBridge,
     _metadata_from_request,
     _VllmAdmissionHooks,
 )
@@ -20,7 +23,7 @@ from agentinfer.scheduling.request_pool import RequestPool, RequestPoolEntry
 from agentinfer.scheduling.runtime import ProgramScheduler
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu", ci="local")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 class _Controller:
@@ -30,6 +33,7 @@ class _Controller:
         self.pool: RequestPool[object] = RequestPool()
         self.schedule_calls = 0
         self.completed: list[tuple[str, int]] = []
+        self.cancelled: list[str] = []
         self.prefix_observations: list[tuple[str, int, int | None]] = []
         self.recovery_observations: list[tuple[int, float]] = []
         self.prefix_candidates: list[tuple[str, object]] = []
@@ -78,6 +82,7 @@ class _Controller:
         self.completed.append((request_id, total_tokens))
 
     def cancel_request(self, request_id):
+        self.cancelled.append(request_id)
         return self.pool.cancel(request_id)
 
 
@@ -102,7 +107,7 @@ def test_async_bridge_builds_progress_ttl_controller_directly() -> None:
     def initialize(scheduler, *args, **kwargs) -> None:
         scheduler.waiting = []
         scheduler.running = []
-        scheduler.skipped_waiting = []
+        scheduler.kv_holding_waiting = []
         scheduler.requests = {}
         scheduler.kv_cache_manager = None
 
@@ -159,10 +164,6 @@ def test_async_bridge_retains_then_releases_to_native_waiting() -> None:
     def initialize(scheduler, *args, **kwargs) -> None:
         scheduler.waiting = object()
         scheduler.requests = {}
-        scheduler.kv_cache_manager = SimpleNamespace(
-            prefix_cache_lookup_enabled=lambda request: True,
-            coordinator=SimpleNamespace(find_longest_cache_hit=lambda hashes, maximum: ((), 48)),
-        )
 
     def native_add(scheduler, request) -> None:
         request.events.append(EngineCoreEvent.new_event(EngineCoreEventType.QUEUED, 10.0))
@@ -196,7 +197,6 @@ def test_async_bridge_retains_then_releases_to_native_waiting() -> None:
         assert isinstance(controller, _Controller)
         native_waiting = bridge.waiting
         bridge.add_request(request)
-        controller.prefix_candidates.append(("request-1", request))
 
         assert native_requests == []
         assert bridge.get_num_unfinished_requests() == 1
@@ -233,7 +233,7 @@ def test_prefix_lookup_observer_captures_ref_counts_before_native_allocation() -
 
     def native_get_computed_blocks(request):
         native_calls.append(request.request_id)
-        return computed, 64
+        return computed, 64, 128
 
     owner = SimpleNamespace(
         kv_cache_manager=SimpleNamespace(get_computed_blocks=native_get_computed_blocks),
@@ -246,9 +246,33 @@ def test_prefix_lookup_observer_captures_ref_counts_before_native_allocation() -
 
     returned = owner.kv_cache_manager.get_computed_blocks(SimpleNamespace(request_id="request-1"))
 
-    assert returned == (computed, 64)
+    assert returned == (computed, 64, 128)
     assert native_calls == ["request-1"]
     assert hooks._local_prefix_observations == {"request-1": (64, 32)}
+
+
+@pytest.mark.parametrize("uncached_common_prefix_tokens", [0, 32])
+def test_retained_prefix_observation_uses_only_cached_tokens(uncached_common_prefix_tokens: int) -> None:
+    request = SimpleNamespace(block_hashes=[b"prefix-hash"], num_tokens=97)
+    controller = _Controller()
+    controller.prefix_candidates.append(("request-1", request))
+    hooks = object.__new__(_VllmAdmissionHooks)
+    hooks.controller = controller
+
+    def find_longest_cache_hit(hashes: list[bytes], maximum: int) -> tuple[tuple, int, int]:
+        assert hashes == request.block_hashes
+        assert maximum == 96
+        return (), 64, uncached_common_prefix_tokens
+
+    owner = SimpleNamespace(
+        kv_cache_manager=SimpleNamespace(
+            coordinator=SimpleNamespace(find_longest_cache_hit=find_longest_cache_hit),
+        ),
+    )
+
+    hooks._observe_retained_prefix_cache(owner)
+
+    assert controller.prefix_observations == [("request-1", 64, None)]
 
 
 def test_async_bridge_rejects_obsolete_configured_rank_count() -> None:
@@ -302,7 +326,8 @@ def test_async_bridge_reports_running_usage_and_native_waiting_token_estimate() 
 
     def initialize(scheduler, *args, **kwargs) -> None:
         scheduler.waiting = [SimpleNamespace(num_tokens=120), SimpleNamespace(num_tokens=80)]
-        scheduler.skipped_waiting = [SimpleNamespace(num_tokens=40)]
+        scheduler.kv_holding_waiting = [SimpleNamespace(num_tokens=40)]
+        scheduler.deferred_waiting = tuple(scheduler.waiting)
         scheduler.kv_cache_manager = SimpleNamespace(usage=lambda: 0.5)
 
     with (
@@ -356,9 +381,23 @@ def test_async_bridge_rejects_invalid_adapter_settings(settings: dict[str, objec
             AgentCacheAsyncSchedulerBridge(config, SimpleNamespace(num_blocks=10), object(), 16, 16)
 
 
-def test_async_bridge_reports_native_abort_as_completion_without_failure_semantics() -> None:
+@pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("request_ids", "cancelled_ids", "remaining_ids"),
+    [
+        pytest.param(("retained", "native", "retained"), ("retained",), ("kept",), id="selected"),
+        pytest.param("native", (), ("retained", "kept"), id="native-only"),
+        pytest.param(None, ("retained", "kept"), (), id="all"),
+    ],
+)
+def test_bridge_finishes_native_and_retained_requests(
+    async_scheduling: bool,
+    request_ids: str | tuple[str, ...] | None,
+    cancelled_ids: tuple[str, ...],
+    remaining_ids: tuple[str, ...],
+) -> None:
     config = SimpleNamespace(
-        scheduler_config=SimpleNamespace(async_scheduling=True),
+        scheduler_config=SimpleNamespace(async_scheduling=async_scheduling),
         parallel_config=SimpleNamespace(data_parallel_index=0),
         additional_config={
             "agentcache": {
@@ -366,30 +405,57 @@ def test_async_bridge_reports_native_abort_as_completion_without_failure_semanti
             }
         },
     )
-    native_request = SimpleNamespace(num_tokens=123)
+    native_request = Request("native", [1, 2, 3], SamplingParams(max_tokens=8), None, client_index=3)
+    retained = {
+        "retained": Request("retained", [1, 2], SamplingParams(max_tokens=8), None, client_index=7),
+        "kept": Request("kept", [4, 5], SamplingParams(max_tokens=8), None, client_index=11),
+    }
+    finished_status = RequestStatus.FINISHED_ABORTED
+    native_parent = AsyncScheduler if async_scheduling else Scheduler
+    bridge_cls = AgentCacheAsyncSchedulerBridge if async_scheduling else AgentCacheSyncSchedulerBridge
 
     def initialize(scheduler, *args, **kwargs) -> None:
-        scheduler.waiting = []
-        scheduler.kv_holding_waiting = []
+        scheduler.waiting = [native_request]
         scheduler.running = []
-        scheduler.skipped_waiting = []
-        scheduler.requests = {"request-1": native_request}
+        scheduler.kv_holding_waiting = []
+        scheduler.requests = {native_request.request_id: native_request}
+
+    def finish_native(scheduler, native_ids, status) -> list[Request]:
+        assert status == finished_status
+        assert native_ids == request_ids
+        request = scheduler.requests.pop(native_request.request_id, None)
+        if request is None:
+            return []
+        request.status = status
+        return [request]
 
     with (
         _patch_controller_build(),
-        patch.object(AsyncScheduler, "__init__", initialize),
-        patch.object(
-            Scheduler,
-            "finish_requests",
-            return_value=[("request-1", 3)],
-        ),
+        patch.object(native_parent, "__init__", initialize),
+        patch.object(Scheduler, "get_request_counts", return_value=(0, 1)),
+        patch.object(Scheduler, "finish_requests", finish_native),
     ):
-        bridge = AgentCacheAsyncSchedulerBridge(config, SimpleNamespace(num_blocks=10), object(), 16, 16)
+        bridge = bridge_cls(config, SimpleNamespace(num_blocks=10), object(), 16, 16)
         controller = bridge._agentcache.controller
         assert isinstance(controller, _Controller)
-        bridge._agentcache.tracked_native.add("request-1")
-        finished = bridge.finish_requests("request-1", object())
+        for request_id, request in retained.items():
+            controller.pool.add(RequestPoolEntry(request_id, None, 1.0, request))
+        bridge._agentcache.tracked_native.add("native")
+        bridge._agentcache._local_prefix_observations["native"] = (2, 1)
+        ids = iter(request_ids) if isinstance(request_ids, tuple) else request_ids
+        finished = bridge.finish_requests(ids, finished_status)
+        ids = iter(request_ids) if isinstance(request_ids, tuple) else request_ids
+        assert bridge.finish_requests(ids, finished_status) == []
 
-    assert finished == [("request-1", 3)]
-    assert controller.completed == [("request-1", 123)]
+    assert finished == [retained[request_id] for request_id in cancelled_ids] + [native_request]
+    client_indices = {"retained": 7, "kept": 11, "native": 3}
+    assert [(request.request_id, request.client_index) for request in finished] == [
+        (request_id, client_indices[request_id]) for request_id in (*cancelled_ids, "native")
+    ]
+    assert all(request.status == finished_status for request in finished)
+    assert controller.completed == [("native", 3)]
+    assert controller.cancelled == list(cancelled_ids)
+    assert controller.retained_request_ids == remaining_ids
+    assert all(retained[request_id].status is RequestStatus.WAITING for request_id in remaining_ids)
     assert bridge._agentcache.tracked_native == set()
+    assert bridge._agentcache._local_prefix_observations == {}
