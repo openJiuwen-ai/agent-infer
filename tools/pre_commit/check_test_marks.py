@@ -10,6 +10,7 @@ import json
 import shlex
 import subprocess
 import sys
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise, product
 from pathlib import Path
@@ -113,9 +114,10 @@ class TestDeclaration:
     fixtures: set[str]
 
 
-def collection_nodes(node: ast.AST):
+def collection_nodes(node: ast.AST) -> Iterator[ast.AST]:
     """Inspect marks applied at collection time and skip test bodies."""
     yield node
+    children: Iterable[ast.AST | None]
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
         children = [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]
     else:
@@ -152,7 +154,11 @@ def python_declarations(path: Path, relative: Path, config: pytest.Config) -> li
             return [name.removeprefix("pytest.mark.")]
         if name == "test_marks" and isinstance(value, ast.Call) and not value.args:
             try:
-                fields = {kw.arg: ast.literal_eval(kw.value) for kw in value.keywords}
+                fields = {}
+                for keyword in value.keywords:
+                    if keyword.arg is None:
+                        raise ValueError("use explicit keywords in test_marks declarations")
+                    fields[keyword.arg] = ast.literal_eval(keyword.value)
                 return [mark.name for mark in test_marks(**fields)]
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"line {value.lineno}: invalid test_marks declaration: {exc}") from exc
@@ -188,16 +194,14 @@ def python_declarations(path: Path, relative: Path, config: pytest.Config) -> li
     def declarations(nodes: list[ast.stmt], inherited: list[str], prefix: str):
         names = inherited.copy()
         for node in nodes:
-            targets = (
-                node.targets
-                if isinstance(node, ast.Assign)
-                else [node.target]
-                if isinstance(node, ast.AnnAssign)
-                else []
-            )
-            if (
-                any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets)
-                and node.value is not None
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            else:
+                continue
+            if node.value is not None and any(
+                isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets
             ):
                 names.extend(mark_names(node.value))
         for node in nodes:
@@ -214,9 +218,13 @@ def python_declarations(path: Path, relative: Path, config: pytest.Config) -> li
 
     # Check spelling in decorators and parameter-level marks even on skipped tests.
     registered = registered_names(config)
-    for node in collection_nodes(tree):
-        if isinstance(node, ast.Attribute) and qualified(node.value) == "pytest.mark" and node.attr not in registered:
-            raise ValueError(f"line {node.lineno}: unregistered marker {node.attr!r}")
+    for mark_node in collection_nodes(tree):
+        if (
+            isinstance(mark_node, ast.Attribute)
+            and qualified(mark_node.value) == "pytest.mark"
+            and mark_node.attr not in registered
+        ):
+            raise ValueError(f"line {mark_node.lineno}: unregistered marker {mark_node.attr!r}")
     return list(declarations(tree.body, [], relative.as_posix()))
 
 
@@ -238,6 +246,7 @@ def case_declarations(path: Path, relative: Path, case_dir: Path, tests: list[Te
         raise ValueError("case JSON must be an object")
     base = payload.get("mark")
     resolve_pytest_marks(base, config)
+    assert isinstance(base, dict)
     candidates = [test for test in tests if Path(test.nodeid.split("::", 1)[0]).parent == case_dir.parent]
     if not candidates:
         raise ValueError("no case-backed pytest test loads this case")
@@ -270,10 +279,12 @@ def check(root: Path, paths: list[Path], *, changed: set[Path] | None = None) ->
     ci = selections(root)
     errors = []
     uses_cases = []
-    scan_all = changed is None or any(
+    if changed is None or any(
         path in SHARED_RULES or path.is_relative_to(".buildkite") or path.name == "conftest.py" for path in changed
-    )
-    targets = set(paths) if scan_all else changed
+    ):
+        targets = set(paths)
+    else:
+        targets = changed
     changed_suites = {path.parent for path in targets if path.is_relative_to("tests/e2e") and is_python_test(path)}
     cases = {
         path: directory
