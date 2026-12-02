@@ -523,7 +523,7 @@ def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipelin
             path.touch()
         uploaded = {
             path
-            for pattern in job["artifact_paths"]
+            for pattern in job["env"]["AGENTINFER_CI_ARTIFACT_PATHS"].splitlines()
             for expanded in expand_braces(pattern)
             for path in checkout.glob(expanded)
             if path.is_file()
@@ -596,6 +596,39 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
     for name in ("test-ready.yml", "test-nightly.yml"):
         for job, _ in jobs(pipelines[name]["steps"]):
             assert not any("docker rmi" in command and "-gpu" in command for command in job.get("commands", []))
+
+
+def test_ci_test_jobs_use_container_workspaces():
+    import runpy
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    buildkite = repo / ".buildkite"
+    render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
+    compose = yaml.safe_load((repo / "docker/docker-compose.yml").read_text(encoding="utf-8"))
+    assert compose["x-ci-base"]["working_dir"] == "/app"
+    assert "BUILDKITE_BUILD_CHECKOUT_PATH" not in str(compose)
+    for service in compose["services"].values():
+        for volume in service.get("volumes", []):
+            target = volume["target"] if isinstance(volume, dict) else volume.split(":")[1]
+            assert target != "/app" and not target.startswith("/app/")
+
+    checked = 0
+    for name in ("test-ready.yml", "test-nightly.yml"):
+        pipeline = yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
+        for step in pipeline["steps"]:
+            for job in step.get("steps", [step]):
+                for plugin in job.get("plugins", []):
+                    config = plugin["docker-compose#v4.9.0"]
+                    assert config["volumes"] == ["./.git:/app/.git:ro"]
+                    assert "artifact_paths" not in job
+                    if "AGENTINFER_CI_ARTIFACT_PATHS" in job["env"]:
+                        assert config["mount-buildkite-agent"]
+                        assert "AGENTINFER_CI_ARTIFACT_PATHS" in config["environment"]
+                        assert any("upload-test-artifacts.sh" in command for command in job["commands"])
+                    checked += 1
+    assert checked == 7
 
 
 @pytest.mark.parametrize("case_path,original_case", BENCHMARKS, ids=[case.test_name for _, case in BENCHMARKS])

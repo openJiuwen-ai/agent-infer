@@ -11,7 +11,10 @@ import pytest
 
 from tests.helpers.marks import test_marks
 
-pytestmark = [*test_marks(hardware="cpu"), pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM")]
+pytestmark = [
+    *test_marks(hardware="cpu", ci="local"),
+    pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM"),
+]
 
 
 @pytest.fixture(scope="module")

@@ -22,7 +22,7 @@ from agentinfer.agentcache.mori.vllm_compat import (
 )
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="local")
 
 
 def test_mori_engine_uses_the_installed_abi_independently_of_version_metadata(monkeypatch):

@@ -20,7 +20,7 @@ from vllm.v1.simple_kv_offload.metadata import SimpleCPUOffloadMetadata
 from agentinfer.agentcache.mori import connector as mori
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="local")
 
 
 class _CudaRegion:

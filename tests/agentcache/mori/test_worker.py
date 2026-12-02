@@ -19,7 +19,7 @@ from vllm.v1.request import Request
 from tests.agentcache.mori.helpers import make_scheduler
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="local")
 
 
 @pytest.mark.parametrize(

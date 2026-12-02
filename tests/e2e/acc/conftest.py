@@ -21,7 +21,6 @@ from tests.e2e.helpers.server import managed_vllm
 
 from .output import output_dir_name
 
-_CHECKOUT_OWNER = pytest.StashKey[tuple[Path, int, int]]()
 _ARTIFACT_ROOT = pytest.StashKey[Path]()
 
 
@@ -118,9 +117,6 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
     from agentinfer.agentbench.agents.registry import get_runtime
     from agentinfer.agentbench.benchkit.evaluation.config import load_evaluation_config
 
-    checkout = Path(__file__).resolve().parents[3]
-    owner = checkout.stat()
-    pytestconfig.stash[_CHECKOUT_OWNER] = (checkout, owner.st_uid, owner.st_gid)
     sudo = []
     if user:
         if subprocess.run(["id", "-u", user], capture_output=True).returncode:
@@ -251,11 +247,3 @@ def correctness_server(case_file: Path):
             )
 
         yield use
-
-
-def pytest_unconfigure(config: pytest.Config) -> None:
-    # JUnit and logging finish before unconfigure; restore report/artifact owners too.
-    owner = config.stash.get(_CHECKOUT_OWNER, None)
-    if owner is not None:
-        checkout, uid, gid = owner
-        subprocess.run(["chown", "-R", f"{uid}:{gid}", str(checkout)], check=True)

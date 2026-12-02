@@ -1,7 +1,7 @@
 # Hardware presets. upload_pipeline.py expands `mirror_hardwares: <name>`
 # into agents / plugins / env, then strips the name before Buildkite sees it.
 #
-# l20_1 and l20_2 share one compose file. Card count is the queue, not a
+# The GPU presets share one compose file. Card count is the queue, not a
 # CUDA_VISIBLE_DEVICES value in the repo:
 #   l20_1: one GPU per agent. Run two agents on this queue, each with its own
 #          CUDA_VISIBLE_DEVICES, so two PRs can take one card each.
@@ -18,12 +18,14 @@ mirror_hardwares:
     agents:
       queue: L20-1-small
     plugins:
-      - docker-compose#v4.9.0:
+      - docker-compose#v4.9.0: &gpu-plugin
           config: docker/docker-compose.yml
           cli-version: 2
           run: agentinfer-ci
           skip-pull: true
           require-prebuild: true
+          volumes: &git-metadata
+            - ./.git:/app/.git:ro
           environment:
             # Pass the job secret by name so its value stays out of the command.
             - HF_TOKEN
@@ -34,17 +36,19 @@ mirror_hardwares:
   l20_2:
     agents:
       queue: L20-2-small
+    env:
+      PYTEST_ADDOPTS: -o cache_dir=/tmp/pytest-cache
     plugins:
       - docker-compose#v4.9.0:
-          config: docker/docker-compose.yml
-          cli-version: 2
-          run: agentinfer-ci
-          skip-pull: true
-          require-prebuild: true
+          <<: *gpu-plugin
+          mount-buildkite-agent: true
           environment:
             - HF_TOKEN
             - HOME=/tmp/ci-home
-            - PYTEST_ADDOPTS=-o cache_dir=/tmp/pytest-cache
+            - PYTEST_ADDOPTS
+            - AGENTINFER_CI_ARTIFACT_PATHS
+            - BUILDKITE_AGENT_ENDPOINT
+            - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
 
   cpu_small:
     agents:
@@ -56,6 +60,7 @@ mirror_hardwares:
           run: agentinfer-cpu
           skip-pull: true
           require-prebuild: true
+          volumes: *git-metadata
           environment:
             - HOME=/tmp/ci-home
             - PYTEST_ADDOPTS=-o cache_dir=/tmp/pytest-cache

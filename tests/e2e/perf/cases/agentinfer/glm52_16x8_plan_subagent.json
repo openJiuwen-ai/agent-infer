@@ -3,7 +3,8 @@
   "scenario": "agentinfer",
   "mark": {
     "hardware": "A3",
-    "num_cards": 16
+    "num_cards": 16,
+    "ci": "local"
   },
   "description": "GLM-5.2 AgentInfer scheduler bridge, SWE-bench 16 tasks x 8 concurrency",
   "serve_env": {

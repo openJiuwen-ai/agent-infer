@@ -15,7 +15,7 @@ from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
 from agentinfer.agentcache.mori.ipc import ATTEMPT_ARG, CHILD_COUNT_ARG, PROGRAM_ARG, RESERVED_ARGS
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="local")
 
 
 def test_concurrent_http_requests_isolate_native_children_and_strip_reserved_args(monkeypatch):

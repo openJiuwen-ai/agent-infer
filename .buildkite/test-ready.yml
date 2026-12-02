@@ -25,38 +25,25 @@ steps:
           - HF_TOKEN
         env:
           AGENTINFER_CI_AS_ROOT: "1"
+          AGENTINFER_CI_ARTIFACT_PATHS: |-
+            test-results/function/agentbench/vllm-logs/*.log
+            test-results/function/agentbench/run-*/*.{json,jsonl,csv,log}
+            test-results/function/agentbench/run-*/evidence/*.json
+            test-results/function/agentbench/run-*/tasks/*/*.{json,jsonl,log,txt,yaml,patch}
+            test-results/function/agentbench/run-*/tasks/*/claude_state/projects/**/*.jsonl
+            test-results/function/agentbench/run-*/tasks/*/dsh-{sessions,home/sessions}/**/*.{json,jsonl,zstd}
+            test-results/function/agentbench/run-*/tasks/*/jiuwenswarm-worker/**/*.log
+            test-results/function/agentbench/run-*/tasks/*/jiuwenbox-audit/**/*.log
+            test-results/function/agentbench/run-*/tasks/*/zcode-home/logs/**/*.jsonl
+            test-results/function/agentbench/run-*/workspaces/*/addition.py
+            test-results/function/agentbench/native-runtime/**/artifacts/*.{json,jsonl,log,yaml,patch}
+            test-results/function/agentbench/native-runtime/**/artifacts/jiuwenswarm-worker/**/*.log
+            test-results/function/agentbench/native-runtime/**/artifacts/jiuwenbox-audit/**/*.log
         timeout_in_minutes: 30
-        # Keep existing diagnostics from every profile, including failed runs.
-        # Narrow paths exclude repo caches, full workspaces, and agent installs.
-        artifact_paths:
-          - "test-results/function/agentbench/vllm-logs/*.log"
-          - "test-results/function/agentbench/run-*/*.{json,jsonl,csv,log}"
-          - "test-results/function/agentbench/run-*/evidence/*.json"
-          - "test-results/function/agentbench/run-*/tasks/*/*.{json,jsonl,log,txt,yaml,patch}"
-          - "test-results/function/agentbench/run-*/tasks/*/claude_state/projects/**/*.jsonl"
-          - "test-results/function/agentbench/run-*/tasks/*/dsh-{sessions,home/sessions}/**/*.{json,jsonl,zstd}"
-          - "test-results/function/agentbench/run-*/tasks/*/jiuwenswarm-worker/**/*.log"
-          - "test-results/function/agentbench/run-*/tasks/*/jiuwenbox-audit/**/*.log"
-          - "test-results/function/agentbench/run-*/tasks/*/zcode-home/logs/**/*.jsonl"
-          - "test-results/function/agentbench/run-*/workspaces/*/addition.py"
-          - "test-results/function/agentbench/native-runtime/**/artifacts/*.{json,jsonl,log,yaml,patch}"
-          - "test-results/function/agentbench/native-runtime/**/artifacts/jiuwenswarm-worker/**/*.log"
-          - "test-results/function/agentbench/native-runtime/**/artifacts/jiuwenbox-audit/**/*.log"
         commands:
           - |
             set -eu
-            checkout_uid=$$(stat -c %u .)
-            checkout_gid=$$(stat -c %g .)
-            restore_checkout_owner() {
-              status=$$?
-              trap - EXIT
-              if ! chown -R "$$checkout_uid:$$checkout_gid" .; then
-                echo "ERROR: failed to restore checkout ownership" >&2
-                status=1
-              fi
-              exit "$$status"
-            }
-            trap restore_checkout_owner EXIT
+            . ./.buildkite/upload-test-artifacts.sh
             id test-user >/dev/null 2>&1 || useradd -m -s /bin/bash test-user
             for extra in video render; do
               if getent group "$$extra" >/dev/null 2>&1; then
@@ -81,13 +68,6 @@ steps:
         secrets:
           - HF_TOKEN
         mirror_hardwares: l20_2
-        timeout_in_minutes: 30
-        concurrency: 1
-        concurrency_group: agentinfer/nightly-accuracy-l20
-        env:
-          PYTEST_ADDOPTS: >-
-            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and ready"
-            --correctness-ci --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         plugins:
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
@@ -95,24 +75,38 @@ steps:
               run: agentinfer-accuracy
               skip-pull: true
               require-prebuild: true
+              mount-buildkite-agent: true
+              volumes:
+                - ./.git:/app/.git:ro
               environment:
                 - HF_TOKEN
                 - HOME=/tmp/ci-home
                 - PYTEST_ADDOPTS
-        artifact_paths:
-          - "tests/run/acc/jiuwenswarm-*/pytest.log"
-          - "tests/run/acc/jiuwenswarm-*/*/*-requirements.txt"
-          - "tests/run/acc/jiuwenswarm-*/*/vllm-logs/*.log"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/{manifest,summary,task_index}.json"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/proxy.*.log"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/*.{json,jsonl,patch}"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/jiuwenbox-audit/*.log"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/evaluations/*/*.{json,jsonl,log}"
-          - "tests/run/acc/jiuwenswarm-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}"
-          - "tests/result/acc/jiuwenswarm-agentinfer-*/correctness.json"
+                - AGENTINFER_CI_ARTIFACT_PATHS
+                - BUILDKITE_AGENT_ENDPOINT
+                - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
+        timeout_in_minutes: 30
+        concurrency: 1
+        concurrency_group: agentinfer/nightly-accuracy-l20
+        env:
+          AGENTINFER_CI_ARTIFACT_PATHS: |-
+            tests/run/acc/jiuwenswarm-*/pytest.log
+            tests/run/acc/jiuwenswarm-*/*/*-requirements.txt
+            tests/run/acc/jiuwenswarm-*/*/vllm-logs/*.log
+            tests/run/acc/jiuwenswarm-agentinfer-*/{manifest,summary,task_index}.json
+            tests/run/acc/jiuwenswarm-agentinfer-*/proxy.*.log
+            tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/*.{json,jsonl,patch}
+            tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log
+            tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log
+            tests/run/acc/jiuwenswarm-agentinfer-*/tasks/*/jiuwenbox-audit/*.log
+            tests/run/acc/jiuwenswarm-agentinfer-*/evaluations/*/*.{json,jsonl,log}
+            tests/run/acc/jiuwenswarm-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}
+            tests/result/acc/jiuwenswarm-agentinfer-*/correctness.json
+          PYTEST_ADDOPTS: >-
+            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and ready"
+            --correctness-ci --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         commands:
+          - . ./.buildkite/upload-test-artifacts.sh
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwenswarm
 
   # cpu_small is another machine, so it builds the same Dockerfile itself.

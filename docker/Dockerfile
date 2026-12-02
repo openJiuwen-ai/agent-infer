@@ -75,7 +75,7 @@ RUN python3_target="$(readlink -f /usr/bin/python3)" \
     fi
 
 # Copy the entrypoint before the repo so dependency layers stay cached.
-# It drops root to whatever UID owns the checkout. See docker/ci-entrypoint.sh.
+# It preserves the Buildkite user's UID for unprivileged tests.
 COPY docker/ci-entrypoint.sh /usr/local/bin/ci-entrypoint.sh
 RUN chmod 755 /usr/local/bin/ci-entrypoint.sh \
  && mkdir -p /tmp/ci-home
