@@ -174,6 +174,7 @@ def test_jiuwenswarm_deploys_current_entry_and_forwards_prompt_timeout(tmp_path)
         task_session_id="trial",
         host_runtime=str(tmp_path),
         prompt_delivery_timeout_seconds=7,
+        context_window=65536,
     )
     events = []
     uploads = {}
@@ -194,8 +195,18 @@ def test_jiuwenswarm_deploys_current_entry_and_forwards_prompt_timeout(tmp_path)
 
     asyncio.run(exercise())
     entry = next(name for name in uploads if name.endswith("/terminalbench_entry.py"))
-    assert events.index(entry) > next(i for i, command in enumerate(events) if command.startswith("tar -xzf"))
+    instance_src = next(name for name in uploads if name.endswith("/instance.py"))
+    runner_src = next(name for name in uploads if name.endswith("/runner.py"))
+    tar_step = next(i for i, command in enumerate(events) if command.startswith("tar -xzf"))
+    import_check_step = next(
+        i for i, command in enumerate(events) if harbor_jiuwenswarm.RUNTIME_IMPORT_CHECK in command
+    )
+    assert tar_step < events.index(instance_src) < import_check_step
+    assert tar_step < events.index(runner_src) < import_check_step
+    assert tar_step < events.index(entry) < import_check_step
     assert b"build_chat_command" in uploads[entry]
+    assert b"context_window_tokens" in uploads[instance_src]
     config = json.loads(uploads[f"{harbor_jiuwenswarm.REMOTE_LOGS}/config.json"])
     assert config["profile"] == "agent.code.normal"
     assert config["prompt_delivery_timeout_seconds"] == 7
+    assert config["context_window"] == 65536

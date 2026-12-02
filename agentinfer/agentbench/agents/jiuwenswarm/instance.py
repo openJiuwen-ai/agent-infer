@@ -45,6 +45,7 @@ class JiuwenInstance:
         model: str,
         completion_timeout_seconds: int,
         profile_name: str = "agent.code.normal",
+        context_window: int | None = None,
         max_subagents: int = 1,
         max_concurrent_subagents: int = 1,
     ) -> None:
@@ -56,6 +57,7 @@ class JiuwenInstance:
         self.model = model
         self.completion_timeout_seconds = completion_timeout_seconds
         self.profile_name = profile_name
+        self.context_window = _validate_context_window(context_window)
         self.max_subagents = max_subagents
         self.max_concurrent_subagents = max_concurrent_subagents
         self.root = artifact_dir / "jiuwenswarm-instance"
@@ -503,6 +505,7 @@ class JiuwenInstance:
         react["model_name"] = self.model
         react["completion_timeout"] = self.completion_timeout_seconds
         react["enable_read_image_multimodal"] = False
+        _configure_context_window(react, self.context_window)
         data["kv_cache_affinity_config"] = {
             "enable_kv_cache_affinity": False,
         }
@@ -585,6 +588,25 @@ class JiuwenInstance:
             yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
+
+
+def _validate_context_window(context_window: int | None) -> int | None:
+    if context_window is None:
+        return None
+    if isinstance(context_window, bool) or not isinstance(context_window, int) or context_window < 1:
+        raise ValueError(f"context_window must be a positive integer, got {context_window!r}")
+    return context_window
+
+
+def _configure_context_window(react: dict[str, object], context_window: int | None) -> None:
+    if context_window is None:
+        return
+    raw_context_engine = react.get("context_engine_config")
+    if raw_context_engine is None:
+        raw_context_engine = {}
+        react["context_engine_config"] = raw_context_engine
+    context_engine = _require_mapping(raw_context_engine, "react.context_engine_config")
+    context_engine["context_window_tokens"] = context_window
 
 
 def _require_mapping(value: object, path: str) -> dict[str, object]:

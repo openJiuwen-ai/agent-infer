@@ -68,6 +68,7 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         model=request.model,
         completion_timeout_seconds=request.timeout_seconds,
         profile_name=profile.name,
+        context_window=request.context_window,
         max_subagents=request.max_subagents,
         max_concurrent_subagents=request.max_concurrent_subagents,
     )
