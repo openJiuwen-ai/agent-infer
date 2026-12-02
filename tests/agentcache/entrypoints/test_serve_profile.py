@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from agentinfer.agentcache.entrypoints.cli import serve_profile
+from agentinfer.agentcache.entrypoints.cli import main as cli_main, serve_profile
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -68,18 +68,20 @@ def _install_stub_vllm(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         def cmd(self, args: argparse.Namespace) -> None:
             recorded["namespace"] = args
 
-    cli_args = types.ModuleType("vllm.entrypoints.openai.cli_args")
+    cli_args = types.ModuleType("vllm.entrypoints.launchers.cli_args")
     vars(cli_args)["make_arg_parser"] = make_arg_parser
-    entrypoints_utils = types.ModuleType("vllm.entrypoints.utils")
+    entrypoints_utils = types.ModuleType("vllm.entrypoints.serve.utils.api_utils")
     vars(entrypoints_utils)["cli_env_setup"] = cli_env_setup
     serve_mod = types.ModuleType("vllm.entrypoints.cli.serve")
     vars(serve_mod)["ServeSubcommand"] = ServeSubcommand
     for name, module in {
         "vllm": types.ModuleType("vllm"),
         "vllm.entrypoints": types.ModuleType("vllm.entrypoints"),
-        "vllm.entrypoints.openai": types.ModuleType("vllm.entrypoints.openai"),
-        "vllm.entrypoints.openai.cli_args": cli_args,
-        "vllm.entrypoints.utils": entrypoints_utils,
+        "vllm.entrypoints.launchers": types.ModuleType("vllm.entrypoints.launchers"),
+        "vllm.entrypoints.launchers.cli_args": cli_args,
+        "vllm.entrypoints.serve": types.ModuleType("vllm.entrypoints.serve"),
+        "vllm.entrypoints.serve.utils": types.ModuleType("vllm.entrypoints.serve.utils"),
+        "vllm.entrypoints.serve.utils.api_utils": entrypoints_utils,
         "vllm.entrypoints.cli": types.ModuleType("vllm.entrypoints.cli"),
         "vllm.entrypoints.cli.serve": serve_mod,
     }.items():
@@ -224,6 +226,21 @@ def test_run_agentinfer_serve_applies_upstream_cli_env_setup(
     serve_profile.run_agentinfer_serve(["MODEL", "--agentinfer"])
 
     assert recorded["cli_env_setup"] is True
+
+
+def test_missing_vllm_cli_initializer_returns_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorded = _install_stub_vllm(monkeypatch)
+    monkeypatch.setitem(sys.modules, "vllm.entrypoints.serve.utils.api_utils", None)
+
+    assert cli_main.main(["vllm", "serve", "MODEL", "--agentinfer"]) == 2
+
+    error = capsys.readouterr().err
+    assert "could not import the vLLM serving CLI initializer" in error
+    assert "vLLM 0.31.0" in error
+    assert "Traceback" not in error
+    assert "validated" not in recorded
 
 
 def test_lifecycle_socket_env_defaults_to_config_path(
