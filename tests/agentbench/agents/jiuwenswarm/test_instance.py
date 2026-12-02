@@ -9,6 +9,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml
@@ -19,9 +20,14 @@ from tests.helpers.marks import test_marks
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
-def _instance(tmp_path: Path) -> JiuwenInstance:
+def _instance(
+    tmp_path: Path,
+    *,
+    profile_name: str = "agent.code.normal",
+    context_window: Any = None,
+) -> JiuwenInstance:
     workspace = tmp_path / "workspace"
-    workspace.mkdir()
+    workspace.mkdir(parents=True, exist_ok=True)
     return JiuwenInstance(
         executable=Path("jiuwenswarm"),
         artifact_dir=tmp_path / "artifacts",
@@ -30,6 +36,8 @@ def _instance(tmp_path: Path) -> JiuwenInstance:
         api_base_url="http://127.0.0.1:18180",
         model="model",
         completion_timeout_seconds=14400,
+        profile_name=profile_name,
+        context_window=context_window,
     )
 
 
@@ -142,6 +150,74 @@ def test_task_config_rejects_unexpected_mapping_shape(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="Jiuwen config models must be an object"):
         instance._configure()
+
+
+@pytest.mark.parametrize("profile_name", ["agent.code.normal", "team.code.normal"])
+def test_task_config_forwards_context_window_and_preserves_engine_settings(
+    tmp_path: Path,
+    profile_name: str,
+) -> None:
+    instance = _instance(tmp_path, profile_name=profile_name, context_window=65536)
+    _write_minimal_config(instance)
+    data = yaml.safe_load(instance.config_path.read_text(encoding="utf-8"))
+    data["react"]["context_engine_config"] = {
+        "enabled": True,
+        "message_summary_offloader_config": {"add_message_threshold_ratio": 0.1},
+    }
+    if profile_name == "team.code.normal":
+        data["modes"]["team"] = {"jiuwen_team": {"agents": {"leader": "$agent_leader"}}}
+    instance.config_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    instance._configure()
+
+    config = yaml.safe_load(instance.config_path.read_text(encoding="utf-8"))
+    assert config["react"]["context_engine_config"] == {
+        "enabled": True,
+        "message_summary_offloader_config": {"add_message_threshold_ratio": 0.1},
+        "context_window_tokens": 65536,
+    }
+    if profile_name == "team.code.normal":
+        assert set(config["modes"]["team"]["jiuwen_team"]["agents"]) == {"leader", "teammate"}
+
+
+def test_task_config_context_window_default_null_and_malformed_shapes(tmp_path: Path) -> None:
+    default_instance = _instance(tmp_path / "default")
+    _write_minimal_config(default_instance)
+    default_instance._configure()
+    default_config = yaml.safe_load(default_instance.config_path.read_text(encoding="utf-8"))
+    assert "context_engine_config" not in default_config["react"]
+
+    null_instance = _instance(tmp_path / "null", context_window=65536)
+    _write_minimal_config(null_instance)
+    data = yaml.safe_load(null_instance.config_path.read_text(encoding="utf-8"))
+    data["react"]["context_engine_config"] = None
+    null_instance.config_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    null_instance._configure()
+    null_config = yaml.safe_load(null_instance.config_path.read_text(encoding="utf-8"))
+    assert null_config["react"]["context_engine_config"] == {"context_window_tokens": 65536}
+
+    team_absent = _instance(tmp_path / "team-absent", profile_name="team.code.normal", context_window=65536)
+    _write_minimal_config(team_absent)
+    team_data = yaml.safe_load(team_absent.config_path.read_text(encoding="utf-8"))
+    team_data["modes"]["team"] = {"jiuwen_team": {"agents": {"leader": "$agent_leader"}}}
+    team_absent.config_path.write_text(yaml.safe_dump(team_data), encoding="utf-8")
+    team_absent._configure()
+    team_config = yaml.safe_load(team_absent.config_path.read_text(encoding="utf-8"))
+    assert team_config["react"]["context_engine_config"] == {"context_window_tokens": 65536}
+
+    bad_instance = _instance(tmp_path / "bad", context_window=65536)
+    _write_minimal_config(bad_instance)
+    bad_data = yaml.safe_load(bad_instance.config_path.read_text(encoding="utf-8"))
+    bad_data["react"]["context_engine_config"] = []
+    bad_instance.config_path.write_text(yaml.safe_dump(bad_data), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Jiuwen config react.context_engine_config must be an object"):
+        bad_instance._configure()
+
+
+@pytest.mark.parametrize("bad_value", [0, -1, -65536, True, False, 65536.5, "65536"])
+def test_instance_rejects_invalid_context_window(tmp_path: Path, bad_value: Any) -> None:
+    with pytest.raises(ValueError, match="context_window must be a positive integer"):
+        _instance(tmp_path, context_window=bad_value)
 
 
 def test_runtime_published_fallback_ports_update_gateway_url(tmp_path: Path) -> None:

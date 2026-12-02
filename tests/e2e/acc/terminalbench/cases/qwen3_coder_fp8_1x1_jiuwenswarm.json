@@ -27,6 +27,7 @@
     "agent-type": "jiuwenswarm",
     "agent-profile": "agent.code.normal",
     "agent-executable": "jiuwenswarm",
+    "context-window": 65536,
     "task-num": 1,
     "max-concurrency": 1,
     "timeout": 600,
