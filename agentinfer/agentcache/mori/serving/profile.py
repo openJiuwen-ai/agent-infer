@@ -33,8 +33,12 @@ def _settings(namespace: Namespace) -> tuple[dict, dict]:
 
 @contextmanager
 def embedded_runtime():
-    from agentinfer.agentcache.mori.api import mori_parsed_request_body
-    from agentinfer.agentcache.mori.vllm_compat import MoriVllmABIError, mori_text_detokenizer, require_mori_engine_abi
+    from agentinfer.agentcache.mori.engine.vllm_compat import (
+        MoriVllmABIError,
+        mori_text_detokenizer,
+        require_mori_engine_abi,
+    )
+    from agentinfer.agentcache.mori.serving.api import mori_parsed_request_body
 
     try:
         require_mori_engine_abi()

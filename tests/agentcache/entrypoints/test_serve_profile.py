@@ -335,7 +335,7 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     from contextlib import nullcontext
     from dataclasses import dataclass, field
 
-    from agentinfer.agentcache.entrypoints.cli import mori_serve
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     @dataclass
     class Transfer:
@@ -411,7 +411,7 @@ def test_conflicting_strategy_does_not_install_an_engine() -> None:
     ],
 )
 def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseeded, joint, mode):
-    from agentinfer.agentcache.entrypoints.cli import mori_serve
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
     namespace, _ = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
@@ -427,7 +427,7 @@ def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseede
 
 
 def test_mori_response_framing_wraps_user_middlewares(monkeypatch):
-    from agentinfer.agentcache.entrypoints.cli import mori_serve
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
     path = "agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware"

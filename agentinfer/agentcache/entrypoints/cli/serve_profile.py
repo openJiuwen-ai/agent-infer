@@ -184,7 +184,7 @@ def inject_profile(
             raise AgentInferServeError("Conflicting AgentInfer strategy settings")
         selected = selected or configured
     if selected == "mori":
-        from agentinfer.agentcache.entrypoints.cli.mori_serve import configure_embedded
+        from agentinfer.agentcache.mori.serving.profile import configure_embedded
 
         resolved = configure_embedded(namespace)
     elif selected not in (None, "progress_ttl"):
@@ -340,7 +340,7 @@ def run_agentinfer_serve(serve_argv: list[str]) -> int:
 
     injected = inject_profile(namespace, explicit_dests)
     if (namespace.additional_config.get("agentcache") or {}).get("strategy") == "mori":
-        from agentinfer.agentcache.entrypoints.cli.mori_serve import embedded_runtime
+        from agentinfer.agentcache.mori.serving.profile import embedded_runtime
 
         _print_transparency(injected, False, "", False)
         with embedded_runtime():

@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture
 def step_without_worker(monkeypatch):
     """Run direct batch planning with a stand-in for the allocator and worker output."""
-    from agentinfer.agentcache.mori.schedule_batch import ScheduleBatch
+    from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
 
     def execute(scheduler, observe=None, *, allocate_running=None):
         scheduler.current_step = getattr(scheduler, "current_step", 0)
@@ -43,8 +43,8 @@ def step_without_worker(monkeypatch):
 
 @pytest.fixture
 def cache():
-    from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-    from agentinfer.agentcache.mori.hiradix import HiRadix
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
 
     gpu = MoriBlockPool(num_gpu_blocks=9, enable_caching=True, hash_block_size=16)
     host = MoriBlockPool(num_gpu_blocks=9, enable_caching=True, hash_block_size=16)
