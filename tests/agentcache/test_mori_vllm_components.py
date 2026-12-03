@@ -12,7 +12,7 @@ import pytest
 from tests.helpers.marks import test_marks
 
 pytestmark = [
-    *test_marks(hardware="cpu", ci="local"),
+    *test_marks(hardware="cpu", ci="ready"),
     pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM"),
 ]
 

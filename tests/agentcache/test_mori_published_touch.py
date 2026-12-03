@@ -16,7 +16,7 @@ from agentinfer.agentcache.mori.hiradix import HiRadix
 from agentinfer.scheduling.domain import ProgramRef
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu", ci="local")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 class Clock:
