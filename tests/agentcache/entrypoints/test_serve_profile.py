@@ -331,7 +331,8 @@ def test_transparency_line_omits_user_config_secrets(
 
 @pytest.mark.parametrize("sync", [True, False])
 @pytest.mark.parametrize("use_flag", [False, True])
-def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag):
+@pytest.mark.parametrize("strategy", ["mori", "mori_safe"])
+def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag, strategy):
     from contextlib import nullcontext
     from dataclasses import dataclass, field
 
@@ -347,12 +348,15 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     recorded = _install_stub_vllm(monkeypatch)
     configure = mori_serve.configure_embedded
 
-    def configure_with_transfer(namespace):
+    def configure_with_transfer(namespace, selected):
         namespace.kv_transfer_config = Transfer()
-        return configure(namespace)
+        return configure(namespace, selected)
 
     monkeypatch.setattr(mori_serve, "configure_embedded", configure_with_transfer)
     monkeypatch.setattr(mori_serve, "embedded_runtime", nullcontext)
+    agentcache = {"strategy": strategy, "mori": {"interval_seconds": 3, "sglang_unseeded_chat": True}}
+    if strategy == "mori_safe":
+        agentcache["mori_safe"] = {"aging_threshold_s": None, "prefer_backed_hbm_eviction": False}
     argv = [
         "MODEL",
         "--agentinfer",
@@ -361,10 +365,10 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
         "--host",
         "0.0.0.0",
         "--additional-config",
-        '{"agentcache":{"strategy":"mori","mori":{"interval_seconds":3,"sglang_unseeded_chat":true}}}',
+        json.dumps({"agentcache": agentcache}),
     ]
     if use_flag:
-        argv.extend(["--agentinfer-strategy", "mori"])
+        argv.extend(["--agentinfer-strategy", strategy])
     if sync:
         argv.append("--no-async-scheduling")
     assert serve_profile.run_agentinfer_serve(argv) == 0
@@ -378,7 +382,13 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
     assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
-    assert served.additional_config["agentcache"]["strategy"] == "mori"
+    assert served.additional_config["agentcache"]["strategy"] == strategy
+    if strategy == "mori_safe":
+        assert served.additional_config["agentcache"]["mori_safe"] == {
+            "interval_seconds": 3,
+            "aging_threshold_s": None,
+            "prefer_backed_hbm_eviction": False,
+        }
 
 
 def test_mori_requires_a_two_way_offload_connector() -> None:

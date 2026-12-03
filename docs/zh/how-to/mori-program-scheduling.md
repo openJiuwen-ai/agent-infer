@@ -82,3 +82,16 @@ adapter 应允许按同一 Program 代次重放操作。
 再读 `extra_body.program_id`，跳过 null 和空白值。Chat 缺省使用 `default`；
 释放必须显式给出 ID，包括释放默认 Program 时的 `{"program_id":"default"}`。
 同代 Program 有并发请求时，最后一个请求完成后才转为 ACTING。
+
+## 启用压力缓解
+
+在 MORI 启动命令中使用 `--agentinfer-strategy mori_safe` 即可启用压力缓解。
+原实验使用的配置为
+`"mori_safe":{"aging_threshold_s":null,"prefer_backed_hbm_eviction":false}`，
+这两个值也是该启动配置的默认值。
+
+策略先执行常规 MORI 决策。主存空间不足时，符合条件的 ACTING Program 可以
+让出 HBM 预算。如果还有就绪请求但活跃的 REASONING Program 为零，ACTING
+Program 可以立即让位。缓解计划会扣除迁出造成的共享前缀信用损失，并使用请求
+到达时计算的首步估算。Controller 在放置计划提交之后派发请求，并在成功释放
+Program 后立即再执行一次调度检查。

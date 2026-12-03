@@ -18,8 +18,8 @@ from agentinfer.agentcache.mori.runtime.timer import install_mori_timer
 class _MoriProgramAdmissionMixin:
     def __init__(self, vllm_config, kv_cache_config, *args, **kwargs):
         settings, backend_id, _, _ = admission_settings(vllm_config)
-        if settings.get("strategy") != "mori":
-            raise ValueError("The MORI scheduler bridge requires the MORI Program strategy")
+        if settings.get("strategy") not in ("mori", "mori_safe"):
+            raise ValueError("The MORI scheduler bridge requires the MORI Program strategy (mori or mori_safe)")
         super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
         self.program_admission = None
         try:

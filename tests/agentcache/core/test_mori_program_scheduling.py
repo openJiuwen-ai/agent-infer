@@ -22,6 +22,7 @@ from agentinfer.agentcache.mori.runtime.controller import (
 )
 from agentinfer.scheduling import runtime
 from agentinfer.scheduling.mori import MoriConfig
+from agentinfer.scheduling.mori_safe import MoriSafeConfig
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -680,3 +681,71 @@ def test_authenticated_program_routes_share_id_resolution_before_core(configured
             assert [args[0] for kind, args in events if kind == "release"] == ["nested", "0", "top", "default"]
 
     asyncio.run(run())
+
+
+class ReliefHost(RecordingHost):
+    def __init__(self, hbm, dram, first_step=0):
+        super().__init__(hbm, dram)
+        self.first_step = first_step
+        self.plans = []
+
+    def apply_program_ops_atomic(self, operations):
+        self.plans.append(operations)
+        self.apply_program_ops(operations)
+
+    def first_step_tokens(self, request):
+        return self.first_step if request.request_id == "waiting" else 0
+
+
+@pytest.mark.parametrize("running_peer", [False, True])
+def test_relief_keeps_pressure_fallback_after_long_wait(clock, running_peer):
+    host = ReliefHost(1100, 50)
+    control = MoriProgramAdmissionController(host, MoriSafeConfig())
+    if running_peer:
+        assert submit(control, "running", "running", 1250)
+    assert submit(control, "victim", "victim", 3000)
+    waiting = submit(control, "waiting", "waiting", 3100)
+    assert not waiting
+    clock.now = 10_002
+    control.tick()
+    assert not waiting and not host.plans
+
+    control.finish("victim", 600, 600, 0)
+    if running_peer:
+        assert not waiting
+        clock.now = 22_004
+        control.tick()
+    assert len(waiting) == 1
+    assert host.operations[-2:] == [("victim", "inactive"), ("waiting", "interactive")]
+    assert [operation.force_cold for operation in host.plans[0]] == [True, False]
+
+
+@pytest.mark.parametrize("first_step,released", [(480, True), (700, False)])
+def test_relief_uses_original_first_step_budget(clock, first_step, released):
+    host = ReliefHost(1000, 0, first_step=first_step)
+    control = MoriProgramAdmissionController(host, MoriSafeConfig())
+    assert submit(control, "running", "running", 1500)
+    assert submit(control, "victim", "victim", 1500)
+    control.finish("victim", 300, 300, 0)
+    waiting = submit(control, "waiting", "waiting", 2000)
+    assert not waiting
+
+    clock.now = 10
+    control.tick()
+    assert bool(waiting) == released
+    assert bool(host.plans) == released
+
+
+@pytest.mark.parametrize("config", [MoriConfig(), MoriSafeConfig()], ids=["mori", "relief"])
+def test_relief_release_checks_waiters_immediately(clock, config):
+    host = ReliefHost(300, 0)
+    control = MoriProgramAdmissionController(host, config)
+    assert submit(control, "resident", "resident", 500)
+    pending = submit(control, "waiting", "waiting", 500)
+    assert not pending
+
+    assert control.release("resident")
+    assert bool(pending) == isinstance(config, MoriSafeConfig)
+    control.tick()
+    assert len(pending) == 1
+    assert host.operations == [("resident", None), ("waiting", "interactive")]

@@ -79,11 +79,13 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
         schedule_interval_seconds: float = 1.0,
         observability: SchedulerObservabilityConfig | None = None,
         on_transition: Callable[[TransitionRequest], None] | None = None,
+        on_atomic_transition: Callable[[tuple[TransitionRequest, ...]], bool] | None = None,
     ) -> None:
         backend, dp_rank = self._embedded_backend_rank(backend_pool_info)
         if not math.isfinite(schedule_interval_seconds) or schedule_interval_seconds <= 0:
             raise ValueError("schedule_interval_seconds must be finite and positive")
         self._on_transition = on_transition
+        self._on_atomic_transition = on_atomic_transition
         self.strategy = strategy
         self.strategy_factors = strategy_factors
         self.backend_pool_info = backend_pool_info
@@ -91,7 +93,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
         self.request_pool: RequestPool[RetainedRequestT] = RequestPool()
         self.registry = ProgramRegistry()
         self._request_bindings: dict[str, _RequestBinding] = {}
-        self._program_requests: dict[ProgramRef, set[str]] = {}
+        self._program_requests: dict[ProgramRef, dict[str, None]] = {}
         self._last_request_finished_at: dict[ProgramRef, float] = {}
         self._shared_prefix_freshness_anchor_at: dict[ProgramRef, float] = {}
         self._event_sequence = 0
@@ -168,6 +170,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
         context_chars: int | None = None,
         prefix_group: str | None = None,
         frontend_preparation_ns: int | None = None,
+        admission_fields: tuple[tuple[str, int], ...] = (),
     ) -> bool:
         """Bind, retain, and run immediate Program-level admission."""
         if request_id in self._request_bindings:
@@ -194,7 +197,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
             max(0.0, now - last_finished_at) if last_finished_at is not None else 0.0,
             track_segment_share,
         )
-        self._program_requests.setdefault(program.ref, set()).add(request_id)
+        self._program_requests.setdefault(program.ref, {})[request_id] = None
         self.request_pool.add(
             RequestPoolEntry(
                 request_id=request_id,
@@ -234,13 +237,15 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
                         (("frontend_preparation_ns", frontend_preparation_ns),)
                         if frontend_preparation_ns is not None
                         else ()
-                    ),
+                    )
+                    + admission_fields,
                 )
             )
+        snapshot = self._snapshot(exclude_waiting_program=program.ref if created else None)
         outcome = self.strategy.handle_admission(
-            self._snapshot(exclude_waiting_program=program.ref if created else None),
+            snapshot,
             self.strategy_factors,
-            TransitionController(self._apply_transition),
+            self.transition_controller(),
             program.ref,
         )
         self._next_lightweight_check_at_monotonic_s = self.strategy.next_lightweight_check_at(self.strategy_factors)
@@ -275,7 +280,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
         now = time.monotonic()
         if not self.needs_schedule_cycle(now):
             return
-        controller = TransitionController(self._apply_transition)
+        controller = self.transition_controller()
         snapshot = self._snapshot()
         self.strategy.on_schedule_cycle_start(snapshot, self.strategy_factors)
         self._log_periodic_diagnostics(snapshot, now)
@@ -293,9 +298,8 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
     def run_host_check(self, backend_pool_info: BackendPoolInfo) -> None:
         """Execute an explicit host deadline including when native vLLM has no requests."""
         self._replace_backend_info(backend_pool_info)
-        self.strategy.handle_scheduled_check(
-            self._snapshot(), self.strategy_factors, TransitionController(self._apply_transition)
-        )
+        snapshot = self._snapshot()
+        self.strategy.handle_scheduled_check(snapshot, self.strategy_factors, self.transition_controller())
 
     def on_response_progress(self, request_id: str, delta: int) -> None:
         """Record an API response progress event for the exact live attempt."""
@@ -343,8 +347,9 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
                 ),
             )
         )
+        snapshot = self._snapshot()
         self.strategy.handle_request_completion(
-            self._snapshot(), self.strategy_factors, TransitionController(self._apply_transition), program.ref
+            snapshot, self.strategy_factors, self.transition_controller(), program.ref
         )
 
     def release_program(self, ref: ProgramRef) -> bool:
@@ -522,7 +527,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
             self.strategy.handle_request_completion(
                 self._snapshot(),
                 self.strategy_factors,
-                TransitionController(self._apply_transition),
+                self.transition_controller(),
                 program.ref,
             )
 
@@ -588,50 +593,84 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
                     )
         return entry
 
-    def _apply_transition(self, request: TransitionRequest) -> TransitionResult:
-        program = self.registry.get(request.program)
+    def transition_controller(self) -> TransitionController:
+        return TransitionController(self._apply_transition, self._apply_atomic_transitions)
+
+    def _transition_rejection(self, request: TransitionRequest, program: RuntimeProgram | None) -> str | None:
         if program is None:
-            return TransitionResult(request.kind, request.program, False, "stale_program")
-        previous_state = program.state
-        previous_status = program.status
-        if request.kind in (TransitionKind.ADMIT, TransitionKind.RESUME):
+            return "stale_program"
+        kind = request.kind
+        if kind in (TransitionKind.ADMIT, TransitionKind.RESUME, TransitionKind.QUEUE):
             if program.state is not ProgramState.PAUSED:
-                return TransitionResult(request.kind, request.program, False, f"{request.kind.value}_requires_paused")
-            program.state = ProgramState.ACTIVE
-            program.backend_id = request.backend_id
-            program.marked_for_pause = False
-            self._admit_program_requests(program.ref)
-        elif request.kind is TransitionKind.QUEUE:
-            if program.state is not ProgramState.PAUSED:
-                return TransitionResult(request.kind, request.program, False, "queue_requires_paused")
-        elif request.kind is TransitionKind.PAUSE:
+                return f"{kind.value}_requires_paused"
+        elif kind is TransitionKind.PAUSE:
             parked_demotion = program.state is ProgramState.PAUSED and request.placement is ProgramPlacement.INACTIVE
             if not parked_demotion and (
                 program.state is not ProgramState.ACTIVE or program.status is not ProgramStatus.ACTING
             ):
-                return TransitionResult(request.kind, request.program, False, "pause_requires_active_acting")
+                return "pause_requires_active_acting"
+        elif kind is TransitionKind.MARK_FOR_PAUSE:
+            if program.state is not ProgramState.ACTIVE or program.status is not ProgramStatus.REASONING:
+                return "mark_requires_active_reasoning"
+            if program.marked_for_pause:
+                return "already_marked"
+        elif kind is TransitionKind.CLEAR_PAUSE_MARK:
+            if not program.marked_for_pause:
+                return "not_marked"
+        elif kind is TransitionKind.RELEASE:
+            if self._program_requests.get(program.ref):
+                return "release_requires_idle"
+        else:
+            return "unsupported_transition"
+        return None
+
+    def _apply_atomic_transitions(self, requests: tuple[TransitionRequest, ...]) -> tuple[TransitionResult, ...]:
+        # Safe placement plans target each exact generation once. All checks
+        # happen before changing the registry, request pool, or strategy factors.
+        if len({request.program for request in requests}) != len(requests) or any(
+            request.kind not in (TransitionKind.PAUSE, TransitionKind.RESUME)
+            or self._transition_rejection(request, self.registry.get(request.program)) is not None
+            for request in requests
+        ):
+            return ()
+        host_committed = self._on_atomic_transition is not None
+        if host_committed and not self._on_atomic_transition(requests):
+            return ()
+        return tuple(
+            self._commit_transition(request, self.registry.require(request.program), notify=not host_committed)
+            for request in requests
+        )
+
+    def _apply_transition(self, request: TransitionRequest) -> TransitionResult:
+        program = self.registry.get(request.program)
+        if rejection := self._transition_rejection(request, program):
+            return TransitionResult(request.kind, request.program, False, rejection)
+        assert program is not None
+        return self._commit_transition(request, program)
+
+    def _commit_transition(
+        self, request: TransitionRequest, program: RuntimeProgram, *, notify: bool = True
+    ) -> TransitionResult:
+        previous_state = program.state
+        previous_status = program.status
+        if request.kind in (TransitionKind.ADMIT, TransitionKind.RESUME):
+            program.state = ProgramState.ACTIVE
+            program.backend_id = request.backend_id
+            program.marked_for_pause = False
+            self._admit_program_requests(program.ref)
+        elif request.kind is TransitionKind.PAUSE:
             program.state = ProgramState.PAUSED
             program.backend_id = None
             program.marked_for_pause = False
             self._restart_shared_prefix_freshness(program, time.monotonic())
         elif request.kind is TransitionKind.MARK_FOR_PAUSE:
-            if program.state is not ProgramState.ACTIVE or program.status is not ProgramStatus.REASONING:
-                return TransitionResult(request.kind, request.program, False, "mark_requires_active_reasoning")
-            if program.marked_for_pause:
-                return TransitionResult(request.kind, request.program, False, "already_marked")
             program.marked_for_pause = True
         elif request.kind is TransitionKind.CLEAR_PAUSE_MARK:
-            if not program.marked_for_pause:
-                return TransitionResult(request.kind, request.program, False, "not_marked")
             program.marked_for_pause = False
         elif request.kind is TransitionKind.RELEASE:
-            if self._program_requests.get(program.ref):
-                return TransitionResult(request.kind, request.program, False, "release_requires_idle")
             self.registry.release(program.ref)
             self._last_request_finished_at.pop(program.ref, None)
             self._shared_prefix_freshness_anchor_at.pop(program.ref, None)
-        else:
-            return TransitionResult(request.kind, request.program, False, "unsupported_transition")
         current_state = ProgramState.TERMINATED if request.kind is TransitionKind.RELEASE else program.state
         event = self._event(
             TRANSITION_EVENT_KINDS[request.kind],
@@ -644,15 +683,14 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
             fields=(("backend_id", request.backend_id), ("marked_for_pause", program.marked_for_pause))
             + ((("placement", request.placement.value),) if request.placement is not None else ()),
         )
-        if self._on_transition is not None:
+        if notify and self._on_transition is not None:
             self._on_transition(request)
         self._dispatch_event(event)
         return TransitionResult(request.kind, request.program, True, request.reason, event)
 
     def _admit_program_requests(self, program: ProgramRef) -> None:
-        for entry in self.request_pool.entries:
-            if entry.program == program and entry.status is RequestPoolStatus.WAITING:
-                self.request_pool.admit(entry.request_id, self._dispatch_target)
+        for request_id in self._program_requests.get(program, ()):
+            self.request_pool.admit(request_id, self._dispatch_target)
 
     @staticmethod
     def _advance_snapshot(
@@ -706,7 +744,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
             waiting_programs=waiting,
             native_used_kv_tokens=dp_rank.used_hbm_kv_tokens,
             native_waiting_kv_tokens=dp_rank.waiting_hbm_kv_tokens,
-            request_pool_waiting_requests=len(self.request_pool.waiting_request_ids),
+            request_pool_waiting_requests=self.request_pool.waiting_count,
             backend_healthy=backend.healthy and dp_rank.healthy,
             total_dram_kv_tokens=dp_rank.total_dram_kv_tokens,
         )
@@ -763,7 +801,7 @@ class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, Strateg
             return None
         requests = self._program_requests.get(binding.program)
         if requests is not None:
-            requests.discard(request_id)
+            requests.pop(request_id, None)
             if not requests:
                 self._program_requests.pop(binding.program, None)
         return binding

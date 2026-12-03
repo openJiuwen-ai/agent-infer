@@ -161,12 +161,17 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         ):
             self._apply(transitions, TransitionKind.ADMIT, candidate, "mori_new", snapshot.backend_id)
             return AdmissionOutcome(AdmissionDisposition.ADMITTED, "mori_new", required)
+        return self._queue(ledger, transitions, candidate)
+
+    def _queue(self, ledger, transitions, candidate):
         # Parked time ends ACTING, then the actual promotion starts REASONING.
+        state = ledger.factors.global_factors
+        program = ledger.factors.for_program(candidate)
         program.reasoning_since = None
         if candidate not in state.warm:
             state.waiting.setdefault(candidate, None)
         self._apply(transitions, TransitionKind.QUEUE, candidate, "mori_queued")
-        return AdmissionOutcome(AdmissionDisposition.QUEUED, "mori_queued", required)
+        return AdmissionOutcome(AdmissionDisposition.QUEUED, "mori_queued", ledger.required(candidate))
 
     def schedule_resume(self, snapshot, strategy_factors, transitions) -> None:
         """Resume runs inside the ordered MORI tick."""
@@ -196,12 +201,19 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             return
         ledger = MoriLedger(snapshot, strategy_factors)
         now = snapshot.observed_at_monotonic_s
+        self._refresh_ledger(ledger, now)
+        self._run_tick(ledger, transitions, now)
+
+    def _refresh_ledger(self, ledger, now):
         ledger.update_shared_prefix(now)
+        strategy_factors = ledger.factors
         state = strategy_factors.global_factors
         for ref in (*state.warm, *state.waiting):
             program = strategy_factors.for_program(ref)
             if self._reasoning(ledger, ref) and program.reasoning_since is None and program.context_chars > 0:
                 program.tokens = int(program.context_chars / state.char_to_token_ratio)
+
+    def _run_tick(self, ledger, transitions, now):
         self._displace_idle(ledger, transitions, now)
         self._admit_parked(ledger, transitions, now)
         self._repair_hbm(ledger, transitions, now)
@@ -233,6 +245,11 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
 
     def _admit_parked(self, ledger: MoriLedger, transitions: TransitionController, now: float) -> None:
         """Port the two ordered ThunderAgent WARM and WAITING admission phases."""
+        for ref, reason in self._parked_order(ledger, now):
+            if ledger.hbm_room >= ledger.required(ref):
+                self._resume(ledger, transitions, ref, reason)
+
+    def _parked_order(self, ledger, now):
         state = ledger.factors.global_factors
         warm = sorted(
             (ref for ref in state.warm if self._reasoning(ledger, ref)),
@@ -245,10 +262,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
                 (new if ledger.factors.for_program(ref).steps <= 1 else returning).append(ref)
         returning.sort(key=lambda ref: ledger.factors.for_program(ref).idleness(now))
         new.sort(key=ledger.required)
-        for candidates, reason in ((warm, "mori_admit_warm"), (returning + new, "mori_admit_waiting")):
-            for ref in candidates:
-                if ledger.hbm_room >= ledger.required(ref):
-                    self._resume(ledger, transitions, ref, reason)
+        return [(ref, "mori_admit_warm") for ref in warm] + [(ref, "mori_admit_waiting") for ref in returning + new]
 
     def _repair_hbm(self, ledger: MoriLedger, transitions: TransitionController, now: float) -> None:
         """Port ThunderAgent GPU overflow and victim selection with deferred HBM credit."""

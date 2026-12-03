@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from argparse import Namespace
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from agentinfer.agentcache.entrypoints.cli.serve_profile import (
     AgentInferServeError,
@@ -21,13 +21,13 @@ _MORI_CONNECTOR = "agentinfer.agentcache.mori.engine.connector"
 _MORI_MIDDLEWARE = "agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"
 
 
-def _settings(namespace: Namespace) -> tuple[dict, dict]:
+def _settings(namespace: Namespace, strategy: str) -> tuple[dict, dict]:
     config = _coerce_additional_config(namespace.additional_config)
     agentcache = config.get("agentcache", {})
     if not isinstance(agentcache, dict) or not isinstance(agentcache.get("mori", {}), dict):
         raise AgentInferServeError("agentcache and agentcache.mori must be JSON objects")
-    if agentcache.get("strategy", "mori") != "mori" or "progress_ttl" in agentcache:
-        raise AgentInferServeError("agentcache config conflicts with --agentinfer-strategy mori")
+    if agentcache.get("strategy", strategy) != strategy or "progress_ttl" in agentcache:
+        raise AgentInferServeError(f"agentcache config conflicts with --agentinfer-strategy {strategy}")
     return agentcache, agentcache.get("mori", {})
 
 
@@ -65,8 +65,8 @@ def _configure_kv(namespace: Namespace) -> None:
     )
 
 
-def configure_embedded(namespace: Namespace) -> ServeProfile:
-    agentcache, settings = _settings(namespace)
+def configure_embedded(namespace: Namespace, strategy: str = "mori") -> ServeProfile:
+    agentcache, settings = _settings(namespace, strategy)
     supported = {
         "interval_seconds",
         "scheduler_interval",
@@ -83,6 +83,18 @@ def configure_embedded(namespace: Namespace) -> ServeProfile:
     interval = settings.get("interval_seconds", settings.get("scheduler_interval", 5))
     if type(interval) not in (float, int) or not math.isfinite(interval) or interval <= 0:
         raise AgentInferServeError("agentcache.mori.interval_seconds must be positive and finite")
+    if strategy == "mori_safe":
+        from agentinfer.scheduling.mori_safe import MoriSafeConfig
+
+        options = agentcache.get(strategy, {})
+        if not isinstance(options, dict):
+            raise AgentInferServeError("agentcache.mori_safe must be a JSON object")
+        if "interval_seconds" in settings or "scheduler_interval" in settings:
+            options = {"interval_seconds": interval, **options}
+        try:
+            agentcache = {**agentcache, strategy: asdict(MoriSafeConfig(**options))}
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise AgentInferServeError(str(exc)) from exc
     _configure_kv(namespace)
     # vLLM exposes this parsed Namespace to its API workers as app.state.args.
     namespace.agentinfer_mori_chat_mode = next(
@@ -98,7 +110,7 @@ def configure_embedded(namespace: Namespace) -> ServeProfile:
     # The Program scheduler consumes only the scheduling interval.
     agentcache = {
         **agentcache,
-        "strategy": "mori",
+        "strategy": strategy,
         "mori": {"interval_seconds": interval},
     }
     config = _coerce_additional_config(namespace.additional_config)

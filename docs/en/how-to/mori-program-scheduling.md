@@ -78,3 +78,17 @@ Overlapping requests keep the Program in REASONING until its last request finish
 A release that the cache cannot acknowledge returns `released: false` and can be retried.
 Successful release aborts children awaiting admission. Children of an already admitted Chat
 keep their original generation when a later Chat reuses the Program ID.
+
+## Enable pressure relief
+
+Add `--agentinfer-strategy mori_safe` to the same MORI serve command to enable
+the relief policy. The original experiment's configuration
+`"mori_safe":{"aging_threshold_s":null,"prefer_backed_hbm_eviction":false}`
+selects this mode. Both values are also the defaults for this profile.
+
+The policy tries regular MORI first. Under host capacity pressure it can make
+an eligible ACTING Program yield its HBM reservation. If there is ready work
+and zero active REASONING Programs, an ACTING Program can yield immediately.
+The decision accounts for lost shared-prefix credit and uses the first-step
+estimate measured at arrival. The controller commits the placement plan
+before dispatch and runs another check after a successful Program release.
