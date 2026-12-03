@@ -4,8 +4,10 @@
 import asyncio
 import io
 import json
+import subprocess
 import sys
 import zipfile
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,9 +15,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import yaml
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunResult, TerminationReason
-from agentinfer.agentbench.benchkit import cli
+from agentinfer.agentbench.benchkit import cli, runner as bench_runner
 from agentinfer.agentbench.benchkit.config import load_config
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.workspacebench import (
@@ -77,6 +80,18 @@ def test_full_pair_index_and_selection(tmp_path):
         runner.select_tasks(cfg, tmp_path)
 
 
+@pytest.mark.parametrize("flag", ["--upstream-checkout", "--workspacebench-checkout"])
+def test_prepare_accepts_checkout_alias(tmp_path, flag):
+    args = cli._parser().parse_args(["prepare", "workspacebench", flag, str(tmp_path)])
+    assert args.upstream_checkout == tmp_path
+
+
+def test_workspacebench_requires_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(ValueError, match="Linux"):
+        runner.preflight(load_config(CONFIG))
+
+
 def test_jiuwen_trace_preserves_nested_ids_and_failed_tools(tmp_path):
     frames = [
         (
@@ -119,7 +134,8 @@ def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
 
     monkeypatch.setitem(sys.modules, "agent_runner", SimpleNamespace(_run_one_case=official))
 
-    async def run(request, *, workspace_prompt, sandbox_python):
+    async def run(request, *, workspace_prompt, sandbox_python, collect_patch):
+        assert collect_patch is False
         if timed_out:
             request.artifact_dir.mkdir()
             (request.artifact_dir / "jiuwenswarm.jsonl").write_bytes(
@@ -152,7 +168,7 @@ def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
     assert execute.await_args.args[0].session_id == "s"
 
 
-def test_default_run_uses_host_without_docker_and_copies_role_directory(tmp_path, monkeypatch):
+def test_host_workers_isolate_failures_timeouts_and_role_directories(tmp_path, monkeypatch):
     config = load_config(CONFIG)
     monkeypatch.setenv("PATH", str(tmp_path))
     executable = tmp_path / "jiuwenswarm"
@@ -168,11 +184,16 @@ def test_default_run_uses_host_without_docker_and_copies_role_directory(tmp_path
     (src / "agent_runner.py").write_text(
         """import json
 import shutil
+import time
 from pathlib import Path
 
 def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kwargs):
     assert isolated_workdir
     assert "rubrics" not in meta
+    if meta["id"] == "2":
+        raise SystemExit(19)
+    if meta["id"] == "4":
+        time.sleep(60)
     case = Path(runs_root) / meta["id"]
     workdir = case / "workdir"
     shutil.copytree(standard_work_dir_map[meta["file_system"]], workdir)
@@ -187,7 +208,9 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
     monkeypatch.setattr(prepare, "evaluation_path", lambda checkout: evaluation_dir)
     monkeypatch.setattr(worker, "probe", lambda executable: {"workswarm": "0.2.8", "openjiuwen": "0.1.20"})
     monkeypatch.setattr(office_runtime, "prepare_office_python", lambda packages: (tmp_path / "office", []))
-    report = runner.preflight(config)
+    with monkeypatch.context() as platform:
+        platform.setattr(sys, "platform", "linux")
+        report = runner.preflight(config)
     assert report.executable == str(executable)
     assert report.capabilities["execution_environment"] == "host"
     assert report.installation["office_python"] == str(tmp_path / "office")
@@ -196,7 +219,11 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
     evidence.mkdir()
     (evidence / "jiuwenswarm-runtime.json").write_text(json.dumps(asdict(report)))
 
-    for number in (1, 2):
+    config.experiment.max_concurrency = 2
+    config.experiment.task_timeout_seconds = 5
+    config.experiment.cleanup_timeout_seconds = 2
+    tasks = []
+    for number in (1, 2, 3, 4):
         instance_id = f"wsb-en-{number:04d}"
         metadata = tmp_path / f"{number}.json"
         metadata.write_text(
@@ -211,12 +238,21 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
                 }
             )
         )
-        output = tmp_path / "tasks" / instance_id
-        output.mkdir(parents=True)
-        task = Task(instance_id, "", "", "report", metadata_path=metadata, standard_path=standard)
-        result = asyncio.run(runner.run_case(config, task, "http://localhost", output, instance_id))
+        tasks.append(Task(instance_id, "", "", "report", metadata_path=metadata, standard_path=standard))
+    context = bench_runner.RunContext(config, tmp_path, tmp_path / "requests.jsonl", tuple(tasks))
+    results = []
+    asyncio.run(bench_runner._run_tasks(context, "http://localhost", results))
+    assert {result.instance_id: result.termination_reason for result in results} == {
+        "wsb-en-0001": None,
+        "wsb-en-0002": TerminationReason.HARNESS_ERROR,
+        "wsb-en-0003": None,
+        "wsb-en-0004": TerminationReason.TIMEOUT,
+    }
+    assert "worker exited 19" in (tmp_path / "tasks/wsb-en-0002/worker.log").read_text()
+    for number in (1, 3):
+        output = tmp_path / "tasks" / f"wsb-en-{number:04d}"
         case = output / "official" / str(number)
-        assert result.outcome == AgentRunOutcome.COMPLETED
+        assert json.loads((output / "result.json").read_text())["outcome"] == "completed"
         assert (case / "output" / "report.txt").read_text() == "original"
         assert not (case / "workdir").exists()
         assert json.loads((output / "metadata.json").read_text())["rubrics"] == ["judge only"]
@@ -231,21 +267,26 @@ def test_host_collector_rejects_links_outside_workdir(tmp_path):
         worker._validate_workspace_links(workdir)
 
 
-def test_delivery_requires_exact_names_and_a_valid_word_file(tmp_path):
-    expected = ["summary.md", "report.docx"]
+@pytest.mark.parametrize(
+    ("name", "member", "root", "schema"),
+    [
+        ("report.docx", "word/document.xml", "document", "wordprocessingml"),
+        ("deck.pptx", "ppt/presentation.xml", "presentation", "presentationml"),
+        ("sheet.xlsx", "xl/workbook.xml", "workbook", "spreadsheetml"),
+    ],
+)
+def test_delivery_requires_exact_names_and_valid_office_files(tmp_path, name, member, root, schema):
+    expected = ["summary.md", name]
     (tmp_path / "summary.md").write_text("summary")
     (tmp_path / "report.txt").write_text("report")
-    assert worker.missing_deliverables(tmp_path, expected) == ["report.docx"]
+    assert worker.missing_deliverables(tmp_path, expected) == [name]
 
-    document = tmp_path / "report.docx"
-    document.write_text("text with a Word extension")
-    assert worker.missing_deliverables(tmp_path, expected) == ["report.docx"]
-
-    with zipfile.ZipFile(document, "w") as word:
-        word.writestr("[Content_Types].xml", "<Types/>")
-        word.writestr(
-            "word/document.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'/>"
-        )
+    document = tmp_path / name
+    document.write_bytes(b"PK\x03\x04")
+    assert worker.missing_deliverables(tmp_path, expected) == [name]
+    with zipfile.ZipFile(document, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(member, f"<{root} xmlns='http://schemas.openxmlformats.org/{schema}/2006/main'/>")
     assert worker.missing_deliverables(tmp_path, expected) == []
 
 
@@ -302,7 +343,8 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path):
     prompts = []
     requests = []
 
-    async def run(request, *, workspace_prompt, sandbox_python):
+    async def run(request, *, workspace_prompt, sandbox_python, collect_patch):
+        assert collect_patch is False
         requests.append(request)
         prompts.append(workspace_prompt)
         return AgentRunResult("jiuwenswarm", "agent.code.normal", outcome=AgentRunOutcome.COMPLETED)
@@ -353,11 +395,18 @@ def test_workspacebench_rejects_other_agents():
         runner.preflight(config)
 
 
-@pytest.mark.parametrize("host", [False, True])
-def test_evaluate_dispatch_regrade_and_coverage(tmp_path, monkeypatch, host):
+@pytest.mark.parametrize(
+    ("host", "error"),
+    [
+        (False, ValueError("incomplete rubric")),
+        (True, FileNotFoundError()),
+        (True, subprocess.CalledProcessError(1, "docker")),
+    ],
+)
+def test_evaluate_dispatch_regrade_and_coverage(tmp_path, monkeypatch, host, error):
     rows = [{"instance_id": f"wsb-{lang}-0001", "absolute_id": 1, "language": lang} for lang in ("en", "cn")]
     (tmp_path / "manifest.json").write_text('{"config":{"dataset":{"name":"workspacebench"}}}')
-    manifest = {"tasks": rows, "source": {}}
+    manifest = {"tasks": rows[::-1], "source": {}}
     if not host:
         manifest["image_id"] = "digest"
     (tmp_path / "workspacebench.json").write_text(json.dumps(manifest))
@@ -368,7 +417,7 @@ def test_evaluate_dispatch_regrade_and_coverage(tmp_path, monkeypatch, host):
     def grade(run, row, directory, config, image):
         assert image == ("host-judge" if host else "digest")
         if row["language"] == "cn":
-            raise ValueError("incomplete rubric")
+            raise error
         return 2, 3
 
     monkeypatch.setattr(evaluation, "_judge_one", grade)
@@ -379,6 +428,54 @@ def test_evaluate_dispatch_regrade_and_coverage(tmp_path, monkeypatch, host):
         assert out["languages"]["en"]["rubric_pass_rate"] == 2 / 3
         assert out["languages"]["cn"]["coverage"] == 0 and out["languages"]["cn"]["rubric_pass_rate"] is None
         assert not out["complete"] and len(out["tasks"]) == 2
+
+
+def test_judge_container_uses_read_only_evidence_and_relay_credentials(tmp_path, monkeypatch):
+    task = tmp_path / "tasks/wsb-en-0001"
+    case = task / "official/1"
+    (case / "output").mkdir(parents=True)
+    (case / "agent.json").write_text("{}")
+    (task / "metadata.json").write_text(json.dumps({"rubrics": ["complete"]}))
+    (tmp_path / "data").mkdir()
+    row = {"instance_id": task.name, "absolute_id": 1, "metadata_path": str(tmp_path / "metadata.json")}
+    scores = tmp_path / "scores"
+    config = evaluation.JudgeConfig(baseUrl="http://example.test", model="judge", apiKey="host-test-key")
+
+    @contextmanager
+    def relay(socket, base_url, model, api_key, timeout):
+        assert api_key == "host-test-key"
+        yield "task-test-token"
+
+    def docker(argv, **kwargs):
+        if argv[:2] == ["docker", "rm"]:
+            return
+        assert argv[argv.index("--network") + 1] == "none"
+        mounts = {
+            argv[i + 1].split(":", 1)[1]: Path(argv[i + 1].split(":", 1)[0])
+            for i, arg in enumerate(argv)
+            if arg == "-v"
+        }
+        for destination in (
+            "/evidence/metadata.json",
+            "/evidence/agent.json",
+            "/evidence/output",
+            "/inputs/data",
+            "/judge-worker.py",
+            "/judge-relay.sock",
+            "/evaluation.yaml",
+        ):
+            assert destination + ":ro" in mounts
+        assert mounts["/scores:rw"] == scores
+        settings = mounts["/evaluation.yaml:ro"].read_text()
+        assert yaml.safe_load(settings)["apiKey"] == "task-test-token"
+        assert "host-test-key" not in settings and "host-test-key" not in str(argv)
+        (scores / "rubrics_judge--official.json").write_text(
+            json.dumps({"judge": {"model": "judge"}, "rubrics": [{"index": 0, "rubric": "complete", "passed": True}]})
+        )
+
+    monkeypatch.setattr(judge_relay, "judge_relay", relay)
+    monkeypatch.setattr(evaluation.subprocess, "run", docker)
+    assert evaluation._judge_one(tmp_path, row, scores, config, "judge-image") == (1, 1)
 
 
 def test_judge_result_requires_all_rubrics():

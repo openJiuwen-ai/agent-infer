@@ -44,7 +44,11 @@ def build_chat_command(
 
 
 async def run_jiuwenswarm(
-    request: AgentRunRequest, *, workspace_prompt: str | None = None, sandbox_python: Path | None = None
+    request: AgentRunRequest,
+    *,
+    workspace_prompt: str | None = None,
+    sandbox_python: Path | None = None,
+    collect_patch: bool = True,
 ) -> AgentRunResult:
     """Execute one task in its own Jiuwen Gateway/AgentServer instance."""
 
@@ -146,7 +150,7 @@ async def run_jiuwenswarm(
 
     if cancellation is not None:
         raise cancellation
-    if workspace_prompt is None:
+    if collect_patch:
         try:
             if request.patch_flush_seconds:
                 await asyncio.sleep(request.patch_flush_seconds)

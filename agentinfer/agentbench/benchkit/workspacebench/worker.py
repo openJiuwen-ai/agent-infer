@@ -41,6 +41,13 @@ def probe(executable: Path) -> dict[str, str]:
     return versions
 
 
+_OFFICE_PARTS = {
+    ".docx": ("word/document.xml", "document"),
+    ".pptx": ("ppt/presentation.xml", "presentation"),
+    ".xlsx": ("xl/workbook.xml", "workbook"),
+}
+
+
 def missing_deliverables(output: Path, filenames: list[str]) -> list[str]:
     """Return required filenames with no nonempty artifact in the expected format."""
     expected = {Path(filename.strip()).name for filename in filenames if filename.strip()}
@@ -49,12 +56,13 @@ def missing_deliverables(output: Path, filenames: list[str]) -> list[str]:
     for path in output.rglob("*"):
         if path.name not in expected or not path.is_file() or path.stat().st_size == 0:
             continue
-        if path.suffix.lower() == ".docx":
+        if office_part := _OFFICE_PARTS.get(path.suffix.lower()):
+            member, root_name = office_part
             try:
-                with zipfile.ZipFile(path) as word:
-                    word.getinfo("[Content_Types].xml")
-                    with word.open("word/document.xml") as content:
-                        if not ElementTree.parse(content).getroot().tag.endswith("}document"):
+                with zipfile.ZipFile(path) as archive:
+                    archive.getinfo("[Content_Types].xml")
+                    with archive.open(member) as content:
+                        if not ElementTree.parse(content).getroot().tag.endswith("}" + root_name):
                             continue
             except (OSError, KeyError, RuntimeError, zipfile.BadZipFile, ElementTree.ParseError):
                 continue
@@ -188,7 +196,9 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         _validate_workspace_links(request.workspace)
         for spreadsheet in spreadsheets:
             _repair_spreadsheet_dimensions(request.workspace / spreadsheet)
-        result = asyncio.run(run_jiuwenswarm(request, workspace_prompt=prompt, sandbox_python=sandbox_python))
+        result = asyncio.run(
+            run_jiuwenswarm(request, workspace_prompt=prompt, sandbox_python=sandbox_python, collect_patch=False)
+        )
         _validate_workspace_links(request.workspace)
         trace = jiuwen_trace(
             raw / "jiuwenswarm.jsonl",
@@ -208,7 +218,12 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
                     "Use the tools to create and verify the actual files before finishing."
                 )
                 result = asyncio.run(
-                    run_jiuwenswarm(retry, workspace_prompt=f"{prompt}\n\n{instruction}", sandbox_python=sandbox_python)
+                    run_jiuwenswarm(
+                        retry,
+                        workspace_prompt=f"{prompt}\n\n{instruction}",
+                        sandbox_python=sandbox_python,
+                        collect_patch=False,
+                    )
                 )
                 _validate_workspace_links(request.workspace)
                 repaired = jiuwen_trace(

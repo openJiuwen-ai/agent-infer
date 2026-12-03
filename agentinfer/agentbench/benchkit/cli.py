@@ -248,7 +248,13 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         help="Terminal-Bench: prepare images for the first N tasks in all.txt; requires --with-images",
     )
-    prepare.add_argument("--upstream-checkout", type=Path, help="Existing pinned Workspace-Bench checkout")
+    prepare.add_argument(
+        "--workspacebench-checkout",
+        "--upstream-checkout",
+        dest="upstream_checkout",
+        type=Path,
+        help="Existing pinned Workspace-Bench checkout",
+    )
 
     run = commands.add_parser("run", help="Run one benchmark")
     run.add_argument("--config", type=Path, default=None)
@@ -303,7 +309,7 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
         if args.dataset != "terminalbench" and (args.with_images or args.task_nums is not None):
             parser.error("--with-images and --task-nums are only supported for terminalbench prepare")
         if args.dataset != "workspacebench" and args.upstream_checkout is not None:
-            parser.error("--upstream-checkout applies to workspacebench")
+            parser.error("--workspacebench-checkout (--upstream-checkout) applies to workspacebench")
         if args.task_nums is not None and args.task_nums < 1:
             parser.error("--task-nums must be positive")
         if args.task_nums is not None and not args.with_images:

@@ -93,7 +93,7 @@ DATA=agentinfer/agentbench/data/workspacebench
 vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
 ```
 
-已有指定提交的官方仓库时，给 prepare 添加 `--upstream-checkout /path/to/Workspace-Bench`。
+已有指定提交的官方仓库时，给 prepare 添加 `--workspacebench-checkout /path/to/Workspace-Bench`。
 下载中断后可用相同参数继续。数据目录的 `manifest.json` 记录任务、工作区与官方评测代码的版本。
 每种语言各有 388 个实例，`task-lists/selected.txt` 默认选中 2、1 两个题号的英文和中文版本。
 全量运行将 `--selection-path` 指向 `task-lists/all.txt`。
@@ -108,15 +108,17 @@ Workspace-Bench 在 Linux 宿主机上通过 JiuwenSwarm 的 `agent.code.normal`
 
 激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
 `jiuwenswarm`、`jiuwenbox-server`、`bwrap` 和 `uv` 可用。Workspace-Bench 使用 `/usr` 下的系统 Python，
-在预检时自动准备独立环境，默认包含 `python-docx`、`pandas` 和 `openpyxl`。
+在预检时自动准备独立环境，默认包含 `python-docx`、`pandas`、`openpyxl` 和 `python-pptx`。
+首次预检会通过 `uv` 下载依赖，使用镜像源时可设置 `UV_DEFAULT_INDEX`。
 任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
 如需增减依赖，在运行配置的 `dataset.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
-同一解释器和依赖清单可复用已准备的环境。需要 LibreOffice 的题目仍使用宿主机提供的程序。
+同一解释器和依赖清单可复用已准备的环境。LibreOffice、Poppler、Pandoc 等工具取决于宿主机的安装情况。
 Agent 直接调用读写文件和 Bash 工具，这些操作仍在 JiuwenBox 沙箱内执行。任务工具使用同一环境的 `python` 和 `pip`。
 对 Word 题，框架会提示工作区中与原始附件逐字节一致的 Excel 文件相对路径。
 如果工作簿把多行数据的使用范围声明为单个单元格，框架会在任务副本中修复范围声明。
 Agent 正常结束但指定交付物缺失或无效时，框架在剩余任务时限内补做一次。
 收集产物后，仍缺少有效交付物的任务记录为 `missing_deliverable`。
+单个 worker 异常退出时，该题记录为 `harness_error`，其余任务继续运行。
 
 ```bash
 vllm bench serve --agentinfer run \
@@ -130,6 +132,7 @@ vllm bench serve --agentinfer run \
 
 ### 独立评分与重评
 
+评分固定使用 32 题验证时的上游裁判版本 `3fbd0f1a`，以便复现分数。适配器在该裁判转换分数前校验评分项索引和布尔判定。
 官方评分需要 Docker。使用准备阶段的官方 checkout 构建裁判镜像。如果用了外部 checkout，将 `WSB_UPSTREAM` 指向其路径。
 已有裁判镜像时，可通过 `AGENTBENCH_WORKSPACEBENCH_IMAGE` 指定。
 

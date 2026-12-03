@@ -180,19 +180,22 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
             workdir = artifact / "workdir"
             if workdir.is_dir() and not workdir.is_symlink():
                 await asyncio.to_thread(shutil.rmtree, workdir)
-    if timed_out:
+        if proc.returncode and not timed_out:
+            log.write(f"\nWorkspace-Bench worker exited {proc.returncode}\n".encode())
+            logger.warning(
+                "Workspace-Bench worker for %s exited %s. See %s", task.instance_id, proc.returncode, log.name
+            )
+    if timed_out or proc.returncode:
         return AgentRunResult(
             agent.type,
             agent.profile,
-            termination_reason=TerminationReason.TIMEOUT,
+            termination_reason=TerminationReason.TIMEOUT if timed_out else TerminationReason.HARNESS_ERROR,
             instance_id=task.instance_id,
             session_id=session,
             started_at=started_at,
             finished_at=utc_now().isoformat(),
             duration_seconds=time.monotonic() - started,
         )
-    if proc.returncode:
-        raise RuntimeError(f"Workspace-Bench worker exited {proc.returncode}. See {output / 'worker.log'}")
     execution = json.loads((artifact / "agent.json").read_text())
     status = execution["runnerStatus"]
     reason = None

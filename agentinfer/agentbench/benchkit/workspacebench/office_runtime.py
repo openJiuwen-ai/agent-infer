@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from filelock import FileLock
 
-DEFAULT_PACKAGES = ("python-docx==1.2.0", "openpyxl==3.1.5", "pandas==2.3.3")
+DEFAULT_PACKAGES = ("python-docx==1.2.0", "openpyxl==3.1.5", "pandas==2.3.3", "python-pptx==1.0.2")
 
 _PROBE = """\
 from importlib import import_module, metadata
@@ -27,7 +27,7 @@ if Path(sys.prefix) != Path(__file__).parent:
 metadata.version("pip")
 for package in PACKAGES:
     metadata.version(package)
-    module = {"python-docx": "docx", "openpyxl": "openpyxl", "pandas": "pandas"}.get(package)
+    module = {"python-docx": "docx", "python-pptx": "pptx", "openpyxl": "openpyxl", "pandas": "pandas"}.get(package)
     if module:
         import_module(module)
 if "python-docx" in PACKAGES:

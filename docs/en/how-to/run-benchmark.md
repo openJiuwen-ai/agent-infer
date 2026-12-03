@@ -92,7 +92,8 @@ images before timing starts and show per-task progress.
 
 ### Prepare the data
 
-Run these commands at the repository root on Linux. Preparation downloads both Full task trees and
+Run these commands at the repository root on Linux with Git, `unzip`, and access to GitHub and Hugging Face.
+Preparation downloads both Full task trees and
 both role filesystem archives (about 38 GB compressed for the archives alone). Reserve space for extraction, the
 role snapshots and concurrent task copies.
 
@@ -101,7 +102,7 @@ DATA=agentinfer/agentbench/data/workspacebench
 vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
 ```
 
-Preparation accepts `--upstream-checkout` pointing to an existing checkout of the pinned official revision.
+Preparation accepts `--workspacebench-checkout` pointing to an existing checkout of the pinned official revision.
 Retry an interrupted prepare with the same destination.
 Each language contains 388 tasks. The default selection pairs IDs 2 and 1 across English and Chinese. Select all
 776 language-specific instances using `--selection-path "$DATA/task-lists/all.txt"`.
@@ -117,14 +118,18 @@ copy-on-write when available and falls back to copying file contents.
 
 Activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20. Install bubblewrap and `uv`.
 Workspace-Bench uses a system Python under `/usr` to prepare a separate environment with `python-docx`, `pandas`,
-and `openpyxl`. JiuwenBox mounts the environment read-only and checks it before starting the agent.
+`openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
+`UV_DEFAULT_INDEX` when using a package mirror.
+JiuwenBox mounts the environment read-only and checks it before starting the agent.
 Set `dataset.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
-Runs reuse the environment for the same interpreter and package list. Tasks requiring LibreOffice use the host program.
+Runs reuse the environment for the same interpreter and package list.
+Tools such as LibreOffice, Poppler, and Pandoc depend on the host installation.
 The agent calls file and Bash tools directly within JiuwenBox and uses the environment's `python` and `pip`.
 For Word tasks, the prompt lists workspace-relative paths to Excel files that match the original inputs byte for byte.
 If a workbook declares a single-cell range for a sheet with more data, the task copy gets its used range repaired.
 If the agent finishes with missing or invalid deliverables, it gets one retry within the remaining task timeout.
 After collection, tasks still missing valid files are recorded as `missing_deliverable`.
+A worker exit error is recorded as `harness_error` for that task. The remaining tasks continue.
 
 ```bash
 vllm bench serve --agentinfer run \
@@ -137,7 +142,9 @@ Host execution uses the pinned runner from that checkout or the prepared data di
 
 ### Official rubric grading
 
-Docker is required for grading. Build the judge image from the prepared upstream checkout, or set
+Grading uses upstream revision `3fbd0f1a` to reproduce the judge used in the 32-task run. The adapter validates
+rubric indices and Boolean verdicts before this judge converts them into scores. Docker is required for grading.
+Build the judge image from the prepared upstream checkout, or set
 `WSB_UPSTREAM` to your external checkout before running the build commands. Set
 `AGENTBENCH_WORKSPACEBENCH_IMAGE` to use an existing judge image.
 
@@ -165,7 +172,9 @@ configured model through its task-local relay.
 
 Each run records its selection and execution environment in `workspacebench.json`. Each task's `official/<id>/` contains
 `output/`, `agent.json` and native logs under `raw/`. Every evaluation writes a new
-`evaluations/<id>/correctness.json`, plus the official rubric and dependency graph files per scored task. Retain
+`evaluations/<id>/correctness.json`, plus `rubrics_judge--<model_name>.json` and the official dependency graph
+for each scored task when available.
+Retain
 the dataset inputs for regrading. Earlier container runs use the image recorded in their manifest.
 The report gives the proportion of passed rubrics among scored rubrics and
 the proportion of selected tasks with a complete judgment, separately for each language. Incomplete
