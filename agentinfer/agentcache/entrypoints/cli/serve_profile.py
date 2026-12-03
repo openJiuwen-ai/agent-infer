@@ -71,7 +71,7 @@ def add_agentinfer_arguments(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--agentinfer-strategy",
-        choices=("progress_ttl", "mori", "mori_safe"),
+        choices=("progress_ttl", "mori"),
         help="Program scheduling strategy for --agentinfer (default: progress_ttl).",
     )
 
@@ -183,10 +183,10 @@ def inject_profile(
         if selected is not None and configured is not None and selected != configured:
             raise AgentInferServeError("Conflicting AgentInfer strategy settings")
         selected = selected or configured
-    if selected in ("mori", "mori_safe"):
+    if selected == "mori":
         from agentinfer.agentcache.mori.serving.profile import configure_embedded
 
-        resolved = configure_embedded(namespace, selected)
+        resolved = configure_embedded(namespace)
     elif selected not in (None, "progress_ttl"):
         raise AgentInferServeError(f"Unknown AgentInfer scheduling strategy {selected!r}")
 
@@ -339,7 +339,7 @@ def run_agentinfer_serve(serve_argv: list[str]) -> int:
         raise AgentInferServeError("--agentinfer is required for the AgentInfer serve takeover")
 
     injected = inject_profile(namespace, explicit_dests)
-    if (namespace.additional_config.get("agentcache") or {}).get("strategy") in ("mori", "mori_safe"):
+    if (namespace.additional_config.get("agentcache") or {}).get("strategy") == "mori":
         from agentinfer.agentcache.mori.serving.profile import embedded_runtime
 
         _print_transparency(injected, False, "", False)

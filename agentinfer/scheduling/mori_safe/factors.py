@@ -12,4 +12,6 @@ from agentinfer.scheduling.mori.factors import MoriGlobalFactors
 class MoriSafeGlobalFactors(MoriGlobalFactors):
     queued_since: dict[ProgramRef, float] = field(default_factory=dict)
     first_step_tokens: dict[ProgramRef, int] = field(default_factory=dict)
+    drain_holder: ProgramRef | None = None
+    holder_dispatched: bool = False
     atomic_rejections: int = 0

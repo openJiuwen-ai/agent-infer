@@ -13,13 +13,14 @@ from agentinfer.agentcache.mori.ipc import install_core_utility, native_finished
 from agentinfer.agentcache.mori.runtime.controller import MoriProgramAdmissionController
 from agentinfer.agentcache.mori.runtime.program_cache import HiRadixProgramCache
 from agentinfer.agentcache.mori.runtime.timer import install_mori_timer
+from agentinfer.scheduling.mori_safe.config import MoriSafeConfig
 
 
 class _MoriProgramAdmissionMixin:
     def __init__(self, vllm_config, kv_cache_config, *args, **kwargs):
         settings, backend_id, _, _ = admission_settings(vllm_config)
-        if settings.get("strategy") not in ("mori", "mori_safe"):
-            raise ValueError("The MORI scheduler bridge requires the MORI Program strategy (mori or mori_safe)")
+        if settings.get("strategy") != "mori":
+            raise ValueError("The MORI scheduler bridge requires the MORI Program strategy")
         super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
         self.program_admission = None
         try:
@@ -28,6 +29,8 @@ class _MoriProgramAdmissionMixin:
             self.program_admission = MoriProgramAdmissionController.from_settings(
                 HiRadixProgramCache(tree), settings, backend_id
             )
+            program_config = self.program_admission.config
+            self.mori_safe_config = program_config if isinstance(program_config, MoriSafeConfig) else None
             tree.placement.current_ref = self.program_admission.runtime.registry.current_ref
             install_core_utility()
             install_mori_timer()

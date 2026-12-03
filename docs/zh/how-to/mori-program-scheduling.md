@@ -83,15 +83,18 @@ adapter 应允许按同一 Program 代次重放操作。
 释放必须显式给出 ID，包括释放默认 Program 时的 `{"program_id":"default"}`。
 同代 Program 有并发请求时，最后一个请求完成后才转为 ACTING。
 
-## 启用压力缓解
+## 压力缓解与账龄预约
 
-在 MORI 启动命令中使用 `--agentinfer-strategy mori_safe` 即可启用压力缓解。
-原实验使用的配置为
-`"mori_safe":{"aging_threshold_s":null,"prefer_backed_hbm_eviction":false}`，
-这两个值也是该启动配置的默认值。
+启动命令继续使用 `--agentinfer-strategy mori`。Program 策略默认启用
+`safe`，账龄预约默认关闭，等价配置如下。
 
-策略先执行常规 MORI 决策。主存空间不足时，符合条件的 ACTING Program 可以
-让出 HBM 预算。如果还有就绪请求但活跃的 REASONING Program 为零，ACTING
-Program 可以立即让位。缓解计划会扣除迁出造成的共享前缀信用损失，并使用请求
-到达时计算的首步估算。Controller 在放置计划提交之后派发请求，并在成功释放
-Program 后立即再执行一次调度检查。
+```json
+{"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
+```
+
+把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。预约保留到原生
+调度器提交首个计算步。设置 `"policy":"mori"` 可切回原 MORI 策略。
+
+`safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
+如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。
+放置成功后才派发请求，成功释放 Program 后立即再做一次调度检查。

@@ -23,6 +23,7 @@ from agentinfer.scheduling.domain import ProgramRef
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping
 from agentinfer.scheduling.mori import MoriConfig, build_mori_strategy
 from agentinfer.scheduling.mori_safe import MoriSafeConfig, build_mori_safe_strategy
+from agentinfer.scheduling.mori_safe.config import parse_mori_program_config
 from agentinfer.scheduling.runtime import ProgramScheduler
 from agentinfer.scheduling.transitions import ProgramPlacement, TransitionKind, TransitionRequest
 
@@ -116,28 +117,9 @@ class MoriProgramAdmissionController:
         cls, cache: ProgramCacheAdapter, settings: JsonMapping, backend_id: str
     ) -> MoriProgramAdmissionController:
         strategy = settings.get("strategy", "mori")
-        if strategy == "mori_safe":
-            options = settings.get("mori_safe", {})
-            if not isinstance(options, dict):
-                raise ValueError("agentcache.mori_safe must be a JSON object")
-            try:
-                safe_config = MoriSafeConfig(**options)
-            except (TypeError, OverflowError) as exc:
-                raise ValueError("Invalid agentcache.mori_safe configuration") from exc
-            return cls(cache, safe_config, backend_id)
         if strategy != "mori":
             raise ValueError(f"Unknown MORI bridge Program strategy {strategy!r}")
-        options = settings.get("mori", {})
-        if not isinstance(options, dict) or set(options) - {"interval_seconds"}:
-            raise ValueError("agentcache.mori accepts only interval_seconds")
-        interval = options.get("interval_seconds", MoriConfig().interval_seconds)
-        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
-            raise ValueError("mori.interval_seconds must be numeric")
-        try:
-            config = MoriConfig(float(interval))
-        except OverflowError as exc:
-            raise ValueError("mori.interval_seconds must be finite") from exc
-        return cls(cache, config, backend_id)
+        return cls(cache, parse_mori_program_config(settings.get("mori", {})), backend_id)
 
     def _backend_pool(self) -> BackendPoolInfo:
         facts = self.observation
@@ -327,6 +309,20 @@ class MoriProgramAdmissionController:
         else:
             self._flush_and_publish()
         return True
+
+    def safe_reservation(self) -> tuple[ProgramRef | None, int]:
+        factors = self.runtime.strategy_factors.global_factors
+        holder = factors.drain_holder
+        return holder, factors.first_step_tokens.get(holder, 0)
+
+    def safe_drain_prerequisite(self, ref: ProgramRef | None) -> bool:
+        factors = self.runtime.strategy_factors
+        program = factors.for_program(ref)
+        return program is not None and ref in factors.global_factors.active and program.future_credit is not None
+
+    def native_first_step(self, ref: ProgramRef | None) -> None:
+        if self.safe and ref is not None:
+            self.runtime.strategy.native_first_step(self.runtime.strategy_factors, ref)
 
     def _on_atomic_transition(self, requests: tuple[TransitionRequest, ...]) -> bool:
         if self._flush_operations() is None:

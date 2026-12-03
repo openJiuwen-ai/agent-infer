@@ -22,6 +22,8 @@ from vllm.v1.request import Request, RequestStatus
 
 from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
+from agentinfer.scheduling.domain import ProgramRef
+from agentinfer.scheduling.mori_safe import MoriSafeConfig
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -998,3 +1000,21 @@ def test_waiters_respect_worker_lora_slots(text_scheduler, resident):
     assert output.num_scheduled_tokens == {"deferred": 6}
     LRUCacheWorkerLoRAManager._apply_adapters(worker, {req.lora_request for req in output.scheduled_new_reqs})
     assert activated == [first, second]
+
+
+def test_native_reservation_still_permits_small_backfill(cache):
+    scheduler = make_scheduler()
+    scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
+    scheduler.max_num_scheduled_tokens = 128
+    scheduler.max_num_active_reqs = 4
+    scheduler.new_token_ratio = 0.7
+    scheduler.mori_safe_config = MoriSafeConfig(aging_threshold_s=30)
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (ProgramRef("holder", 0), 64),
+        safe_drain_prerequisite=lambda ref: ref == ProgramRef("prerequisite", 0),
+    )
+    large, small = _request("large", (), 80), _request("small", (), 16)
+    assert scheduler._prefer_prefill([], [], [large, small], [], ranked=[large, small]).waiting == [small]
+    scheduler.max_num_active_reqs = 1
+    large._mori_program_ref = ProgramRef("prerequisite", 0)
+    assert scheduler._prefer_prefill([], [], [small, large], [], ranked=[small, large]).waiting == [large]

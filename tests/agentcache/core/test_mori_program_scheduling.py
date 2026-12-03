@@ -749,3 +749,43 @@ def test_relief_release_checks_waiters_immediately(clock, config):
     control.tick()
     assert len(pending) == 1
     assert host.operations == [("resident", None), ("waiting", "interactive")]
+
+
+def test_safe_program_holder_backfills_with_two_marks_and_clears_on_native_commit(clock):
+    control = MoriProgramAdmissionController.from_settings(
+        ReliefHost(1100, 0), {"strategy": "mori", "mori": {"aging_threshold_s": 30}}, "local"
+    )
+    assert submit(control, "one", "one", 1750)
+    assert submit(control, "two", "two", 1150)
+    assert not submit(control, "holder", "holder", 4250)
+    clock.now = 31.0
+    control.tick()
+    state = control.runtime.strategy_factors.global_factors
+    holder = state.drain_holder
+    assert holder.program_id == "holder"
+    marked = [ref.program_id for ref in state.active if control.runtime.registry.require(ref).marked_for_pause]
+    assert marked == ["one", "two"]
+    assert submit(control, "small", "small", 100)
+    assert state.queued_since[holder] == 1.0
+    control.native_first_step(holder)  # An acknowledgement before dispatch has no effect.
+    assert state.drain_holder == holder
+    control.finish("one", 350, 3, 0)
+    control.finish("two", 230, 3, 0)
+    assert state.drain_holder == holder and state.holder_dispatched
+    control.native_first_step(holder)
+    assert state.drain_holder is None and holder not in state.queued_since
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"aging_threshold_s": True},
+        {"aging_threshold_s": -1},
+        {"aging_threshold_s": float("inf")},
+        {"policy": "unknown"},
+        {"policy": "mori", "aging_threshold_s": 1},
+    ],
+)
+def test_mori_rejects_invalid_policy_options(options):
+    with pytest.raises(ValueError, match=r"agentcache\.mori\."):
+        MoriProgramAdmissionController.from_settings(ReliefHost(1100, 0), {"mori": options}, "local")

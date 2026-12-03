@@ -331,8 +331,13 @@ def test_transparency_line_omits_user_config_secrets(
 
 @pytest.mark.parametrize("sync", [True, False])
 @pytest.mark.parametrize("use_flag", [False, True])
-@pytest.mark.parametrize("strategy", ["mori", "mori_safe"])
-def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag, strategy):
+@pytest.mark.parametrize(
+    ("options", "expected_policy", "expected_age"),
+    [({}, "safe", None), ({"policy": "mori"}, "mori", None), ({"aging_threshold_s": 60}, "safe", 60)],
+)
+def test_public_mori_serve_uses_single_listener_and_embedded_policy(
+    monkeypatch, sync, use_flag, options, expected_policy, expected_age
+):
     from contextlib import nullcontext
     from dataclasses import dataclass, field
 
@@ -348,15 +353,13 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     recorded = _install_stub_vllm(monkeypatch)
     configure = mori_serve.configure_embedded
 
-    def configure_with_transfer(namespace, selected):
+    def configure_with_transfer(namespace):
         namespace.kv_transfer_config = Transfer()
-        return configure(namespace, selected)
+        return configure(namespace)
 
     monkeypatch.setattr(mori_serve, "configure_embedded", configure_with_transfer)
     monkeypatch.setattr(mori_serve, "embedded_runtime", nullcontext)
-    agentcache = {"strategy": strategy, "mori": {"interval_seconds": 3, "sglang_unseeded_chat": True}}
-    if strategy == "mori_safe":
-        agentcache["mori_safe"] = {"aging_threshold_s": None, "prefer_backed_hbm_eviction": False}
+    agentcache = {"strategy": "mori", "mori": {"interval_seconds": 3, "sglang_unseeded_chat": True, **options}}
     argv = [
         "MODEL",
         "--agentinfer",
@@ -368,7 +371,7 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
         json.dumps({"agentcache": agentcache}),
     ]
     if use_flag:
-        argv.extend(["--agentinfer-strategy", strategy])
+        argv.extend(["--agentinfer-strategy", "mori"])
     if sync:
         argv.append("--no-async-scheduling")
     assert serve_profile.run_agentinfer_serve(argv) == 0
@@ -380,15 +383,13 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.agentinfer_mori_chat_mode == "sglang_unseeded_chat"
     assert served.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
     assert served.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
-    assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
+    assert served.additional_config["agentcache"]["mori"] == {
+        "interval_seconds": 3,
+        "policy": expected_policy,
+        "aging_threshold_s": expected_age,
+    }
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
-    assert served.additional_config["agentcache"]["strategy"] == strategy
-    if strategy == "mori_safe":
-        assert served.additional_config["agentcache"]["mori_safe"] == {
-            "interval_seconds": 3,
-            "aging_threshold_s": None,
-            "prefer_backed_hbm_eviction": False,
-        }
+    assert served.additional_config["agentcache"]["strategy"] == "mori"
 
 
 def test_mori_requires_a_two_way_offload_connector() -> None:

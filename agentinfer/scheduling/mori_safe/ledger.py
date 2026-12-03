@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from agentinfer.scheduling.domain import ProgramStatus
 from agentinfer.scheduling.mori.ledger import SHARED_PREFIX_ACTIVE_WINDOW_SECONDS, MoriLedger
+from agentinfer.scheduling.mori_safe.reservations import protected_backfill_room
 
 
 @dataclass(frozen=True)
@@ -35,3 +36,15 @@ class MoriSafeLedger(MoriLedger):
 
     def safety_required(self, ref):
         return max(self.required(ref), self.factors.global_factors.first_step_tokens.get(ref, 0))
+
+    def backfill_room(self, holder, *, room=None):
+        state = self.factors.global_factors
+        # Physical sharing of unfinished requests can make the net release
+        # order-dependent. In that case use only present, unpledged room.
+        releases = ()
+        if state.shared_tokens == 0:
+            releases = tuple(
+                self.required(ref) for ref in state.active if self.factors.for_program(ref).future_credit is not None
+            )
+        room = self.hbm_room if room is None else room
+        return protected_backfill_room(int(room), self.safety_required(holder), releases)
