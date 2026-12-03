@@ -370,10 +370,12 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert serve_profile.run_agentinfer_serve(argv) == 0
     served = recorded["namespace"]
     assert (served.host, served.port) == ("0.0.0.0", 8300)
-    assert served.scheduler_cls.split(".")[-1] == ("MoriSyncSchedulerBridge" if sync else "MoriAsyncSchedulerBridge")
-    assert served.middleware == ["agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware"]
+    bridge = "MoriSyncSchedulerBridge" if sync else "MoriAsyncSchedulerBridge"
+    assert served.scheduler_cls == f"agentinfer.agentcache.mori.runtime.bridge.{bridge}"
+    assert served.middleware == ["agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"]
     assert served.agentinfer_mori_chat_mode == "sglang_unseeded_chat"
     assert served.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert served.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
     assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
     assert served.additional_config["agentcache"]["strategy"] == "mori"
@@ -423,14 +425,14 @@ def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseede
     profile = mori_serve.configure_embedded(namespace)
     assert profile.agentcache_config["mori_joint_flashinfer_sampling"] is joint
     assert namespace.agentinfer_mori_chat_mode == mode
-    assert profile.middlewares == ("agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware",)
+    assert profile.middlewares == ("agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware",)
 
 
 def test_mori_response_framing_wraps_user_middlewares(monkeypatch):
     from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
-    path = "agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware"
+    path = "agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"
     namespace, explicit = _parse(
         ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori", "--middleware", path, "--middleware", "example.GZip"]
     )

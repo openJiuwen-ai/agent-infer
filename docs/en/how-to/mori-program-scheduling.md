@@ -52,7 +52,8 @@ For SGLang text-template parity use `agentcache.mori.sglang_text_chat`. Set
 Override the FlashInfer filter independently with `agentcache.mori.joint_flashinfer_sampling`.
 Layerwise H2D uses the connector's `mori_layerwise_loads` setting. To also select separate
 prefill and decode attention backends, explicitly pass
-`--worker-cls agentinfer.agentcache.mori.attention.MORIFlashAttentionPrefillWorker`.
+`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker`.
+Update any saved launch command that uses the worker's earlier module path.
 
 ## Program admission and release
 

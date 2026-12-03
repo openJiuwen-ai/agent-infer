@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from importlib import import_module
 from importlib.util import find_spec
 from types import SimpleNamespace
 
@@ -16,21 +15,21 @@ pytestmark = [*test_marks(hardware="cpu"), pytest.mark.skipif(find_spec("vllm") 
 
 
 @pytest.mark.parametrize(
-    ("legacy_module", "implementation_module", "class_name"),
+    ("implementation_module", "class_name"),
     [
-        ("admission_api", "serving.admission_api", "MoriSchedulingMiddleware"),
-        ("attention", "engine.attention", "MORIFlashAttentionPrefillWorker"),
-        ("bridge", "runtime.bridge", "MoriAsyncSchedulerBridge"),
-        ("bridge", "runtime.bridge", "MoriSyncSchedulerBridge"),
-        ("connector", "engine.connector", "MoriCPUOffloadConnector"),
+        ("serving.admission_api", "MoriSchedulingMiddleware"),
+        ("engine.attention", "MORIFlashAttentionPrefillWorker"),
+        ("runtime.bridge", "MoriAsyncSchedulerBridge"),
+        ("runtime.bridge", "MoriSyncSchedulerBridge"),
+        ("engine.connector", "MoriCPUOffloadConnector"),
     ],
 )
-def test_configured_mori_class_paths_resolve_to_the_same_class(legacy_module, implementation_module, class_name):
-    package = "agentinfer.agentcache.mori"
-    legacy = import_module(f"{package}.{legacy_module}")
-    implementation = import_module(f"{package}.{implementation_module}")
+def test_configured_mori_class_paths_resolve_directly(implementation_module, class_name):
+    from vllm.utils.import_utils import resolve_obj_by_qualname
 
-    assert getattr(legacy, class_name) is getattr(implementation, class_name)
+    module_name = f"agentinfer.agentcache.mori.{implementation_module}"
+    cls = resolve_obj_by_qualname(f"{module_name}.{class_name}")
+    assert cls.__module__ == module_name
 
 
 @pytest.fixture(scope="module")
