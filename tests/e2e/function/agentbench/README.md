@@ -36,7 +36,10 @@ array contains eight agent/profile entries. Pytest collects each entry as an
 independent item, with IDs ending in agent/profile, such as claude/single.
 
 DSH single is temporarily skipped pending [issue #102](https://github.com/openJiuwen-ai/agent-infer/issues/102)
-because repeated `exit_plan_mode` calls can prevent task completion. The other seven entries remain enabled.
+because repeated `exit_plan_mode` calls can prevent task completion.
+Both Claude Code profiles and both JiuwenSwarm profiles are temporarily skipped pending
+[issue #128](https://github.com/openJiuwen-ai/agent-infer/issues/128) for context/output budget propagation.
+The remaining three entries stay enabled.
 An entry's optional `skip_reason` field in `benchmark_params` makes pytest skip it
 before runtime checks or model startup. Remove the field to enable the entry again.
 
