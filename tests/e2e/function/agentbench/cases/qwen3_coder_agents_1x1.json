@@ -77,6 +77,7 @@
       "agent-type": "dsh",
       "agent-executable": "/usr/local/bin/dsh",
       "agent-profile": "plan-subagent",
+      "skip_reason": "DSH plan-subagent completion loop: https://github.com/openJiuwen-ai/agent-infer/issues/131",
       "endpoint": "/v1/chat/completions",
       "task-num": 1,
       "max-concurrency": 1,
