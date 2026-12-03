@@ -119,7 +119,8 @@ After planning, write the final patch yourself. Do not delegate implementation.
 
 {IMPLEMENTATION_CONSTRAINTS}- Do not ask the user questions or request approval; continue autonomously.
 - After implementation and verification, end the turn with a text-only final response.
-  Summarize the changes and report the actual test results. Make zero tool calls in this response.
+  Summarize the changes and report the actual test results, including any required tests that failed or were not run.
+  Make zero tool calls in this final response.
   Do not run shell commands or create summary files to signal completion.
 """
 
