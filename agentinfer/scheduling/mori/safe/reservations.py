@@ -1,6 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
-"""Headroom that survives the earliest capacity-releasing completion order."""
+"""Choose age reservations and protect the capacity needed to fulfill them."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agentinfer.scheduling.domain import ProgramRef
+    from agentinfer.scheduling.mori.ledger import MoriLedger
+
+
+def age_holder(ledger: MoriLedger, threshold: float | None) -> ProgramRef | None:
+    """Keep or select the first eligible Program at the aging threshold."""
+    capacity = ledger.snapshot.total_kv_tokens
+    if threshold is None or capacity is None:
+        return None
+    state = ledger.factors.global_factors
+    if state.drain_holder is not None:
+        return state.drain_holder
+    now = ledger.snapshot.observed_at_monotonic_s
+    for ref, since in state.queued_since.items():
+        if now - since < threshold:
+            continue
+        if ref not in state.active and ledger.is_reasoning(ref) and ledger.safety_required(ref) <= capacity:
+            state.drain_holder = ref
+            return ref
+    return None
 
 
 def protected_backfill_room(room: int, holder: int, releases: tuple[int, ...]) -> int:

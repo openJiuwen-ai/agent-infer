@@ -22,7 +22,6 @@ from agentinfer.agentcache.mori.runtime.controller import (
 )
 from agentinfer.scheduling import runtime
 from agentinfer.scheduling.mori import MoriConfig
-from agentinfer.scheduling.mori_safe import MoriSafeConfig
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -700,7 +699,7 @@ class ReliefHost(RecordingHost):
 @pytest.mark.parametrize("running_peer", [False, True])
 def test_relief_keeps_pressure_fallback_after_long_wait(clock, running_peer):
     host = ReliefHost(1100, 50)
-    control = MoriProgramAdmissionController(host, MoriSafeConfig())
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
     if running_peer:
         assert submit(control, "running", "running", 1250)
     assert submit(control, "victim", "victim", 3000)
@@ -723,7 +722,7 @@ def test_relief_keeps_pressure_fallback_after_long_wait(clock, running_peer):
 @pytest.mark.parametrize("first_step,released", [(480, True), (700, False)])
 def test_relief_uses_original_first_step_budget(clock, first_step, released):
     host = ReliefHost(1000, 0, first_step=first_step)
-    control = MoriProgramAdmissionController(host, MoriSafeConfig())
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
     assert submit(control, "running", "running", 1500)
     assert submit(control, "victim", "victim", 1500)
     control.finish("victim", 300, 300, 0)
@@ -736,7 +735,7 @@ def test_relief_uses_original_first_step_budget(clock, first_step, released):
     assert bool(host.plans) == released
 
 
-@pytest.mark.parametrize("config", [MoriConfig(), MoriSafeConfig()], ids=["mori", "relief"])
+@pytest.mark.parametrize("config", [MoriConfig(), MoriConfig(policy="safe")], ids=["mori", "relief"])
 def test_relief_release_checks_waiters_immediately(clock, config):
     host = ReliefHost(300, 0)
     control = MoriProgramAdmissionController(host, config)
@@ -745,7 +744,7 @@ def test_relief_release_checks_waiters_immediately(clock, config):
     assert not pending
 
     assert control.release("resident")
-    assert bool(pending) == isinstance(config, MoriSafeConfig)
+    assert bool(pending) == config.relief_enabled
     control.tick()
     assert len(pending) == 1
     assert host.operations == [("resident", None), ("waiting", "interactive")]

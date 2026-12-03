@@ -13,7 +13,6 @@ from agentinfer.agentcache.mori.ipc import install_core_utility, native_finished
 from agentinfer.agentcache.mori.runtime.controller import MoriProgramAdmissionController
 from agentinfer.agentcache.mori.runtime.program_cache import HiRadixProgramCache
 from agentinfer.agentcache.mori.runtime.timer import install_mori_timer
-from agentinfer.scheduling.mori_safe.config import MoriSafeConfig
 
 
 class _MoriProgramAdmissionMixin:
@@ -29,8 +28,6 @@ class _MoriProgramAdmissionMixin:
             self.program_admission = MoriProgramAdmissionController.from_settings(
                 HiRadixProgramCache(tree), settings, backend_id
             )
-            program_config = self.program_admission.config
-            self.mori_safe_config = program_config if isinstance(program_config, MoriSafeConfig) else None
             tree.placement.current_ref = self.program_admission.runtime.registry.current_ref
             install_core_utility()
             install_mori_timer()

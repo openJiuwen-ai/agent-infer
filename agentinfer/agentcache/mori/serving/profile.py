@@ -14,7 +14,7 @@ from agentinfer.agentcache.entrypoints.cli.serve_profile import (
     ServeProfile,
     _coerce_additional_config,
 )
-from agentinfer.scheduling.mori_safe.config import parse_mori_program_config
+from agentinfer.scheduling.mori.config import parse_mori_program_config
 
 _MORI_BRIDGE = "agentinfer.agentcache.mori.runtime.bridge"
 _MORI_CONNECTOR = "agentinfer.agentcache.mori.engine.connector"

@@ -23,7 +23,6 @@ from vllm.v1.request import Request, RequestStatus
 from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
 from agentinfer.scheduling.domain import ProgramRef
-from agentinfer.scheduling.mori_safe import MoriSafeConfig
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -1008,7 +1007,6 @@ def test_native_reservation_still_permits_small_backfill(cache):
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 4
     scheduler.new_token_ratio = 0.7
-    scheduler.mori_safe_config = MoriSafeConfig(aging_threshold_s=30)
     scheduler.program_admission = SimpleNamespace(
         safe_reservation=lambda: (ProgramRef("holder", 0), 64),
         safe_drain_prerequisite=lambda ref: ref == ProgramRef("prerequisite", 0),

@@ -28,7 +28,6 @@ from agentinfer.agentcache.mori.engine.vllm_compat import (
     install_mori_request_preprocessing,
     mori_gpu_constructors,
 )
-from agentinfer.scheduling.mori_safe.config import MoriSafeConfig
 
 logger = init_logger("vllm.agentinfer.mori.scheduler")
 
@@ -69,7 +68,6 @@ class MoriScheduler(Scheduler):
     _previous_step_had_forward = False
     _rebind_confirmed_pages = False
     decision_trace = None
-    mori_safe_config: MoriSafeConfig | None = None
 
     def __init__(self, vllm_config, kv_cache_config, *args, **kwargs):
         async_enabled = isinstance(self, AsyncScheduler)
@@ -193,10 +191,9 @@ class MoriScheduler(Scheduler):
         return [request for _, _, request in ranked]
 
     def _safe_reservation(self):
-        if self.mori_safe_config is not None:
-            admission = getattr(self, "program_admission", None)
-            if admission is not None:
-                return admission.safe_reservation()
+        admission = getattr(self, "program_admission", None)
+        if admission is not None:
+            return admission.safe_reservation()
         return None, 0
 
     def _ready(self, request) -> bool:

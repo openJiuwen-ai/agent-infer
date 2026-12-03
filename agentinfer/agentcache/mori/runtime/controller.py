@@ -22,8 +22,7 @@ from agentinfer.scheduling.backend import BackendInfo, BackendPoolInfo, DpRankIn
 from agentinfer.scheduling.domain import ProgramRef
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping
 from agentinfer.scheduling.mori import MoriConfig, build_mori_strategy
-from agentinfer.scheduling.mori_safe import MoriSafeConfig, build_mori_safe_strategy
-from agentinfer.scheduling.mori_safe.config import parse_mori_program_config
+from agentinfer.scheduling.mori.config import parse_mori_program_config
 from agentinfer.scheduling.runtime import ProgramScheduler
 from agentinfer.scheduling.transitions import ProgramPlacement, TransitionKind, TransitionRequest
 
@@ -100,16 +99,13 @@ class MoriProgramAdmissionController:
         self._admitted: dict[str, None] = {}
         self.observation = cache.observe_backend()
         self._backend = self._backend_pool()
-        self.safe = isinstance(config, MoriSafeConfig)
-        components = (
-            build_mori_safe_strategy(config) if isinstance(config, MoriSafeConfig) else build_mori_strategy(config)
-        )
+        components = build_mori_strategy(config)
         self.runtime = ProgramScheduler(
             components.strategy,
             components.initial_factors,
             self._backend,
             on_transition=self._on_transition,
-            on_atomic_transition=self._on_atomic_transition if self.safe else None,
+            on_atomic_transition=self._on_atomic_transition if config.relief_enabled else None,
         )
 
     @classmethod
@@ -180,7 +176,7 @@ class MoriProgramAdmissionController:
         if group is None:
             waiting: dict[str, tuple[Request, Callable[[Request], None]]] = {}
             estimates = ()
-            if self.safe:
+            if self.config.relief_enabled:
                 estimates = (("mori_safe_first_step_tokens", self.cache.first_step_tokens(request)),)
             admitted = self.runtime.on_request_arrival(
                 attempt,
@@ -304,7 +300,7 @@ class MoriProgramAdmissionController:
         for attempt, group in self._attempts.items():
             if group.program == ref and not group.admitted:
                 self._cancel_waiting(attempt, group)
-        if self.safe:
+        if self.config.relief_enabled:
             self.tick()
         else:
             self._flush_and_publish()
@@ -313,7 +309,7 @@ class MoriProgramAdmissionController:
     def safe_reservation(self) -> tuple[ProgramRef | None, int]:
         factors = self.runtime.strategy_factors.global_factors
         holder = factors.drain_holder
-        return holder, factors.first_step_tokens.get(holder, 0)
+        return (holder, factors.first_step_tokens.get(holder, 0)) if holder is not None else (None, 0)
 
     def safe_drain_prerequisite(self, ref: ProgramRef | None) -> bool:
         factors = self.runtime.strategy_factors
@@ -321,7 +317,7 @@ class MoriProgramAdmissionController:
         return program is not None and ref in factors.global_factors.active and program.future_credit is not None
 
     def native_first_step(self, ref: ProgramRef | None) -> None:
-        if self.safe and ref is not None:
+        if self.config.aging_threshold_s is not None and ref is not None:
             self.runtime.strategy.native_first_step(self.runtime.strategy_factors, ref)
 
     def _on_atomic_transition(self, requests: tuple[TransitionRequest, ...]) -> bool:

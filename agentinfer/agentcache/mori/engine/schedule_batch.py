@@ -103,9 +103,8 @@ class ScheduleBatch:
                 continue
             source = queue if queue_for_request is None else queue_for_request(request)
             accepted = self._admit(source, request, min(limit, token_caps[request.request_id]))
-            safe = getattr(owner, "mori_safe_config", None) is not None
             if accepted is None:
-                if safe and owner._safe_reservation()[0] is not None:
+                if owner._safe_reservation()[0] is not None:
                     continue
                 break
             limit -= accepted
@@ -194,7 +193,7 @@ class ScheduleBatch:
         request.status = RequestStatus.RUNNING
         if computed + scheduled < request.num_tokens:
             owner._inflight_prefills.add(request)
-        if scheduled and getattr(owner, "mori_safe_config", None) is not None:
+        if scheduled:
             admission = getattr(owner, "program_admission", None)
             if admission is not None:
                 admission.native_first_step(request_program(request))
