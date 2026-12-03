@@ -127,6 +127,10 @@ steps:
         env:
           HARBOR_EXECUTABLE: /opt/agentbench/harbor-venv/bin/harbor
           AGENTBENCH_JIUWENSWARM_RUNTIME: /tmp/agentbench-terminalbench-runtime
+          # uv does not inherit pip's index settings. Avoid direct PyPI wheel downloads.
+          UV_DEFAULT_INDEX: https://mirrors.huaweicloud.com/repository/pypi/simple/
+          UV_HTTP_TIMEOUT: "60"
+          UV_NO_PROGRESS: "1"
         plugins:
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
@@ -138,6 +142,9 @@ steps:
                 - HF_TOKEN
                 - HARBOR_EXECUTABLE
                 - AGENTBENCH_JIUWENSWARM_RUNTIME
+                - UV_DEFAULT_INDEX
+                - UV_HTTP_TIMEOUT
+                - UV_NO_PROGRESS
         artifact_paths:
           - "tests/run/acc/terminalbench-*/pytest.log"
           - "tests/run/acc/terminalbench-*/vllm-logs/*.log"
