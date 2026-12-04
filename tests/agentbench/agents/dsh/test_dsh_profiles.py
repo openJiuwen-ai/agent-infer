@@ -78,6 +78,15 @@ def test_plan_subagent_profile_requires_read_only_exploration() -> None:
     assert "toolFilter:" not in profile.policy_patch
 
 
+def test_plan_subagent_profile_requires_text_only_completion() -> None:
+    prompt = " ".join(get_profile("plan-subagent").build_prompt(_task()).split())
+
+    assert "end the turn with a text-only final response" in prompt
+    assert "report the actual test results, including any required tests that failed or were not run" in prompt
+    assert "Make zero tool calls in this final response" in prompt
+    assert "Do not run shell commands or create summary files to signal completion" in prompt
+
+
 def test_unknown_profile_is_rejected() -> None:
     with pytest.raises(ValueError, match="profile"):
         get_profile("unknown")

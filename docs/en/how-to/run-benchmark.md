@@ -345,6 +345,8 @@ The `single` profile runs without plan mode and omits `exit_plan_mode` from the 
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
+After implementation and verification, the lead reports the changes and test results (including any required tests
+that failed or were not run) in a text-only final response without calling tools.
 
 The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
 A fourth identical read within the last eight tool calls
