@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 """MORI budget derived from Program estimates and effective host capacities."""
 
-from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -46,18 +45,21 @@ class MoriLedger:
     def is_reasoning(self, ref: ProgramRef) -> bool:
         return self.snapshot.program(ref).status is ProgramStatus.REASONING
 
-    def _eligible_shared(self, ref: ProgramRef, now: float) -> bool:
-        acting_since = self.factors.for_program(ref).acting_since
-        return self.is_reasoning(ref) or (
-            acting_since is not None and now - acting_since < SHARED_PREFIX_ACTIVE_WINDOW_SECONDS
-        )
+    def _shared_group(self, ref: ProgramRef, now: float) -> str | None:
+        program = self.factors.for_program(ref)
+        if self.snapshot.program(ref).status is ProgramStatus.REASONING or (
+            program.acting_since is not None and now - program.acting_since < SHARED_PREFIX_ACTIVE_WINDOW_SECONDS
+        ):
+            return program.prefix_group
+        return None
 
-    def _shared_groups(self, now: float) -> Counter[str]:
-        return Counter(
-            self.factors.for_program(ref).prefix_group
-            for ref in self.factors.global_factors.active
-            if self._eligible_shared(ref, now)
-        )
+    def _shared_groups(self, now: float) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for ref in self.factors.global_factors.active:
+            group = self._shared_group(ref, now)
+            if group is not None:
+                counts[group] = counts.get(group, 0) + 1
+        return counts
 
     def update_shared_prefix(self, now: float) -> None:
         """Port ThunderAgent shared_prefix_tokens using a Runtime clock sample."""
@@ -72,8 +74,8 @@ class MoriLedger:
         credit = 0
         for ref in victims:
             credit += self.required(ref)
-            if self._eligible_shared(ref, now):
-                group = self.factors.for_program(ref).prefix_group
+            group = self._shared_group(ref, now)
+            if group is not None:
                 if groups[group] > 1:
                     credit -= state.prefix_lengths.get(group, 0)
                 groups[group] -= 1
