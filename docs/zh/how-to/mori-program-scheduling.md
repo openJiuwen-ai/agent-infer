@@ -30,7 +30,8 @@ vllm serve "$MODEL" --agentinfer --agentinfer-strategy mori \
 `sglang_unseeded_chat` 同时启用文本归一化、忽略请求 seed 并默认开启联合采样。
 可通过 `agentcache.mori.joint_flashinfer_sampling` 单独开启或关闭 FlashInfer 的联合 top-k/top-p 过滤。
 逐层 H2D 通过 connector 的 `mori_layerwise_loads` 配置；分阶段选择 attention backend 可通过
-`--worker-cls agentinfer.agentcache.mori.attention.MORIFlashAttentionPrefillWorker` 显式启用。
+`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker` 显式启用。
+如保存的启动命令使用了该 worker 的旧模块路径，请更新为上述路径。
 服务自动启动 Core 调度时钟。可以通过 `additional_config.agentcache.mori.interval_seconds` 设置间隔，默认 5 秒。
 
 ## 和 ThunderAgent 的对应关系
@@ -81,3 +82,19 @@ adapter 应允许按同一 Program 代次重放操作。
 再读 `extra_body.program_id`，跳过 null 和空白值。Chat 缺省使用 `default`；
 释放必须显式给出 ID，包括释放默认 Program 时的 `{"program_id":"default"}`。
 同代 Program 有并发请求时，最后一个请求完成后才转为 ACTING。
+
+## 压力缓解与账龄预约
+
+启动命令继续使用 `--agentinfer-strategy mori`。Program 策略默认启用
+`safe`，账龄预约默认关闭，等价配置如下。
+
+```json
+{"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
+```
+
+把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。预约保留到原生
+调度器提交首个计算步。设置 `"policy":"mori"` 可切回原 MORI 策略。
+
+`safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
+如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。
+放置成功后才派发请求，成功释放 Program 后立即再做一次调度检查。

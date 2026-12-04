@@ -75,6 +75,27 @@ class MoriProgramRegistry:
         if (ref := self.register(program)) is not None:
             self._classes[ref] = PROGRAM_TYPES[program_type]
 
+    def mark_atomic(self, operations: tuple[tuple[ProgramRef, str], ...]) -> None:
+        """Apply owner-thread marks together, restoring the touched generations on error."""
+        if self.current_ref is None or any(self.current_ref(ref.program_id) != ref for ref, _ in operations):
+            raise ValueError("stale MORI placement generation")
+        owners = {ref.program_id: self._programs.get(ref.program_id) for ref, _ in operations}
+        prior = set(owners.values()) | {ref for ref, _ in operations}
+        classes = {ref: self._classes[ref] for ref in prior if ref in self._classes}
+        try:
+            for ref, placement in operations:
+                self.mark(ref, placement)
+        except Exception:
+            for pid, ref in owners.items():
+                if ref is None:
+                    self._programs.pop(pid, None)
+                else:
+                    self._programs[pid] = ref
+            for ref in prior:
+                self._classes.pop(ref, None)
+            self._classes.update(classes)
+            raise
+
     def release(self, program: str | ProgramRef) -> None:
         pid = program if isinstance(program, str) else program.program_id
         ref = self._programs.get(pid)

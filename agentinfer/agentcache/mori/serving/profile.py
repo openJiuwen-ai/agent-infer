@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import math
 from argparse import Namespace
 from contextlib import contextmanager
 from dataclasses import replace
@@ -15,10 +14,11 @@ from agentinfer.agentcache.entrypoints.cli.serve_profile import (
     ServeProfile,
     _coerce_additional_config,
 )
+from agentinfer.scheduling.mori.config import parse_mori_program_config
 
-_MORI_BRIDGE = "agentinfer.agentcache.mori.bridge"
-_MORI_CONNECTOR = "agentinfer.agentcache.mori.connector"
-_MORI_MIDDLEWARE = "agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware"
+_MORI_BRIDGE = "agentinfer.agentcache.mori.runtime.bridge"
+_MORI_CONNECTOR = "agentinfer.agentcache.mori.engine.connector"
+_MORI_MIDDLEWARE = "agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"
 
 
 def _settings(namespace: Namespace) -> tuple[dict, dict]:
@@ -33,8 +33,12 @@ def _settings(namespace: Namespace) -> tuple[dict, dict]:
 
 @contextmanager
 def embedded_runtime():
-    from agentinfer.agentcache.mori.api import mori_parsed_request_body
-    from agentinfer.agentcache.mori.vllm_compat import MoriVllmABIError, mori_text_detokenizer, require_mori_engine_abi
+    from agentinfer.agentcache.mori.engine.vllm_compat import (
+        MoriVllmABIError,
+        mori_text_detokenizer,
+        require_mori_engine_abi,
+    )
+    from agentinfer.agentcache.mori.serving.api import mori_parsed_request_body
 
     try:
         require_mori_engine_abi()
@@ -66,6 +70,8 @@ def configure_embedded(namespace: Namespace) -> ServeProfile:
     supported = {
         "interval_seconds",
         "scheduler_interval",
+        "policy",
+        "aging_threshold_s",
         "joint_flashinfer_sampling",
         "sglang_unseeded_chat",
         "sglang_text_chat",
@@ -76,9 +82,15 @@ def configure_embedded(namespace: Namespace) -> ServeProfile:
     for key in ("joint_flashinfer_sampling", "sglang_unseeded_chat", "sglang_text_chat"):
         if key in settings and type(settings[key]) is not bool:
             raise AgentInferServeError(f"agentcache.mori.{key} must be a boolean")
-    interval = settings.get("interval_seconds", settings.get("scheduler_interval", 5))
-    if type(interval) not in (float, int) or not math.isfinite(interval) or interval <= 0:
-        raise AgentInferServeError("agentcache.mori.interval_seconds must be positive and finite")
+    program_options = {
+        "interval_seconds": settings.get("interval_seconds", settings.get("scheduler_interval", 5)),
+        "policy": settings.get("policy", "safe"),
+        "aging_threshold_s": settings.get("aging_threshold_s"),
+    }
+    try:
+        parse_mori_program_config(program_options)
+    except ValueError as exc:
+        raise AgentInferServeError(str(exc)) from exc
     _configure_kv(namespace)
     # vLLM exposes this parsed Namespace to its API workers as app.state.args.
     namespace.agentinfer_mori_chat_mode = next(
@@ -91,11 +103,11 @@ def configure_embedded(namespace: Namespace) -> ServeProfile:
     # vLLM installs --middleware entries in order; the last wraps the response wire.
     if _MORI_MIDDLEWARE in (getattr(namespace, "middleware", None) or ()):
         namespace.middleware = [name for name in namespace.middleware if name != _MORI_MIDDLEWARE]
-    # The Program scheduler consumes only the scheduling interval.
+    # The EngineCore Program controller consumes these normalized options.
     agentcache = {
         **agentcache,
         "strategy": "mori",
-        "mori": {"interval_seconds": interval},
+        "mori": program_options,
     }
     config = _coerce_additional_config(namespace.additional_config)
     namespace.additional_config = {**config, "agentcache": agentcache}

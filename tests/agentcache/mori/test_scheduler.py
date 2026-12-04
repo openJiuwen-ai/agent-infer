@@ -20,8 +20,9 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-from agentinfer.agentcache.mori.scheduler import PrefillBatch
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
+from agentinfer.scheduling.domain import ProgramRef
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -202,7 +203,7 @@ def test_lpm_order_persists_when_preselection_admits_nothing(cache, step_without
 def test_full_prefill_batch_retries_after_a_running_request_leaves(
     cache, monkeypatch, step_without_worker, commit_decode
 ):
-    from agentinfer.agentcache.mori.schedule_batch import ScheduleBatch
+    from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
 
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
@@ -301,7 +302,7 @@ def test_prefill_retouches_prefixes_in_ranked_order(cache):
 
 @pytest.mark.parametrize("failed", [False, True])
 def test_waiter_restores_dram_when_prior_chunk_exhausts_prefill_budget(cache, native_load, monkeypatch, failed):
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     offload, host = native_load
     (ancestor,) = insert(cache, (1,))
@@ -564,8 +565,8 @@ def test_decode_advances_only_private_peers_until_native_fence_retires(text_sche
     import torch
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
 
-    from agentinfer.agentcache.mori.hiradix import HiRadix
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     spec = FullAttentionSpec(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
     config = KVCacheConfig(16, [], [KVCacheGroupSpec(["layer"], spec)])
@@ -998,3 +999,73 @@ def test_waiters_respect_worker_lora_slots(text_scheduler, resident):
     assert output.num_scheduled_tokens == {"deferred": 6}
     LRUCacheWorkerLoRAManager._apply_adapters(worker, {req.lora_request for req in output.scheduled_new_reqs})
     assert activated == [first, second]
+
+
+@pytest.mark.parametrize("holder", [False, True])
+@pytest.mark.parametrize("prefix_hit", [False, True])
+def test_only_holder_can_use_exact_prefill_capacity(cache, text_scheduler, holder, prefix_hit):
+    scheduler = text_scheduler
+    if prefix_hit:
+        insert(cache, (1,))
+    room = cache.device.pool.get_num_free_blocks() * cache.page_size
+    # Both requests exactly fill capacity, including a new prefix pin if present.
+    request = _request("waiting", (1, 2), room if holder else room - 1, max_tokens=1)
+    ref = ProgramRef("holder", 0)
+    request._mori_program_ref = ref
+    if holder:
+        scheduler.program_admission = SimpleNamespace(
+            safe_reservation=lambda: (ref, room), safe_drain_prerequisite=lambda _: False
+        )
+    batch = scheduler._prefer_prefill([], [], [request], [])
+    assert batch.waiting == ([request] if holder else [])
+
+
+def test_async_holder_notifies_first_step_only_when_compute_is_scheduled(text_scheduler):
+    scheduler = text_scheduler
+    del scheduler._handle_blocked_waiting_request  # Use vLLM's native remote-KV acknowledgement.
+    scheduler.current_step = 0
+    scheduler.finished_recving_kv_req_ids = set()
+    scheduler.failed_recving_kv_req_ids = set()
+    scheduler.prefix_replay_tokens = 0
+    scheduler.kv_cache_manager.new_step_starts = lambda: None
+    scheduler.kv_cache_manager.cache_blocks = lambda *_: None
+    scheduler.connector.get_num_new_matched_tokens = lambda *_: (16, True)
+
+    holder = ProgramRef("holder", 0)
+    notifications = []
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (holder, 32),
+        safe_drain_prerequisite=lambda _: False,
+        native_first_step=notifications.append,
+    )
+    request = _request("load", (1,), 17)
+    request._mori_program_ref = holder
+    scheduler.requests[request.request_id] = request
+    scheduler.waiting.add_request(request)
+
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert request.status == RequestStatus.WAITING_FOR_REMOTE_KVS
+    assert list(scheduler.kv_holding_waiting) == [request]
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert not notifications
+
+    scheduler.finished_recving_kv_req_ids.add(request.request_id)
+    assert scheduler.schedule().num_scheduled_tokens == {request.request_id: 1}
+    assert notifications == [holder]
+
+
+def test_native_reservation_still_permits_small_backfill(cache):
+    scheduler = make_scheduler()
+    scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
+    scheduler.max_num_scheduled_tokens = 128
+    scheduler.max_num_active_reqs = 4
+    scheduler.new_token_ratio = 0.7
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (ProgramRef("holder", 0), 64),
+        safe_drain_prerequisite=lambda ref: ref == ProgramRef("prerequisite", 0),
+    )
+    large, small = _request("large", (), 80), _request("small", (), 16)
+    assert scheduler._prefer_prefill([], [], [large, small], [], ranked=[large, small]).waiting == [small]
+    scheduler.max_num_active_reqs = 1
+    large._mori_program_ref = ProgramRef("prerequisite", 0)
+    assert scheduler._prefer_prefill([], [], [small, large], [], ranked=[small, large]).waiting == [large]

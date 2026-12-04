@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from vllm.logger import init_logger
 
-from agentinfer.agentcache.mori.programs import CacheClass, MoriProgramRegistry
+from agentinfer.agentcache.mori.engine.kv.programs import CacheClass, MoriProgramRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
     from vllm.v1.kv_cache_interface import KVCacheConfig
     from vllm.v1.request import Request
 
-    from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-    from agentinfer.agentcache.mori.offload import MoriHiCacheController
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
     from agentinfer.scheduling.domain import ProgramRef
 
 
@@ -81,6 +81,7 @@ class HiRadix:
         self.issued_load_destinations: set[int] = set()
         self.prefill_host_sources: frozenset[int] = frozenset()
         self.native_schedule_active = False
+        self.forced_cold_programs: set[ProgramRef] = set()
         self._prepared_hbm_matches: dict[str, list[KVCacheBlock]] = {}
         # Canonical HBM hits already pinned in the native request block table.
         self.attached_hbm_prefixes: dict[str, int] = {}
@@ -96,8 +97,8 @@ class HiRadix:
         cpu_capacity_per_rank: int,
     ) -> HiRadix:
         """Create the CPU controller and share its single physical pool."""
-        from agentinfer.agentcache.mori.offload import MoriHiCacheController
-        from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+        from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
+        from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
         with mori_block_pool_constructor():
             controller = MoriHiCacheController(
@@ -187,6 +188,7 @@ class HiRadix:
             key = pool.blocks[block_id].block_hash
             if (
                 not page.host
+                and not self._cold_page(page)
                 and page.device.keys() <= victims
                 and key is not None
                 and not controller.writeback_inflight(block_id)
@@ -213,6 +215,8 @@ class HiRadix:
             if block_id in staged_ids:
                 continue
             page = self.device.by_id[block_id]
+            if not skip and page.children and not page.host and len(page.device) == 1 and self._cold_page(page):
+                self._discard_cold_host_descendants(page, protected_host)
             if not skip and (page.host or len(page.device) > 1 or not page.children):
                 pool.evict_blocks({block_id})
             else:
@@ -220,6 +224,31 @@ class HiRadix:
         if skip and by_page and not destinations:
             logger.info_once("MORI keeps an HBM edge because its writeback could not reserve enough Host pages")
         return staged, skip
+
+    def _cold_page(self, page: RadixNode) -> bool:
+        return (
+            page.program in self.forced_cold_programs
+            and not page.shared
+            and page.program is not None
+            and self.placement.type_for_id(page.program) is CacheClass.INACTIVE
+        )
+
+    def _discard_cold_host_descendants(self, ancestor: RadixNode, protected: frozenset[int]) -> None:
+        """Drop a cold suffix only if every descendant can be safely retired."""
+        stack = list(ancestor.children.values())
+        victims = []
+        while stack:
+            page = stack.pop()
+            if (
+                not self._cold_page(page)
+                or page.device
+                or page in self._loading
+                or any(block not in self.host.ready or block in protected for block in page.host)
+            ):
+                return
+            victims.extend(page.host)
+            stack.extend(page.children.values())
+        self.host.pool.evict_blocks(set(victims))
 
     def _reserve_host_pages(self, count: int, protected: frozenset[int]) -> list[KVCacheBlock]:
         if count == 0:

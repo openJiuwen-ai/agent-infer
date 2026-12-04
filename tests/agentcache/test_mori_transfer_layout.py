@@ -17,7 +17,7 @@ import torch
 from vllm.v1.simple_kv_offload import cuda_mem_ops
 from vllm.v1.simple_kv_offload.metadata import SimpleCPUOffloadMetadata
 
-from agentinfer.agentcache.mori import connector as mori
+from agentinfer.agentcache.mori.engine import connector as mori
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu")
@@ -54,7 +54,7 @@ def _bind_layerwise_worker(monkeypatch, source, destination, stream, *, cuda=Tru
 
 @pytest.mark.parametrize(("use_v2", "layerwise"), [(True, True), (False, True), (True, False)])
 def test_registered_layers_select_v2_graph_dispatch(monkeypatch, use_v2, layerwise):
-    from agentinfer.agentcache.mori import vllm_compat
+    from agentinfer.agentcache.mori.engine import vllm_compat
 
     install = Mock()
     monkeypatch.setattr(vllm_compat, "install_mori_layerwise_graph_dispatch", install)

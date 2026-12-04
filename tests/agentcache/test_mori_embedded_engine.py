@@ -18,14 +18,14 @@ from vllm.v1.engine import EngineCoreEventType, EngineCoreRequestType
 from vllm.v1.engine.core import EngineCore, EngineCoreProc
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.admission import InvalidMoriAdmission, ProgramOperation
-from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-from agentinfer.agentcache.mori.bridge import MoriAsyncSchedulerBridge, MoriSyncSchedulerBridge
-from agentinfer.agentcache.mori.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.kv.programs import PROGRAM_ARG, CacheClass, request_program
+from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler
 from agentinfer.agentcache.mori.ipc import ATTEMPT_ARG, CHILD_COUNT_ARG, CONTEXT_CHARS_ARG, PREFIX_ARG, UTILITY_METHOD
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-from agentinfer.agentcache.mori.programs import PROGRAM_ARG, CacheClass, request_program
-from agentinfer.agentcache.mori.scheduler import MoriScheduler
+from agentinfer.agentcache.mori.runtime.bridge import MoriAsyncSchedulerBridge, MoriSyncSchedulerBridge
+from agentinfer.agentcache.mori.runtime.controller import InvalidMoriAdmission, ProgramOperation
 from agentinfer.scheduling import runtime
 from agentinfer.scheduling.transitions import ProgramPlacement
 from tests.helpers.marks import test_marks
@@ -58,7 +58,8 @@ def scheduler(request, monkeypatch):
 
     monkeypatch.setattr(MoriScheduler, "__init__", initialize_engine)
     return request.param(
-        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori"}}), SimpleNamespace(num_blocks=9999)
+        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori", "mori": {"policy": "mori"}}}),
+        SimpleNamespace(num_blocks=9999),
     )
 
 
@@ -179,7 +180,7 @@ def test_periodic_placement_and_retained_abort_use_real_pool_capacity(scheduler,
     core = SimpleNamespace(scheduler=scheduler)
     clock = SimpleNamespace(now=1.0)
     monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr("agentinfer.agentcache.mori.bridge.monotonic", lambda: clock.now)
+    monkeypatch.setattr("agentinfer.agentcache.mori.runtime.bridge.monotonic", lambda: clock.now)
     scheduler.log_stats = True
     config = EngineCore.agentinfer_mori_diagnostics(core, "metrics")["backends"]["vllm-local"]["cache_config"]
     assert config == {"total_tokens_capacity": 300, "cpu_total_tokens_capacity": 160}

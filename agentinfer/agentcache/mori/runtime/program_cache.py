@@ -2,14 +2,24 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 """EngineCore-local Program cache operations on the scheduler's two HiRadix tiers."""
 
-from agentinfer.agentcache.mori.admission import BackendObservation, ProgramOperation
-from agentinfer.agentcache.mori.hiradix import HiRadix
+from vllm.utils.math_utils import round_up
+
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.runtime.controller import BackendObservation, ProgramOperation
 from agentinfer.scheduling.domain import ProgramRef
 
 
 class HiRadixProgramCache:
     def __init__(self, tree: HiRadix):
         self.tree = tree
+
+    def first_step_tokens(self, request) -> int:
+        tree = self.tree
+        device, _ = tree.request_match(request, touch=False)
+        # A pinned shared hit does not consume another free page. Charge
+        # evictable hits again because admitting this request pins them.
+        pinned = sum(block.ref_cnt > 0 for block in device)
+        return round_up(request.num_prompt_tokens, tree.page_size) - pinned * tree.page_size
 
     def observe_backend(self) -> BackendObservation:
         tree = self.tree
@@ -27,6 +37,20 @@ class HiRadixProgramCache:
                 placement.release(operation.program)
             else:
                 placement.mark(operation.program, operation.placement.value)
+            self.tree.forced_cold_programs.discard(operation.program)
+
+    def apply_program_ops_atomic(self, operations: tuple[ProgramOperation, ...]) -> None:
+        marks = []
+        for operation in operations:
+            if operation.placement is None:
+                raise ValueError("Atomic MORI placement cannot include a release")
+            marks.append((operation.program, operation.placement.value))
+        self.tree.placement.mark_atomic(tuple(marks))
+        for operation in operations:
+            if operation.force_cold:
+                self.tree.forced_cold_programs.add(operation.program)
+            else:
+                self.tree.forced_cold_programs.discard(operation.program)
 
     def snapshot(self) -> dict:
         """Inspect physical page ownership on demand, outside the scheduling hot path."""
