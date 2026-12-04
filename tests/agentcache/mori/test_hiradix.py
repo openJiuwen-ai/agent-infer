@@ -318,6 +318,22 @@ def test_atomic_placement_undoes_earlier_warm_mark(cache, monkeypatch):
     assert not cache.forced_cold_programs
 
 
+def test_atomic_placement_rejects_mixed_release_before_marking(cache):
+    victim, other = ProgramRef("victim", 0), ProgramRef("other", 0)
+    cache.placement.current_ref = {ref.program_id: ref for ref in (victim, other)}.get
+    cache.placement.mark(victim, "interactive")
+    cache.placement.mark(other, "async")
+    before = cache.placement.placements()
+
+    with pytest.raises(ValueError, match="cannot include a release"):
+        HiRadixProgramCache(cache).apply_program_ops_atomic(
+            (ProgramOperation(victim, ProgramPlacement.INACTIVE, True), ProgramOperation(other, None))
+        )
+
+    assert cache.placement.placements() == before
+    assert not cache.forced_cold_programs
+
+
 def test_relief_first_step_credits_only_pinned_hbm_hits(cache):
     first, second = insert(cache, (1, 2))
     cache.device.pool.touch([first])

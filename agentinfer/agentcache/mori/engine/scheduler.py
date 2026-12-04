@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from operator import le, lt
 from time import monotonic
 
 from vllm.logger import init_logger
@@ -302,9 +303,10 @@ class MoriScheduler(Scheduler):
             output = min(max(request.max_tokens - request.num_output_tokens, 0), _MAX_NEW_TOKENS)
             # A drain reserves its first compute rather than speculative
             # output growth. The native allocator still checks full ISL.
-            demand = remaining if holder_request else remaining + output
-            need = round_up(demand, page) if holder_request else demand
-            if need > available if holder_request else need >= available:
+            need = round_up(remaining, page) if holder_request else remaining + output
+            # Only the holder may consume the last token of available capacity.
+            fits = le if holder_request else lt
+            if not fits(need, available):
                 if bypass:
                     continue
                 batch.full = bool(decode or batch.tokens)
@@ -319,7 +321,7 @@ class MoriScheduler(Scheduler):
             }
             pinned = len(new_pins) * page
             room = available - pinned
-            if need > room if holder_request else need >= room:
+            if not fits(need, room):
                 if bypass:
                     continue
                 batch.full = bool(decode or batch.tokens)

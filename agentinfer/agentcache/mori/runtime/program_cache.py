@@ -40,7 +40,12 @@ class HiRadixProgramCache:
             self.tree.forced_cold_programs.discard(operation.program)
 
     def apply_program_ops_atomic(self, operations: tuple[ProgramOperation, ...]) -> None:
-        self.tree.placement.mark_atomic(tuple((op.program, op.placement.value) for op in operations))
+        marks = []
+        for operation in operations:
+            if operation.placement is None:
+                raise ValueError("Atomic MORI placement cannot include a release")
+            marks.append((operation.program, operation.placement.value))
+        self.tree.placement.mark_atomic(tuple(marks))
         for operation in operations:
             if operation.force_cold:
                 self.tree.forced_cold_programs.add(operation.program)

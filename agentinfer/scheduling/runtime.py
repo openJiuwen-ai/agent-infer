@@ -69,7 +69,12 @@ class _RequestBinding:
 
 
 class ProgramScheduler(Generic[RetainedRequestT, StrategyGlobalFactorsT, StrategyProgramFactorsT]):
-    """Scheduler-owned RequestPool, Program runtime, and strategy execution boundary."""
+    """Scheduler-owned RequestPool, Program runtime, and strategy execution boundary.
+
+    An atomic placement callback returns True after committing the whole batch.
+    On a recoverable failure the host rolls back its changes and returns False
+    so the runtime can reject the plan before publishing any transition.
+    """
 
     def __init__(
         self,

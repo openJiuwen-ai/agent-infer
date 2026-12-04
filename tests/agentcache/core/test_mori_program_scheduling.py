@@ -719,6 +719,31 @@ def test_relief_keeps_pressure_fallback_after_long_wait(clock, running_peer):
     assert [operation.force_cold for operation in host.plans[0]] == [True, False]
 
 
+def test_rejected_atomic_plan_keeps_waiter_for_retry(clock, monkeypatch):
+    host = ReliefHost(1100, 50)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
+    assert submit(control, "victim", "victim", 3000)
+    waiting = submit(control, "waiting", "waiting", 3100)
+    before = list(host.operations)
+
+    def fail_placement(_operations):
+        raise ValueError("injected cache rejection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "apply_program_ops_atomic", fail_placement)
+        control.finish("victim", 600, 600, 0)
+
+    state = control.runtime.strategy_factors.global_factors
+    assert state.atomic_rejections > 0
+    assert control.runtime.registry.current_ref("victim") in state.active
+    assert control.runtime.registry.current_ref("waiting") in state.waiting
+    assert host.operations == before and not waiting
+
+    control.tick()
+    assert len(waiting) == 1
+    assert host.operations[-2:] == [("victim", "inactive"), ("waiting", "interactive")]
+
+
 @pytest.mark.parametrize("first_step,released", [(480, True), (700, False)])
 def test_relief_uses_original_first_step_budget(clock, first_step, released):
     host = ReliefHost(1000, 0, first_step=first_step)

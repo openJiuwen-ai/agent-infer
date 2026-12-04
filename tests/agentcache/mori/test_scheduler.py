@@ -1001,6 +1001,59 @@ def test_waiters_respect_worker_lora_slots(text_scheduler, resident):
     assert activated == [first, second]
 
 
+@pytest.mark.parametrize("holder", [False, True])
+@pytest.mark.parametrize("prefix_hit", [False, True])
+def test_only_holder_can_use_exact_prefill_capacity(cache, text_scheduler, holder, prefix_hit):
+    scheduler = text_scheduler
+    if prefix_hit:
+        insert(cache, (1,))
+    room = cache.device.pool.get_num_free_blocks() * cache.page_size
+    # Both requests exactly fill capacity, including a new prefix pin if present.
+    request = _request("waiting", (1, 2), room if holder else room - 1, max_tokens=1)
+    ref = ProgramRef("holder", 0)
+    request._mori_program_ref = ref
+    if holder:
+        scheduler.program_admission = SimpleNamespace(
+            safe_reservation=lambda: (ref, room), safe_drain_prerequisite=lambda _: False
+        )
+    batch = scheduler._prefer_prefill([], [], [request], [])
+    assert batch.waiting == ([request] if holder else [])
+
+
+def test_async_holder_notifies_first_step_only_when_compute_is_scheduled(text_scheduler):
+    scheduler = text_scheduler
+    del scheduler._handle_blocked_waiting_request  # Use vLLM's native remote-KV acknowledgement.
+    scheduler.current_step = 0
+    scheduler.finished_recving_kv_req_ids = set()
+    scheduler.failed_recving_kv_req_ids = set()
+    scheduler.prefix_replay_tokens = 0
+    scheduler.kv_cache_manager.new_step_starts = lambda: None
+    scheduler.kv_cache_manager.cache_blocks = lambda *_: None
+    scheduler.connector.get_num_new_matched_tokens = lambda *_: (16, True)
+
+    holder = ProgramRef("holder", 0)
+    notifications = []
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (holder, 32),
+        safe_drain_prerequisite=lambda _: False,
+        native_first_step=notifications.append,
+    )
+    request = _request("load", (1,), 17)
+    request._mori_program_ref = holder
+    scheduler.requests[request.request_id] = request
+    scheduler.waiting.add_request(request)
+
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert request.status == RequestStatus.WAITING_FOR_REMOTE_KVS
+    assert list(scheduler.kv_holding_waiting) == [request]
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert not notifications
+
+    scheduler.finished_recving_kv_req_ids.add(request.request_id)
+    assert scheduler.schedule().num_scheduled_tokens == {request.request_id: 1}
+    assert notifications == [holder]
+
+
 def test_native_reservation_still_permits_small_backfill(cache):
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
