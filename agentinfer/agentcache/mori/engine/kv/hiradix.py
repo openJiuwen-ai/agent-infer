@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from vllm.logger import init_logger
 
-from agentinfer.agentcache.mori.programs import CacheClass, MoriProgramRegistry
+from agentinfer.agentcache.mori.engine.kv.programs import CacheClass, MoriProgramRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
     from vllm.v1.kv_cache_interface import KVCacheConfig
     from vllm.v1.request import Request
 
-    from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-    from agentinfer.agentcache.mori.offload import MoriHiCacheController
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
     from agentinfer.scheduling.domain import ProgramRef
 
 
@@ -96,8 +96,8 @@ class HiRadix:
         cpu_capacity_per_rank: int,
     ) -> HiRadix:
         """Create the CPU controller and share its single physical pool."""
-        from agentinfer.agentcache.mori.offload import MoriHiCacheController
-        from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+        from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
+        from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
         with mori_block_pool_constructor():
             controller = MoriHiCacheController(

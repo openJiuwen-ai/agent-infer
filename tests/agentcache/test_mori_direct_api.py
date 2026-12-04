@@ -11,8 +11,6 @@ import pytest
 from fastapi import FastAPI, Request
 from starlette.responses import PlainTextResponse, StreamingResponse
 
-from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
-from agentinfer.agentcache.mori.api import mori_parsed_request_body
 from agentinfer.agentcache.mori.ipc import (
     ATTEMPT_ARG,
     CHILD_COUNT_ARG,
@@ -24,6 +22,8 @@ from agentinfer.agentcache.mori.ipc import (
     UTILITY_METHOD,
     chat_facts,
 )
+from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddleware
+from agentinfer.agentcache.mori.serving.api import mori_parsed_request_body
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu")

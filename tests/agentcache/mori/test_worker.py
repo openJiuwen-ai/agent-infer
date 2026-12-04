@@ -29,7 +29,7 @@ pytestmark = test_marks(hardware="cpu")
 def test_split_attention_preserves_native_decode_graph_metadata(monkeypatch, query_len, prefilling, expected):
     import torch
 
-    from agentinfer.agentcache.mori.attention import FlashInferMetadataBuilder, MORIAttentionMetadataBuilder
+    from agentinfer.agentcache.mori.engine.attention import FlashInferMetadataBuilder, MORIAttentionMetadataBuilder
 
     monkeypatch.setattr(FlashInferMetadataBuilder, "build", lambda *_: "native")
     builder = MORIAttentionMetadataBuilder.__new__(MORIAttentionMetadataBuilder)
@@ -44,8 +44,8 @@ def test_full_graph_is_skipped_only_for_a_layerwise_h2d_consumer(monkeypatch):
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-    from agentinfer.agentcache.mori.vllm_compat import install_mori_layerwise_graph_dispatch
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_layerwise_graph_dispatch
 
     def execute(runner, output):
         return runner.cudagraph_manager.dispatch(1, 1, 1, 0)
@@ -92,8 +92,8 @@ def test_local_worker_submits_one_h2d_job_before_prepare_and_adopts_its_events(m
     from vllm.v1.worker.gpu import kv_connector
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    from agentinfer.agentcache.mori import connector as connector_module
-    from agentinfer.agentcache.mori.vllm_compat import install_mori_layerwise_graph_dispatch
+    from agentinfer.agentcache.mori.engine import connector as connector_module
+    from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_layerwise_graph_dispatch
 
     calls = []
     events = []
@@ -188,7 +188,7 @@ def test_local_worker_submits_one_h2d_job_before_prepare_and_adopts_its_events(m
 
 @pytest.mark.parametrize("retired", [False, True])
 def test_writeback_stream_dependency_is_scoped_to_retired_evictions(monkeypatch, retired):
-    from agentinfer.agentcache.mori import connector as connector_module
+    from agentinfer.agentcache.mori.engine import connector as connector_module
 
     calls = []
     compute = object()
@@ -229,7 +229,7 @@ def test_mori_flashinfer_sampling_uses_upstream_joint_filter(monkeypatch, use_v2
     from vllm.v1.sample.ops import topk_topp_sampler as v1_sampler
     from vllm.v1.worker.gpu.sample import sampler as v2_sampler
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     sampler, other = (v2_sampler, v1_sampler) if use_v2 else (v1_sampler, v2_sampler)
     other_native = other.flashinfer_sample
@@ -275,7 +275,7 @@ def test_mori_detokenizer_uses_bounded_context_at_clean_byte_boundary(monkeypatc
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers
     from vllm.v1.engine import EngineCoreRequest, detokenizer
 
-    from agentinfer.agentcache.mori.vllm_compat import mori_text_detokenizer
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_text_detokenizer
 
     vocabulary = {symbol: index for index, symbol in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))}
     backend = Tokenizer(models.BPE(vocab=vocabulary, merges=[]))
@@ -312,8 +312,8 @@ def test_mori_engine_core_reuses_exact_hashes_and_keeps_native_decode_chain(monk
     from vllm.v1.engine import EngineCoreRequest
     from vllm.v1.engine.core import EngineCore
 
-    from agentinfer.agentcache.mori.programs import PROGRAM_ARG
-    from agentinfer.agentcache.mori.vllm_compat import install_mori_request_preprocessing
+    from agentinfer.agentcache.mori.engine.kv.programs import PROGRAM_ARG
+    from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_request_preprocessing
 
     monkeypatch.setattr(kv_cache_utils, "NONE_HASH", bytes(32), raising=False)
     native = kv_cache_utils.get_request_block_hasher(16, sha256)
@@ -357,7 +357,7 @@ def test_mori_engine_core_reuses_exact_hashes_and_keeps_native_decode_chain(monk
 @pytest.mark.parametrize("full_runner_v2", [False, True])
 @pytest.mark.parametrize("fence_previous_forward", [False, True])
 def test_batch_load_worker_fences_the_consumer(monkeypatch, full_runner_v2, fence_previous_forward):
-    from agentinfer.agentcache.mori import connector as module
+    from agentinfer.agentcache.mori.engine import connector as module
 
     connector = module.MoriCPUOffloadConnector.__new__(module.MoriCPUOffloadConnector)
     connector._fence_previous_forward = fence_previous_forward
@@ -394,7 +394,7 @@ def test_batch_load_worker_fences_the_consumer(monkeypatch, full_runner_v2, fenc
 
 
 def test_layerwise_load_waits_only_at_the_consuming_layer(monkeypatch):
-    from agentinfer.agentcache.mori import connector as module
+    from agentinfer.agentcache.mori.engine import connector as module
 
     connector = module.MoriCPUOffloadConnector.__new__(module.MoriCPUOffloadConnector)
     calls = []
@@ -440,7 +440,7 @@ def test_layerwise_load_waits_only_at_the_consuming_layer(monkeypatch):
 
 
 def test_batch_writeback_finishes_before_worker_reports_eviction(monkeypatch):
-    from agentinfer.agentcache.mori import connector as module
+    from agentinfer.agentcache.mori.engine import connector as module
 
     connector = module.MoriCPUOffloadConnector.__new__(module.MoriCPUOffloadConnector)
     calls = []
@@ -473,7 +473,7 @@ def test_batch_writeback_finishes_before_worker_reports_eviction(monkeypatch):
 
 
 def test_triton_writeback_keeps_native_page_order_and_ack_fence(monkeypatch):
-    from agentinfer.agentcache.mori import connector as module
+    from agentinfer.agentcache.mori.engine import connector as module
 
     connector = module.MoriCPUOffloadConnector.__new__(module.MoriCPUOffloadConnector)
     connector._triton_writeback = True
@@ -520,7 +520,7 @@ def test_engine_rejects_native_encoder_features_before_add(monkeypatch):
     from vllm.v1.engine import EngineCoreRequest
     from vllm.v1.engine.core import EngineCore
 
-    from agentinfer.agentcache.mori.vllm_compat import install_mori_request_preprocessing
+    from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_request_preprocessing
 
     feature = MultiModalFeatureSpec(data=None, modality="image", identifier="img", mm_position=PlaceholderRange(0, 2))
     req = EngineCoreRequest("image", [1, 2], [feature], SamplingParams(), None, 0, None, None, None)

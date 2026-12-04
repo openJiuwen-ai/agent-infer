@@ -16,9 +16,9 @@ from agentinfer.agentcache.entrypoints.cli.serve_profile import (
     _coerce_additional_config,
 )
 
-_MORI_BRIDGE = "agentinfer.agentcache.mori.bridge"
-_MORI_CONNECTOR = "agentinfer.agentcache.mori.connector"
-_MORI_MIDDLEWARE = "agentinfer.agentcache.mori.admission_api.MoriSchedulingMiddleware"
+_MORI_BRIDGE = "agentinfer.agentcache.mori.runtime.bridge"
+_MORI_CONNECTOR = "agentinfer.agentcache.mori.engine.connector"
+_MORI_MIDDLEWARE = "agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"
 
 
 def _settings(namespace: Namespace) -> tuple[dict, dict]:
@@ -33,8 +33,12 @@ def _settings(namespace: Namespace) -> tuple[dict, dict]:
 
 @contextmanager
 def embedded_runtime():
-    from agentinfer.agentcache.mori.api import mori_parsed_request_body
-    from agentinfer.agentcache.mori.vllm_compat import MoriVllmABIError, mori_text_detokenizer, require_mori_engine_abi
+    from agentinfer.agentcache.mori.engine.vllm_compat import (
+        MoriVllmABIError,
+        mori_text_detokenizer,
+        require_mori_engine_abi,
+    )
+    from agentinfer.agentcache.mori.serving.api import mori_parsed_request_body
 
     try:
         require_mori_engine_abi()

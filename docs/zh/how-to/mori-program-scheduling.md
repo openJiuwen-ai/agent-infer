@@ -30,7 +30,8 @@ vllm serve "$MODEL" --agentinfer --agentinfer-strategy mori \
 `sglang_unseeded_chat` 同时启用文本归一化、忽略请求 seed 并默认开启联合采样。
 可通过 `agentcache.mori.joint_flashinfer_sampling` 单独开启或关闭 FlashInfer 的联合 top-k/top-p 过滤。
 逐层 H2D 通过 connector 的 `mori_layerwise_loads` 配置；分阶段选择 attention backend 可通过
-`--worker-cls agentinfer.agentcache.mori.attention.MORIFlashAttentionPrefillWorker` 显式启用。
+`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker` 显式启用。
+如保存的启动命令使用了该 worker 的旧模块路径，请更新为上述路径。
 服务自动启动 Core 调度时钟。可以通过 `additional_config.agentcache.mori.interval_seconds` 设置间隔，默认 5 秒。
 
 ## 和 ThunderAgent 的对应关系
