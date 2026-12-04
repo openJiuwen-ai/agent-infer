@@ -733,11 +733,29 @@ def test_optional_config_defaults_and_relative_interpreter(tmp_path):
     assert load_evaluation_config(config) == load_evaluation_config()
 
 
-def test_optional_config_still_rejects_unknown_fields(tmp_path):
+@pytest.mark.parametrize(
+    ("manifest", "error"),
+    [
+        (None, "Run manifest not found"),
+        ({"config": {"dataset": {}}}, "config.dataset.name"),
+        ({"config": {"dataset": None}}, "config.dataset.name"),
+        ({"config": {"dataset": {"name": ""}}}, "config.dataset.name"),
+    ],
+)
+def test_evaluate_requires_dataset_in_run_manifest(tmp_path, caplog, manifest, error):
+    path = tmp_path / "manifest.json"
+    if manifest is not None:
+        atomic_write_json(path, manifest)
+    assert main(["evaluate", "--result-path", str(tmp_path)]) == 1
+    assert str(path) in caplog.text
+    assert error in caplog.text
+
+
+def test_optional_config_still_rejects_unknown_fields(tmp_path, source):
     config = tmp_path / "evaluation.yaml"
     config.write_text("unknown_setting: true\n")
     with pytest.raises(SystemExit) as exc:
-        main(["evaluate", "--result-path", str(tmp_path), "--config", str(config)])
+        main(["evaluate", "--result-path", str(source), "--config", str(config)])
     assert exc.value.code == 2
 
 

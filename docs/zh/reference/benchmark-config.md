@@ -62,10 +62,12 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
-| `name` | `swebench_verified` | 当前唯一支持的数据集名称。 |
-| `index_path` | `data/swebench/instances.jsonl` | SWE-bench JSONL 元数据。 |
+| `name` | `swebench_verified` | 支持 `swebench_verified`、`terminalbench`、`workspacebench`、`smoke`。 |
+| `index_path` | `data/swebench/instances.jsonl` | JSONL 格式的任务索引。 |
 | `selection_path` | `data/swebench/task-lists/default.txt` | 按行排列、保持顺序的任务 ID。 |
 | `cache_dir` | `data/swebench/repo-cache` | 多任务共享的 Git 仓库缓存目录。 |
+| `workspacebench_checkout` | `null` | 固定版本的官方仓库，默认取数据索引同级的 `upstream/`。 |
+| `workspacebench_python_packages` | `null` | 传入完整的 `包名==版本` 列表可替换默认任务 Python 依赖。 |
 
 ## `agent`
 

@@ -5,3 +5,5 @@ venv
 **/*.egg-info
 .pytest_cache
 test-results
+agentinfer/agentbench/data/workspacebench/
+data/workspacebench/

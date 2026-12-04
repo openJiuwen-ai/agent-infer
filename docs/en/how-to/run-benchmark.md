@@ -4,6 +4,8 @@ This guide compares a cold upstream vLLM async scheduler with the AgentInfer Pro
 the same Claude Code workload. BenchKit records both arms through the same Request Proxy to avoid observation-path bias.
 It also covers SWE-bench Verified correctness evaluation, including automatic scoring after a run.
 
+For office-file tasks, see [Run and grade Workspace-Bench Full](#workspace-bench-full).
+
 ## Prepare the Environment
 
 The workflow requires:
@@ -85,6 +87,99 @@ Image preparation covers only what the agent needs and the summary marks scoring
 Add `--with-correctness` to enable Harbor's official verifier for each task. `correctness.json` then records
 rewards and coverage, including available rewards after an incomplete run. Both modes prepare the required
 images before timing starts and show per-task progress.
+
+## Workspace-Bench Full
+
+### Prepare the data
+
+Run these commands at the repository root on Linux with Git, `unzip`, and access to GitHub and Hugging Face.
+Preparation downloads both Full task trees and
+both role filesystem archives (about 38 GB compressed for the archives alone). Reserve space for extraction, the
+role snapshots and concurrent task copies.
+
+```bash
+DATA=agentinfer/agentbench/data/workspacebench
+vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
+```
+
+Preparation accepts `--workspacebench-checkout` pointing to an existing checkout of the pinned official revision.
+Retry an interrupted prepare with the same destination.
+Each language contains 388 tasks. The default selection pairs IDs 2 and 1 across English and Chinese. Select all
+776 language-specific instances using `--selection-path "$DATA/task-lists/all.txt"`.
+
+### Run JiuwenSwarm on the host
+
+Workspace-Bench runs tasks with JiuwenSwarm on Linux using the `agent.code.normal` profile and the
+`/v1/chat/completions` endpoint.
+
+Prepare the inputs once using the same `prepare` command. Each run copies the complete role workspace into a fresh
+directory per task, collects deliverables and trace, and cleans up the working copy. The official runner uses
+copy-on-write when available and falls back to copying file contents.
+
+Activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20. Install bubblewrap and `uv`.
+Workspace-Bench uses a system Python under `/usr` to prepare a separate environment with `python-docx`, `pandas`,
+`openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
+`UV_DEFAULT_INDEX` when using a package mirror.
+JiuwenBox mounts the environment read-only and checks it before starting the agent.
+Set `dataset.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
+Runs reuse the environment for the same interpreter and package list.
+Tools such as LibreOffice, Poppler, and Pandoc depend on the host installation.
+The agent calls file and Bash tools directly within JiuwenBox and uses the environment's `python` and `pip`.
+For Word tasks, the prompt lists workspace-relative paths to Excel files that match the original inputs byte for byte.
+If a workbook declares a single-cell range for a sheet with more data, the task copy gets its used range repaired.
+If the agent finishes with missing or invalid deliverables, it gets one retry within the remaining task timeout.
+After collection, tasks still missing valid files are recorded as `missing_deliverable`.
+A worker exit error is recorded as `harness_error` for that task. The remaining tasks continue.
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml \
+  --base-url http://127.0.0.1:8000 --model YOUR_MODEL --result-dir results/wsb-jiuwen-host
+```
+
+For a checkout supplied externally during prepare, pass `--workspacebench-checkout /path/to/Workspace-Bench`.
+Host execution uses the pinned runner from that checkout or the prepared data directory's `upstream/` checkout.
+
+### Official rubric grading
+
+Grading uses upstream revision `3fbd0f1a` to reproduce the judge used in the 32-task run. The adapter validates
+rubric indices and Boolean verdicts before this judge converts them into scores. Docker is required for grading.
+Build the judge image from the prepared upstream checkout, or set
+`WSB_UPSTREAM` to your external checkout before running the build commands. Set
+`AGENTBENCH_WORKSPACEBENCH_IMAGE` to use an existing judge image.
+
+```bash
+WSB_UPSTREAM="${WSB_UPSTREAM:-$DATA/upstream}"
+docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
+docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
+```
+
+Run `vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host` with a trusted Anthropic-compatible judge.
+Keep `manifest.json` in the run directory. The standalone `evaluate` command uses its `config.dataset.name`
+to select the evaluator.
+The first terminal invocation prompts for the judge base URL, model ID, and API key with hidden key input. It saves
+the settings to `~/.config/agentinfer/workspacebench-judge.yaml` with owner-only access and loads them on later runs.
+The config directory follows `XDG_CONFIG_HOME` when set. A complete `JUDGE_BASE_URL`, `JUDGE_MODEL`, and
+`JUDGE_API_KEY` set takes precedence over the saved settings. An explicit config takes highest precedence.
+
+Add `--with-correctness` to score after performance measurement finishes. The judge sees the task inputs,
+execution evidence, and candidate deliverables. A judge configuration can also be supplied using `evaluate --config` or
+`run --evaluation-config`. Its fields are `baseUrl`, `model`, `apiKey`, optional filename-safe `model_name`, and
+optional per-task `timeout_seconds`. Values can reference environment variables using `${VAR}`.
+
+The host relay holds the real API key and must be able to reach the judge service. The judge container calls the
+configured model through its task-local relay.
+
+Each run records its selection and execution environment in `workspacebench.json`. Each task's `official/<id>/` contains
+`output/`, `agent.json` and native logs under `raw/`. Every evaluation writes a new
+`evaluations/<id>/correctness.json`, plus `rubrics_judge--<model_name>.json` and the official dependency graph
+for each scored task when available.
+Retain
+the dataset inputs for regrading. Earlier container runs use the image recorded in their manifest.
+The report gives the proportion of passed rubrics among scored rubrics and
+the proportion of selected tasks with a complete judgment, separately for each language. Incomplete
+evaluations exit nonzero and retain available scores.
+[Official evaluation code](https://github.com/OpenDataBox/Workspace-Bench/tree/3fbd0f1a136720fece86786545983e26642c3db2/evaluation)
 
 ## Run One Cold Comparison
 
