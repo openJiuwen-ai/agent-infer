@@ -134,8 +134,21 @@ TraceLab 的处理顺序如下：
 
 TraceLab 从 `timing_events` 推导每轮的输入就绪时间和输出结束时间。`interval_mode: trace` 使用前一轮
 输出结束到下一轮输入就绪之间的间隔，再应用
-`max(0, source_gap * trace_same_agent_gap_scale + trace_same_agent_gap_offset_seconds)`。如果需要间隔的后续
+`max(0, source_gap * trace_same_agent_gap_scale + trace_same_agent_gap_offset_seconds)`。
+注意 `trace_same_agent_gap_scale` 仅缩放同 Agent（`dependency_kind == "same_agent"`）的历史间隔，不覆
+盖跨 Agent 间隔；如需按统一比例缩放所有历史 trace 间隔（含跨 Agent 与延迟根请求），请设置
+`trace_gap_scale`（对同 Agent trace 间隔会与 `trace_same_agent_gap_scale` 相乘后再叠加偏移）。此外，
+可设置 `max_replay_idle_seconds` 对任意单条计划节点开始前的等待间隔（`effective_interval_seconds`）
+施加秒级上限（同时适用于 `trace` 与 `lognormal` 模式）。该上限不约束 `timing_dependency` 计时占位
+节点（缺少可回放 token 计数的历史请求）的模拟耗时（`effective_duration_seconds`）。规划阶段会分别
+汇总输出超过 300 秒的计划节点前等待（区分历史 trace 间隔与 `lognormal` 抽样同 Agent 间隔，并提示对应
+有效参数）以及超过 300 秒的 `timing_dependency` 模拟耗时告警（仅含总数、最大值与代表性
+`runtime_request_id`，完整细节可在 `replay-plan.json` 中查询）。如果需要间隔的后续
 round 无法得到有效 gap（包括缺少可用时间事件或出现负的源间隔），规划会失败。
+
+`trace_gap_scale` 与 `max_replay_idle_seconds` 为非空时会进入 `plan_namespace`，从而改变 Runtime
+Session ID、`lognormal` 间隔抽样、AgentX 输入 token 块以及后端采样 `seed`（两者均为 `null` 时生成
+的计划与默认行为逐字节一致）。对比不同后端性能时，请保持这两个时间参数完全一致。
 
 `interval_mode: lognormal` 不使用历史间隔，而是根据配置的 `p50_seconds`、`p95_seconds` 和
 `p99_seconds` 拟合一个 Lognormal 分布，并按 `sample_seed`、Runtime Session 和请求身份确定性采样。
@@ -195,6 +208,9 @@ Replay 同时设置 `max_tokens` 和 `min_tokens` 为源 trace 的输出目标�
 | `replay.trace_type: tracelab` | 归一化、未压缩的 JSONL；`trace_path: null` 时自动下载并提取前 `task_num` 个完整 Session。自动选择 `tracelab_synthetic`，要求零校准容差。配置中的 Backend endpoint 为 `/v1/chat/completions`，实际 token 请求使用同一服务的 `/v1/completions`。 |
 | `replay.trace_type: agentX` | 输入为嵌套 Session JSONL；使用完整 hash 块配方和 `/v1/completions` token ID 请求。源请求的 `out=0` 在回放执行时生成 1 个 token。 |
 | `replay.interval_mode` | `trace` 保留历史间隔，`lognormal` 按配置的分布生成间隔。 |
+| `replay.trace_same_agent_gap_scale` | 仅缩放同 Agent（`same_agent`）历史完成到下次开始的间隔（`>= 0`，默认 `1.0`），不覆盖跨 Agent 间隔。 |
+| `replay.trace_gap_scale` | 可选全局历史间隔缩放系数（`>= 0`，默认 `null`），对所有 `dependency_kind` 的历史 trace 间隔生效；同 Agent trace 间隔上与 `trace_same_agent_gap_scale` 相乘。非空时会改变 `plan_namespace` 与回放输入，性能对比须固定。 |
+| `replay.max_replay_idle_seconds` | 可选的单条计划节点前等待上限（秒，`>= 0`，默认 `null`），仅约束 `effective_interval_seconds`（适用于 `trace` 与 `lognormal` 模式），不截断 `timing_dependency` 模拟耗时（`effective_duration_seconds`）。非空时会改变 `plan_namespace` 与回放输入，性能对比须固定。 |
 | `replay.sample_seed` | 可重复的会话抽样、间隔抽样和后端采样 seed。 |
 | `replay.context_adjustment_mode` | 非 TraceLab 合成 Prompt 的上下文校准策略；TraceLab 使用上述 token 前缀规则。 |
 | `experiment.task_num` | 必填正整数；Runtime Session 数，也是默认数据源最多截取的完整源 Session/记录数。 |
@@ -218,7 +234,14 @@ AgentX 要求 `prompt_calibration_tolerance_tokens=0`。默认值已是 `0`，Ag
 序列化配置再次加载时，显式的 `0` 仍然有效。
 
 转换器用 `t`、`api_time` 推断开始前最近完成的调度前驱。该关系只是时间推断，不代表已恢复父子因果；
-子 agent 身份仍会传递，`blocks_parent` 设为 false。转换结果保留零输出请求；规划时将其执行输出目标
+子 agent 身份仍会传递，`blocks_parent` 设为 false。由于 AgentX 在主 agent 与子 agent 之间交替执行，
+跨 agent 边界的边属于 `dependency_kind != "same_agent"`，仅设置 `replay.trace_same_agent_gap_scale`
+不会缩放这类间隔。可通过 `replay.trace_gap_scale`（例如 `0.0`）缩放所有 `dependency_kind` 的历史
+trace 间隔，或通过 `replay.max_replay_idle_seconds` 限制节点开始前的单条计划等待时长
+（`effective_interval_seconds`），避免单条长停顿阻塞整个会话数小时；规划阶段对超过 300 秒的计划等待
+会按类型汇总告警（以 `runtime_request_id` 标识代表节点，完整明细见 `replay-plan.json`）。注意修改
+这两个时间参数会改变 `plan_namespace`，进而改变 AgentX 生成的输入 token 块和后端 `seed`，横向对比
+后端性能时应固定这两项配置。转换结果保留零输出请求；规划时将其执行输出目标
 映射为 1 个 token，发送请求和响应校验均使用该目标，分析产物中的来源输出数量仍为 0。
 后端上下文窗口必须容纳选中请求的输入与规划输出目标。
 `replay.max_inflight_requests` 限制每个 Runtime Session 同时在途的 AgentX 请求数。
@@ -268,7 +291,8 @@ vllm bench serve --agentinfer compare \
 性能样本。添加 `--json` 可查看全部运行的诊断信息；只要包含失败运行，置信区间和显著性字段
 就为 `null`。产物要求见 [CLI 参考](../reference/benchmark-cli.md#compare)。
 
-公平比较要求使用相同 trace、抽样种子、前缀预算、并发和部署参数。每次冷启动比较前重启服务，
+公平比较要求使用相同 trace、抽样种子、时间间隔参数（含 `trace_gap_scale` 与
+`max_replay_idle_seconds`）、前缀预算、并发和部署参数。每次冷启动比较前重启服务，
 并检查起始 Prefix Cache 指标。Replay 不提供任务正确性结论，详见[基准方法](../explanation/benchmark-methodology.md)。
 
 ## 调度和缓存性能回放：token-ID 模式
