@@ -412,6 +412,30 @@ def test_precommit_checks_changed_files_and_rechecks_all_on_policy_updates(tmp_p
         assert len(errors) == 1 and errors[0].startswith("tests/test_unrelated.py:")
 
 
+@pytest.mark.parametrize("separator", ["=", " "])
+def test_precommit_requires_a_separate_selection_for_excluded_tests(tmp_path, mark_check_tree, separator):
+    from tools.pre_commit.check_test_marks import check
+
+    code = "import pytest\npytestmark = [pytest.mark.cpu, pytest.mark.ready]\ndef test_sample(): pass\n"
+    general = mark_check_tree("tests/test_sample.py", code + "def test_feature(): pass\n")
+    feature = mark_check_tree("tests/feature/test_sample.py", code)
+    pipeline = ".buildkite/test-ready.yml"
+    feature_node = f"{general.as_posix()}::test_feature"
+    general_step = (
+        'steps:\n  - command: pytest tests -m "cpu and ready"'
+        f" --ignore{separator}./tests/feature/ --deselect{separator}{feature_node}\n"
+    )
+    mark_check_tree(pipeline, general_step)
+    assert check(tmp_path, [general, feature]) == [
+        f"tests/test_sample.py:4: {feature_node}: no Buildkite pytest command selects markers cpu, ready",
+        "tests/feature/test_sample.py:3: tests/feature/test_sample.py::test_sample: "
+        "no Buildkite pytest command selects markers cpu, ready",
+    ]
+
+    mark_check_tree(pipeline, general_step + f'  - command: pytest tests/feature {feature_node} -m "cpu and ready"\n')
+    assert check(tmp_path, [general, feature]) == []
+
+
 def test_precommit_checks_parameter_mark_combination(tmp_path, mark_check_tree):
     from tools.pre_commit.check_test_marks import check
 

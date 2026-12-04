@@ -210,6 +210,14 @@ The core tests can also run on their own in a local vLLM environment.
 pytest tests/agentcache/core -sv -m "cpu and ready"
 ```
 
+The dedicated Ready CI job `MORI` uses `cpu and ready` and selects `tests/agentcache/mori` plus
+specific files and pytest node IDs outside that directory. The general CPU job excludes those selections.
+The full command is in [test-ready.yml](../.buildkite/test-ready.yml). To run the directory locally:
+
+```bash
+pytest tests/agentcache/mori -sv -m "cpu and ready"
+```
+
 ### Implementation differences from the initial RFC #81 proposal
 
 The implementation uses separate model and card-count labels (`L20` + `cards_2`,

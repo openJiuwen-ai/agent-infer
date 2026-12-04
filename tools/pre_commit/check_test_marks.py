@@ -43,9 +43,16 @@ class Selection:
     paths: tuple[str, ...]
     markers: Expression | None
     keywords: Expression | None
+    ignored_paths: tuple[str, ...] = ()
+    deselected_nodes: tuple[str, ...] = ()
 
     def matches(self, nodeid: str, names: list[str]) -> bool:
+        if nodeid.startswith(self.deselected_nodes):
+            return False
         path_and_node = nodeid.split("[", 1)[0]
+        file_path = path_and_node.split("::", 1)[0]
+        if any(file_path == path or file_path.startswith(path + "/") for path in self.ignored_paths):
+            return False
         if not any(path_and_node == path or path_and_node.startswith((path + "/", path + "::")) for path in self.paths):
             return False
         keywords = (nodeid.lower(), *(name.lower() for name in names))
@@ -87,9 +94,25 @@ def selections(root: Path) -> list[Selection]:
                         for key, value in pairwise(options)
                         if key in {"-m", "-k"} and value
                     }
-                    targets = (arg.removeprefix("./").rstrip("/") for arg in args)
+                    targets = (
+                        arg.removeprefix("./").rstrip("/")
+                        for previous, arg in pairwise(["", *args])
+                        if previous not in {"--ignore", "--deselect"}
+                    )
                     paths = tuple(arg for arg in targets if arg == "tests" or arg.startswith("tests/"))
-                    result.append(Selection(paths or ("tests",), filters.get("-m"), filters.get("-k")))
+                    exclusions: dict[str, list[str]] = {"--ignore": [], "--deselect": []}
+                    for option, argument in pairwise([*options, ""]):
+                        flag, separator, value = option.partition("=")
+                        excluded = value if separator else argument
+                        if flag in exclusions and excluded:
+                            exclusions[flag].append(excluded)
+                    ignored_paths = tuple(path.removeprefix("./").rstrip("/") for path in exclusions["--ignore"])
+                    deselected_nodes = tuple(exclusions["--deselect"])
+                    result.append(
+                        Selection(
+                            paths or ("tests",), filters.get("-m"), filters.get("-k"), ignored_paths, deselected_nodes
+                        )
+                    )
     if not result:
         raise ValueError("no pytest commands found in the Buildkite test pipelines")
     return result

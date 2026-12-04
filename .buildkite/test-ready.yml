@@ -127,8 +127,46 @@ steps:
       - label: "ut"
         key: unit-tests
         commands:
-          - pytest tests -sv -m "cpu and ready"
+          - >-
+            pytest tests -sv -m "cpu and ready"
+            --ignore=tests/agentcache/mori
+            --ignore=tests/agentcache/core/test_mori_admission_api.py
+            --ignore=tests/agentcache/core/test_mori_program_scheduling.py
+            --ignore=tests/agentcache/test_mori_compat.py
+            --ignore=tests/agentcache/test_mori_direct_api.py
+            --ignore=tests/agentcache/test_mori_embedded_engine.py
+            --ignore=tests/agentcache/test_mori_published_touch.py
+            --ignore=tests/agentcache/test_mori_sse_framing.py
+            --ignore=tests/agentcache/test_mori_transfer_layout.py
+            --ignore=tests/agentcache/test_mori_vllm_components.py
+            --deselect=tests/agentcache/entrypoints/test_serve_profile.py::test_public_mori_serve_uses_single_listener_and_embedded_policy
+            --deselect=tests/agentcache/entrypoints/test_serve_profile.py::test_mori_requires_a_two_way_offload_connector
+            --deselect=tests/agentcache/entrypoints/test_serve_profile.py::test_conflicting_strategy_does_not_install_an_engine
+            --deselect=tests/agentcache/entrypoints/test_serve_profile.py::test_mori_can_select_joint_sampling_independently
+            --deselect=tests/agentcache/entrypoints/test_serve_profile.py::test_mori_response_framing_wraps_user_middlewares
         timeout_in_minutes: 20
+        mirror_hardwares: cpu_small
+      - label: "MORI"
+        key: mori-tests
+        commands:
+          - >-
+            pytest -sv -m "cpu and ready"
+            tests/agentcache/mori
+            tests/agentcache/core/test_mori_admission_api.py
+            tests/agentcache/core/test_mori_program_scheduling.py
+            tests/agentcache/test_mori_compat.py
+            tests/agentcache/test_mori_direct_api.py
+            tests/agentcache/test_mori_embedded_engine.py
+            tests/agentcache/test_mori_published_touch.py
+            tests/agentcache/test_mori_sse_framing.py
+            tests/agentcache/test_mori_transfer_layout.py
+            tests/agentcache/test_mori_vllm_components.py
+            tests/agentcache/entrypoints/test_serve_profile.py::test_public_mori_serve_uses_single_listener_and_embedded_policy
+            tests/agentcache/entrypoints/test_serve_profile.py::test_mori_requires_a_two_way_offload_connector
+            tests/agentcache/entrypoints/test_serve_profile.py::test_conflicting_strategy_does_not_install_an_engine
+            tests/agentcache/entrypoints/test_serve_profile.py::test_mori_can_select_joint_sampling_independently
+            tests/agentcache/entrypoints/test_serve_profile.py::test_mori_response_framing_wraps_user_middlewares
+        timeout_in_minutes: 10
         mirror_hardwares: cpu_small
       - label: "Terminal-Bench adapters"
         key: terminalbench-adapters
@@ -142,6 +180,7 @@ steps:
   - label: ":broom: Cleanup CPU agent"
     depends_on:
       - unit-tests
+      - mori-tests
       - terminalbench-adapters
     allow_dependency_failure: true
     mirror_hardwares: cpu_small

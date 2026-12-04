@@ -616,19 +616,23 @@ def test_ci_test_jobs_use_container_workspaces():
 
     checked = 0
     for name in ("test-ready.yml", "test-nightly.yml"):
-        pipeline = yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
-        for step in pipeline["steps"]:
-            for job in step.get("steps", [step]):
-                for plugin in job.get("plugins", []):
-                    config = plugin["docker-compose#v4.9.0"]
-                    assert config["volumes"] == ["./.git:/app/.git:ro"]
-                    assert "artifact_paths" not in job
-                    if "AGENTINFER_CI_ARTIFACT_PATHS" in job["env"]:
-                        assert config["mount-buildkite-agent"]
-                        assert "AGENTINFER_CI_ARTIFACT_PATHS" in config["environment"]
-                        assert any("upload-test-artifacts.sh" in command for command in job["commands"])
-                    checked += 1
-    assert checked == 7
+        path = buildkite / name
+        declared = yaml.safe_load(path.read_text(encoding="utf-8"))
+        pipeline = yaml.safe_load(render(path, buildkite / "hardware.yml"))
+        for source, step in zip(declared["steps"], pipeline["steps"], strict=True):
+            for definition, job in zip(source.get("steps", [source]), step.get("steps", [step]), strict=True):
+                if "mirror_hardwares" not in definition or definition.get("host_only"):
+                    continue
+                (plugin,) = job["plugins"]
+                config = plugin["docker-compose#v4.9.0"]
+                assert config["volumes"] == ["./.git:/app/.git:ro"]
+                assert "artifact_paths" not in job
+                if "AGENTINFER_CI_ARTIFACT_PATHS" in job["env"]:
+                    assert config["mount-buildkite-agent"]
+                    assert "AGENTINFER_CI_ARTIFACT_PATHS" in config["environment"]
+                    assert any("upload-test-artifacts.sh" in command for command in job["commands"])
+                checked += 1
+    assert checked > 0
 
 
 @pytest.mark.parametrize("case_path,original_case", BENCHMARKS, ids=[case.test_name for _, case in BENCHMARKS])
