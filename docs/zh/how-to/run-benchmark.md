@@ -122,10 +122,11 @@ bash tests/agentbench/run-scheduler-e2e-compare.sh
 
 ## 重新比较或汇总
 
-比较一个或多个已完成实验：
+比较一个或多个已完成实验。重装上游 vLLM 可能覆盖 `vllm` 脚本，此时改用
+[`agentinfer-bench`](../reference/benchmark-cli.md#compare)：
 
 ```bash
-vllm bench serve --agentinfer compare \
+agentinfer-bench compare \
   --baseline results/vllm/run1 results/vllm/run2 \
   --candidate results/agentinfer/run1 results/agentinfer/run2
 ```

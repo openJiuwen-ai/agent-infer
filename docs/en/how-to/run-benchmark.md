@@ -132,10 +132,11 @@ order, model, agent profile, timeouts, tensor parallelism, vLLM arguments, and h
 
 ## Compare Again or Summarize
 
-Compare one or more finalized runs:
+Compare one or more finalized runs. Reinstalling upstream vLLM can overwrite the `vllm` script; use
+[`agentinfer-bench`](../reference/benchmark-cli.md#compare) in that case:
 
 ```bash
-vllm bench serve --agentinfer compare \
+agentinfer-bench compare \
   --baseline results/vllm/run1 results/vllm/run2 \
   --candidate results/agentinfer/run1 results/agentinfer/run2
 ```
