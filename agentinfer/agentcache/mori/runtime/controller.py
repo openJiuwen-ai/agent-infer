@@ -317,7 +317,7 @@ class MoriProgramAdmissionController:
         return program is not None and ref in factors.global_factors.active and program.future_credit is not None
 
     def native_first_step(self, ref: ProgramRef | None) -> None:
-        if self.config.aging_threshold_s is not None and ref is not None:
+        if self.config.relief_enabled and ref is not None:
             self.runtime.strategy.native_first_step(self.runtime.strategy_factors, ref)
 
     def _on_atomic_transition(self, requests: tuple[TransitionRequest, ...]) -> bool:

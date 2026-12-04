@@ -750,6 +750,19 @@ def test_relief_release_checks_waiters_immediately(clock, config):
     assert host.operations == [("resident", None), ("waiting", "interactive")]
 
 
+@pytest.mark.parametrize("policy", ["safe", "mori"])
+def test_native_first_step_reaches_safe_strategy_with_aging_disabled(monkeypatch, policy):
+    controller = MoriProgramAdmissionController(ReliefHost(300, 0), MoriConfig(policy=policy))
+    (request,) = submit(controller, "first", "resident", 500)
+    observed = []
+    monkeypatch.setattr(controller.runtime.strategy, "native_first_step", lambda factors, ref: observed.append(ref))
+
+    controller.native_first_step(None)
+    controller.native_first_step(request._mori_program_ref)
+
+    assert observed == ([request._mori_program_ref] if policy == "safe" else [])
+
+
 def test_safe_program_holder_backfills_with_two_marks_and_clears_on_native_commit(clock):
     control = MoriProgramAdmissionController.from_settings(
         ReliefHost(1100, 0), {"strategy": "mori", "mori": {"aging_threshold_s": 30}}, "local"
