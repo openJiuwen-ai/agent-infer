@@ -76,7 +76,7 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
     original_git_config = {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
     def run_case():
-        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config)):
+        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
             assert owners[cache] == (0, 0)
             owners[cache] = (2002, 2002)
             if fail:
@@ -88,7 +88,7 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
     else:
         run_case()
     assert owners[cache] == (0, 0)
-    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config)):
+    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
         assert owners[cache] == (0, 0)
     assert original_git_config == {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
@@ -125,7 +125,11 @@ def repo_cache_warmup(tmp_path, monkeypatch):
     monkeypatch.setattr(dataset, "load_tasks", lambda *_: tasks)
     monkeypatch.setattr(workspace, "ensure_repo_cache", fetch)
     options = SimpleNamespace(
-        bench_config=bench_config, task_num=2, task_timeout_seconds=60, scenario=SimpleNamespace(value="baseline")
+        bench_config=bench_config,
+        prepare_dataset="swebench",
+        task_num=2,
+        task_timeout_seconds=60,
+        scenario=SimpleNamespace(value="baseline"),
     )
     return SimpleNamespace(benchmark=benchmark, config=options, cache=cache, tasks=tasks, fetch=fetch)
 
@@ -430,7 +434,7 @@ def test_generated_artifacts_are_not_collected_as_tests(pytester):
 
 
 @pytest.mark.parametrize("pipeline", ["test-ready.yml", "test-nightly.yml"])
-def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipeline):
+def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config, pipeline):
     import shlex
 
     import yaml
@@ -456,10 +460,10 @@ def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipelin
 
     checked = 0
     for job in jobs(document["steps"]):
-        commands = job.get("commands", [])
-        if not any("tests/e2e/acc/" in command for command in commands):
+        command = next((command for command in job.get("commands", []) if "test_correctness.py::" in command), None)
+        if command is None:
             continue
-        argv = shlex.split(next(command for command in commands if "tests/e2e/acc/" in command))
+        argv = shlex.split(command)
         config = report_config(keyword=argv[argv.index("-k") + 1])
         artifacts = accuracy_fixtures._artifact_root(config)
         scenario = "baseline" if config.getoption("keyword") == "baseline" else "agentinfer"
@@ -586,7 +590,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
                 assert key in metadata, "a GPU consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
                 consumers += 1
-    assert consumers == 6  # serve smoke, MORI, functional E2E, ready accuracy, two nightly jobs
+    assert consumers == 7  # serve smoke, MORI, functional E2E, two ready accuracy jobs, two nightly jobs
     assert len(set(metadata.values())) == 1
     cleanup = next(job for job, _ in all_jobs if job.get("key") == "cleanup-gpu-image")
     uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}

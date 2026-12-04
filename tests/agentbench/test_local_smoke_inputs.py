@@ -30,6 +30,17 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 SMOKE_CASE = Path(__file__).resolve().parents[2] / "tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"
 
 
+@pytest.fixture
+def enabled_smoke_case(tmp_path: Path) -> Path:
+    """Keep smoke orchestration checks independent of temporary E2E skips."""
+    payload = json.loads(SMOKE_CASE.read_text(encoding="utf-8"))
+    payload["benchmark_params"] = payload["benchmark_params"][0]
+    payload["benchmark_params"].pop("skip_reason", None)
+    path = tmp_path / "enabled-smoke.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 def test_local_task_needs_no_remote_repository_or_dependencies(tmp_path: Path) -> None:
     case = load_case_file(SMOKE_CASE, benchmark_index=0)
     original = replace(E2EConfig.from_case(case), result_root=tmp_path)
@@ -186,7 +197,7 @@ def test_root_plan_smoke_validates_target_account(monkeypatch, user, expected) -
         validate_benchmark_user(config, effective_uid=0)
 
 
-def test_runtime_preflight_fails_before_fixture_or_model_start(monkeypatch) -> None:
+def test_runtime_preflight_fails_before_fixture_or_model_start(monkeypatch, enabled_smoke_case: Path) -> None:
     """Missing runtime dependencies stop the smoke before expensive side effects."""
 
     async def preflight(agent_type: str, executable: Path) -> None:
@@ -203,11 +214,13 @@ def test_runtime_preflight_fails_before_fixture_or_model_start(monkeypatch) -> N
     monkeypatch.setattr(smoke_suite, "create_smoke_task", fail_if_started)
     options = SimpleNamespace(getoption=lambda name: None)
     with pytest.raises(RuntimeError, match="socat is unavailable"):
-        smoke_suite.test_agent_smoke(options, SMOKE_CASE, 0, fail_if_started)
+        smoke_suite.test_agent_smoke(options, enabled_smoke_case, 0, fail_if_started)
 
 
 @pytest.mark.parametrize("fixed", [False, True], ids=["broken", "fixed"])
-def test_completed_runtime_requires_a_working_task_fix(monkeypatch, tmp_path: Path, fixed: bool) -> None:
+def test_completed_runtime_requires_a_working_task_fix(
+    monkeypatch, tmp_path: Path, fixed: bool, enabled_smoke_case: Path
+) -> None:
     """A completed runtime cannot hide a broken task, such as an unusable sandbox."""
     run_dir = tmp_path / "run"
     workspace = run_dir / "workspaces" / TASK_ID
@@ -231,8 +244,8 @@ def test_completed_runtime_requires_a_working_task_fix(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(smoke_suite, "validate_agent_artifacts", lambda path: None)
     options = SimpleNamespace(getoption=lambda name: None)
     if fixed:
-        smoke_suite.test_agent_smoke(options, SMOKE_CASE, 0, lambda config: config)
+        smoke_suite.test_agent_smoke(options, enabled_smoke_case, 0, lambda config: config)
     else:
         with pytest.raises(RuntimeError, match="smoke task verification failed"):
-            smoke_suite.test_agent_smoke(options, SMOKE_CASE, 0, lambda config: config)
+            smoke_suite.test_agent_smoke(options, enabled_smoke_case, 0, lambda config: config)
         assert "AssertionError" in (task_dir / "smoke-check.log").read_text(encoding="utf-8")

@@ -55,7 +55,10 @@ def _artifact_root(config: pytest.Config) -> Path:
     selected = config.getoption("keyword")
     feature = selected if selected in agents | {"baseline", "agentinfer"} else "all"
     if feature == "all" and selected_file:
-        feature = cases[0].scenario.value
+        case = cases[0]
+        feature = (
+            "terminalbench" if case.benchmark_params.get("prepare_dataset") == "terminalbench" else case.scenario.value
+        )
     bases = {case.deploy.result_root for case in cases} or {Path("tests/run/acc")}
     if len(bases) != 1:
         raise pytest.UsageError("accuracy cases in one invocation must share result_root")
@@ -91,6 +94,13 @@ def _jiuwen_python(executable: str) -> Path:
     if resolved is None:
         raise RuntimeError(f"Jiuwen executable is unavailable: {executable}")
     return Path(resolved).resolve().with_name("python")
+
+
+@pytest.fixture
+def terminalbench_ci_environment(pytestconfig: pytest.Config) -> None:
+    if pytestconfig.getoption("--correctness-ci"):
+        if os.name != "posix" or os.geteuid() != 0:
+            raise pytest.UsageError("--correctness-ci requires root inside the accuracy container")
 
 
 @pytest.fixture(scope="session")

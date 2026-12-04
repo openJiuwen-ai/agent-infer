@@ -8,15 +8,16 @@ x-nvidia-driver-bind: &nvidia-driver-bind
     create_host_path: false
 
 x-ci-base: &ci-base
-  build: &ci-build
+  build:
     context: ..
     dockerfile: docker/Dockerfile
     target: ci
     # Share host source settings with explicit and plugin-triggered builds.
-    args: &ci-build-args
+    args:
       PIP_INDEX_URL:
       ZCODE_REPOSITORY:
       GITHUB_GIT_BASE_URL:
+      CI_INSTALL_HARBOR: "1"
   # The entrypoint sets up the private workspace before dropping privileges.
   entrypoint: ["/usr/local/bin/ci-entrypoint.sh"]
   working_dir: /app
@@ -90,11 +91,6 @@ services:
 
   agentinfer-cpu:
     <<: *ci-base
-    build:
-      <<: *ci-build
-      args:
-        <<: *ci-build-args
-        CI_INSTALL_HARBOR: "1"
     image: agentinfer-ci:${BUILDKITE_BUILD_ID:-local}-cpu
 
   # Reuse the GPU CI image; accuracy alone needs root and the scoring Docker socket.

@@ -120,6 +120,62 @@ steps:
           - . ./.buildkite/upload-test-artifacts.sh
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwenswarm
 
+      - label: "accuracy: Terminal-Bench JiuwenSwarm"
+        key: ready-accuracy-terminalbench-jiuwenswarm
+        depends_on: ci-image
+        secrets:
+          - HF_TOKEN
+        mirror_hardwares: l20_2
+        timeout_in_minutes: 30
+        concurrency: 1
+        concurrency_group: agentinfer/nightly-accuracy-l20
+        env:
+          HARBOR_EXECUTABLE: /opt/agentbench/harbor-venv/bin/harbor
+          AGENTBENCH_JIUWENSWARM_RUNTIME: /tmp/agentbench-terminalbench-runtime
+          AGENTINFER_CI_ARTIFACT_PATHS: |-
+            tests/run/acc/terminalbench-*/pytest.log
+            tests/run/acc/terminalbench-*/vllm-logs/*.log
+            tests/run/acc/terminalbench-*/run/*.{json,jsonl,log}
+            tests/run/acc/terminalbench-*/run/evidence/*.json
+            tests/run/acc/terminalbench-*/run/tasks/*/*.{json,log}
+            tests/run/acc/terminalbench-*/run/tasks/*/harbor/**/result.json
+            tests/run/acc/terminalbench-*/run/tasks/*/harbor/**/verifier/*.txt
+          # uv does not inherit pip's index settings. Avoid direct PyPI wheel downloads.
+          UV_DEFAULT_INDEX: https://mirrors.huaweicloud.com/repository/pypi/simple/
+          UV_HTTP_TIMEOUT: "60"
+          UV_NO_PROGRESS: "1"
+        plugins:
+          - docker-compose#v4.9.0:
+              config: docker/docker-compose.yml
+              cli-version: 2
+              run: agentinfer-accuracy
+              skip-pull: true
+              require-prebuild: true
+              mount-buildkite-agent: true
+              volumes:
+                - ./.git:/app/.git:ro
+              environment:
+                - HF_TOKEN
+                - HARBOR_EXECUTABLE
+                - AGENTBENCH_JIUWENSWARM_RUNTIME
+                - UV_DEFAULT_INDEX
+                - UV_HTTP_TIMEOUT
+                - UV_NO_PROGRESS
+                - HOME=/tmp/ci-home
+                - PYTEST_ADDOPTS
+                - AGENTINFER_CI_ARTIFACT_PATHS
+                - BUILDKITE_AGENT_ENDPOINT
+                - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
+        commands:
+          - . ./.buildkite/upload-test-artifacts.sh
+          - >-
+            /opt/jiuwenswarm/bin/python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime
+            --output-dir "$$AGENTBENCH_JIUWENSWARM_RUNTIME"
+          - >-
+            pytest -v -m "L20 and cards_2 and ready" --correctness-ci
+            tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
+            --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
+
   # cpu_small is another machine, so it builds the same Dockerfile itself.
   - label: ":docker: Build CI image (cpu)"
     key: ci-image-cpu
