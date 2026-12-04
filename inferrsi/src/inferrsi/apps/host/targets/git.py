@@ -50,9 +50,13 @@ def _decode_name(raw: bytes) -> str:
         ) from None
 
 
-def _untracked_facts(repo: Path, name: str, exclude: Path | None) -> dict | None:
+def _untracked_facts(repo: Path, name: str, exclude_root: Path | None) -> dict | None:
     path = repo / name
-    if exclude and path.absolute().is_relative_to(Path(exclude).resolve()):
+    # Both sides are resolved: an exclude root named through a symlink resolves
+    # to the directory it points at, so a candidate left as `absolute()` never
+    # matches it and the generated output the caller meant to filter out stays
+    # in the fingerprint — a false source change.
+    if exclude_root and path.resolve().is_relative_to(exclude_root):
         return None
     if path.is_dir():
         # Git reports an untracked nested repository as one directory entry
@@ -107,10 +111,13 @@ def repository_identity(repo: str | Path, exclude: Path | None = None) -> dict:
         # Output roots may overlap source subdirectories. Only untracked
         # generated artifacts can be excluded; tracked changes remain evidence.
         diff = git("diff", "--binary", "HEAD", "--", ".")
+        # Resolved once, so every candidate is compared against the same term
+        # rather than re-resolving the exclude root per path.
+        exclude_root = Path(exclude).resolve() if exclude else None
         untracked = []
         for raw in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
             if raw:
-                facts = _untracked_facts(repo, _decode_name(raw), exclude)
+                facts = _untracked_facts(repo, _decode_name(raw), exclude_root)
                 if facts:
                     untracked.append(facts)
         submodules = []
