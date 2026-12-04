@@ -9,10 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.marks import test_marks
-
 pytestmark = [
-    *test_marks(hardware="cpu", ci="ready"),
+    pytest.mark.ready,
     pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM"),
 ]
 
@@ -24,6 +22,7 @@ def native_pool_class():
     return MoriBlockPool
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("already_bound", [False, True])
 def test_hiradix_owns_the_scheduler_connector_controller(native_pool_class, already_bound):
     import torch
@@ -123,6 +122,7 @@ def test_hiradix_owns_the_scheduler_connector_controller(native_pool_class, alre
     assert manager.coordinator.get_num_blocks_to_allocate == native_capacity_check
 
 
+@pytest.mark.cpu
 def test_connector_only_unbinds_its_own_tree_controller():
     from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
 
@@ -139,6 +139,7 @@ def test_connector_only_unbinds_its_own_tree_controller():
 @pytest.mark.parametrize(
     "case", ["private", "boundary", "shared", "cached", "copy_on_write", "load", "writeback", "reserved", "lookahead"]
 )
+@pytest.mark.cpu
 def test_running_decode_shortcut_only_uses_an_owned_slot(monkeypatch, case):
     from vllm.v1.core.kv_cache_manager import KVCacheManager
     from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
@@ -182,6 +183,7 @@ def test_running_decode_shortcut_only_uses_an_owned_slot(monkeypatch, case):
     assert result is (manager.empty_kv_cache_blocks if case == "private" else native_result)
 
 
+@pytest.mark.cpu
 def test_waiting_allocation_counts_protected_prefix_hits_and_waits_once():
     from unittest.mock import Mock
 
@@ -207,6 +209,7 @@ def test_waiting_allocation_counts_protected_prefix_hits_and_waits_once():
     assert tree.eviction_blocks_pending.call_args_list == [(((2, 3),), {})] * 2
 
 
+@pytest.mark.cpu
 def test_bridge_requires_the_program_strategy_before_native_initialization():
     from agentinfer.agentcache.mori.bridge import MoriSyncSchedulerBridge
 
@@ -214,6 +217,8 @@ def test_bridge_requires_the_program_strategy_before_native_initialization():
         MoriSyncSchedulerBridge(SimpleNamespace(additional_config={}), None)
 
 
+@pytest.mark.L20
+@pytest.mark.cards_1
 @pytest.mark.parametrize("flag", [None, "--async-scheduling", "--no-async-scheduling"])
 def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
     from vllm.config import DeviceConfig, ParallelConfig, SchedulerConfig, VllmConfig
@@ -262,6 +267,7 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
     assert concrete._update_request_with_output is native._update_request_with_output
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("work", ["idle", "waiting", "previous_forward", "paused"])
 def test_mori_restores_admission_ratio_only_at_native_idle(work):
     from vllm.v1.core.sched.interface import PauseState
@@ -288,6 +294,7 @@ def test_mori_restores_admission_ratio_only_at_native_idle(work):
     assert scheduler.new_token_ratio == (0.7 if work == "idle" else 0.1)
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("overlap", [False, True])
 def test_mori_restores_admission_ratio_after_empty_forward_steps(overlap):
     from vllm.v1.core.sched.interface import PauseState

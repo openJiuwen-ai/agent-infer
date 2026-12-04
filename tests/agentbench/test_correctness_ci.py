@@ -586,7 +586,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
                 assert key in metadata, "a GPU consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
                 consumers += 1
-    assert consumers == 5  # serve smoke, functional E2E, ready accuracy, two nightly jobs
+    assert consumers == 6  # serve smoke, MORI, functional E2E, ready accuracy, two nightly jobs
     assert len(set(metadata.values())) == 1
     cleanup = next(job for job, _ in all_jobs if job.get("key") == "cleanup-gpu-image")
     uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}
