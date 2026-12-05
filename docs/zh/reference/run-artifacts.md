@@ -128,6 +128,8 @@ fail-closed 约定。
 
 DSH 0.2 额外保存 `evidence/dsh-runtime.json`（版本、能力、安装锁哈希），以及任务级的
 `dsh-effective-config.yaml`、`dsh-lineage.json`、`dsh-run-status.json` 和 `dsh-processes.jsonl`。
+配置 `agent.plugins` 时，每个任务将本地插件隔离复制到 `dsh-home/plugins/<id>/`，按需保留安装日志
+（`dsh-plugin-install-*.log`），并在 `dsh-settings-snapshot.json` 与 `dsh-run-status.json` 中记录插件状态与来源证据。
 `dsh-sessions/raw/index.json` 建立原始与解码日志的索引；`transcript.jsonl` 按 stdout 的主会话 ID 精确选择。
 `dsh-launch-command.json` 不包含经 stdin 发送的 prompt。超时、取消时尽力保留日志和补丁；外层 cancelled
 结果的 `has_patch` 仍可能为 false，实际导出状态以 `dsh-run-status.json` 为准。身份校验不会改写 `requests.jsonl`。

@@ -337,6 +337,33 @@ vllm bench serve --agentinfer run \
 DSH 通过 pi-ai Chat Completions 请求 Request Proxy，prompt 经 stdin 发送，运行时版本和 npm lockfile 哈希
 记录在 `evidence/dsh-runtime.json`。当前 DSH run 不支持非空的 `backend.api_key_env`。
 
+如需为每个任务分配带上插件的独立 DSH 实例，可在 YAML 中声明 `agent.plugins` 或重复传入 `--agent-plugin`：
+
+```yaml
+agent:
+  type: dsh
+  profile: single
+  executable: dsh
+  plugins:
+    - id: custom-tool
+      path: ./plugins/custom-tool.mjs
+      config:
+        enabled: true
+    - package: "@scope/dsh-extra-tool"
+```
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_dsh.yaml \
+  --agent-executable "$DSH_EXECUTABLE" \
+  --agent-plugin ./plugins/custom-tool.mjs \
+  --task-num 2 --max-concurrency 2 --result-dir results/dsh-plugins
+```
+
+每个任务都会获得独立的 `DSH_HOME` 以及位于 `tasks/<instance_id>/dsh-home/plugins/<id>/` 下的隔离插件副本；
+带 `install` 的规格会在任务私有 `DSH_HOME` 内执行 `dsh plugin --profile headless add`，并在任务启动前通过
+`--dump-config` 校验所有挂载插件已生效。完整字段说明见[基准配置参考](../reference/benchmark-config.md)。
+
 DSH 默认收尾预算为 10 秒，可通过 YAML 的 `experiment.cleanup_timeout_seconds` 调整。
 例如，日志较大或存储较慢时可设置：
 

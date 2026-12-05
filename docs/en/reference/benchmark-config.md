@@ -82,9 +82,38 @@ successful completion still requires validated session evidence.
 | `max_tokens` | `8192` | DSH/ZCode output capacity; match the actual backend. YAML only. |
 | `max_subagents` | `1` | ZCode plan-subagent counts accepted child launches, including failed launches. JiuwenSwarm counts successful child launches per task, including teammates and descendants. |
 | `max_concurrent_subagents` | `1` | Concurrent child limit for ZCode plan-subagent and JiuwenSwarm. JiuwenSwarm counts children executing model or tool work. Must not exceed `max_subagents`. |
+| `plugins` | `[]` | DSH only. Ordered list of plugins provisioned automatically into each task-local `DSH_HOME` before execution. |
 
 The Claude `plan-subagent` profile uses `bypassPermissions`. Enable it only as a non-root user
 or with an approved Claude Code permission setup.
+
+### DSH task plugins (`agent.plugins`)
+
+Each item in `agent.plugins` accepts either a shorthand string or a structured object with strict keys
+(`id`, `path`, `package`, `install`, `config`):
+
+- `path`: Local `.mjs`/`.js`/`.cjs` file or plugin directory (`package.json` `exports`/`module`/`main` or
+  `index.{mjs,js,cjs}`). BenchKit copies the plugin into `<task_dir>/dsh-home/plugins/<id>/` and mounts it via
+  Cordis `- insert:` in `agentbench.patch.yml` so concurrent tasks never share mutable plugin files.
+- `package`: Resolvable Node/DSH package name mounted via Cordis `- insert:`.
+- `install`: Specifier installed into the task-local headless profile via `dsh plugin --profile headless add <spec>`
+  during instance initialization (for example `link:./my-plugin`, `file:./pkg.tgz`, `github:owner/repo#ref`, or a
+  versioned npm spec). Local `link:` and `file:` targets are staged per task before installation. Combine `install`
+  with `package` to install and explicitly mount/configure the package, or set explicit `id` with `config` to
+  override an installed plugin's config. `install`-mode plugins require `pnpm` on `PATH`: local runs fail fast before
+  starting DSH if `pnpm` is unavailable, while Harbor/Terminal-Bench runs automatically provision host `pnpm` during
+  container setup (checking `DSH_PNPM_EXECUTABLE`, Node/DSH-adjacent binaries, then `PATH`) and fail fast if `pnpm` is
+  still unavailable inside the task container.
+- `id`: Optional unique Cordis plugin ID (`[A-Za-z0-9][A-Za-z0-9._-]*`). Derived deterministically when omitted.
+  Reserved internal IDs (`agentbench-bridge`, `agent-default-model`, `llm-pi-ai`, `session-title-llm`) and duplicate
+  IDs are rejected.
+- Shorthand strings classify explicit schemes (`link:`, `file:`, `github:`, `npm:`, `git+`, `http://`, `https://`)
+  and versioned specs (`pkg@ver`) as `install`, paths (leading `.`/`/`/`~`, path separators, or `.mjs`/`.js`/`.cjs`)
+  as `path`, and bare/scoped names (`@scope/pkg`, `pkg`) as `package`.
+
+Non-DSH runtimes reject non-empty `agent.plugins`. Missing local paths, invalid entrypoints, broken/absolute/escaping
+symlinks in local plugin directories, missing `pnpm` for `install`-mode plugins, failed plugin installs, or plugins
+missing/disabled in `dsh-effective-config.yaml` fail closed during preflight or startup.
 
 ## `backend`
 
@@ -112,8 +141,9 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## Path Resolution
 
-YAML `result_dir`, dataset paths, and an `agent.executable` containing directories resolve relative to the YAML file.
-A bare executable name is found through `PATH`. Paths supplied as CLI overrides resolve from the invocation directory.
+YAML `result_dir`, dataset paths, an `agent.executable` containing directories, and relative DSH plugin `path` or
+local `link:`/`file:` install targets resolve relative to the YAML file. A bare executable name is found through
+`PATH`. Paths supplied as CLI overrides resolve from the invocation directory.
 
 See [Benchmark CLI](benchmark-cli.md) for override fields and flag names.
 
