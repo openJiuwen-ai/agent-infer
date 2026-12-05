@@ -527,7 +527,7 @@ def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config
             path.touch()
         uploaded = {
             path
-            for pattern in job["artifact_paths"]
+            for pattern in job["env"]["AGENTINFER_CI_ARTIFACT_PATHS"].splitlines()
             for expanded in expand_braces(pattern)
             for path in checkout.glob(expanded)
             if path.is_file()
@@ -590,7 +590,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
                 assert key in metadata, "a GPU consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
                 consumers += 1
-    assert consumers == 6  # serve smoke, functional E2E, two ready accuracy jobs, two nightly jobs
+    assert consumers == 7  # serve smoke, MORI, functional E2E, two ready accuracy jobs, two nightly jobs
     assert len(set(metadata.values())) == 1
     cleanup = next(job for job, _ in all_jobs if job.get("key") == "cleanup-gpu-image")
     uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}
@@ -600,6 +600,43 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
     for name in ("test-ready.yml", "test-nightly.yml"):
         for job, _ in jobs(pipelines[name]["steps"]):
             assert not any("docker rmi" in command and "-gpu" in command for command in job.get("commands", []))
+
+
+def test_ci_test_jobs_use_container_workspaces():
+    import runpy
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    buildkite = repo / ".buildkite"
+    render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
+    compose = yaml.safe_load((repo / "docker/docker-compose.yml").read_text(encoding="utf-8"))
+    assert compose["x-ci-base"]["working_dir"] == "/app"
+    assert "BUILDKITE_BUILD_CHECKOUT_PATH" not in str(compose)
+    for service in compose["services"].values():
+        for volume in service.get("volumes", []):
+            target = volume["target"] if isinstance(volume, dict) else volume.split(":")[1]
+            assert target != "/app" and not target.startswith("/app/")
+
+    checked = 0
+    for name in ("test-ready.yml", "test-nightly.yml"):
+        path = buildkite / name
+        declared = yaml.safe_load(path.read_text(encoding="utf-8"))
+        pipeline = yaml.safe_load(render(path, buildkite / "hardware.yml"))
+        for source, step in zip(declared["steps"], pipeline["steps"], strict=True):
+            for definition, job in zip(source.get("steps", [source]), step.get("steps", [step]), strict=True):
+                if "mirror_hardwares" not in definition or definition.get("host_only"):
+                    continue
+                (plugin,) = job["plugins"]
+                config = plugin["docker-compose#v4.9.0"]
+                assert config["volumes"] == ["./.git:/app/.git:ro"]
+                assert "artifact_paths" not in job
+                if "AGENTINFER_CI_ARTIFACT_PATHS" in job["env"]:
+                    assert config["mount-buildkite-agent"]
+                    assert "AGENTINFER_CI_ARTIFACT_PATHS" in config["environment"]
+                    assert any("upload-test-artifacts.sh" in command for command in job["commands"])
+                checked += 1
+    assert checked > 0
 
 
 @pytest.mark.parametrize("case_path,original_case", BENCHMARKS, ids=[case.test_name for _, case in BENCHMARKS])

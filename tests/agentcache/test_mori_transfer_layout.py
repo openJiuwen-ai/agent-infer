@@ -18,9 +18,8 @@ from vllm.v1.simple_kv_offload import cuda_mem_ops
 from vllm.v1.simple_kv_offload.metadata import SimpleCPUOffloadMetadata
 
 from agentinfer.agentcache.mori import connector as mori
-from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = pytest.mark.ready
 
 
 class _CudaRegion:
@@ -52,6 +51,8 @@ def _bind_layerwise_worker(monkeypatch, source, destination, stream, *, cuda=Tru
     return connector
 
 
+@pytest.mark.L20
+@pytest.mark.cards_1
 @pytest.mark.parametrize(("use_v2", "layerwise"), [(True, True), (False, True), (True, False)])
 def test_registered_layers_select_v2_graph_dispatch(monkeypatch, use_v2, layerwise):
     from agentinfer.agentcache.mori import vllm_compat
@@ -86,6 +87,7 @@ def test_registered_layers_select_v2_graph_dispatch(monkeypatch, use_v2, layerwi
         (list(range(1, 33)), list(range(41, 73)), None, [1] * 32),
     ],
 )
+@pytest.mark.cpu
 def test_layerwise_h2d_uses_native_copy_and_records_event_after_each_layer(
     monkeypatch, source, destination, bounds, runs
 ):
@@ -151,6 +153,7 @@ def test_layerwise_h2d_uses_native_copy_and_records_event_after_each_layer(
         (list(range(1, 18)) + list(range(20, 120, 2)), list(range(1, 68))),  # below 25% savings
     ],
 )
+@pytest.mark.cpu
 def test_h2d_range_planner_declines_ambiguous_page_mappings(source, destination):
     assert (
         mori._contiguous_load_runs(
@@ -162,6 +165,7 @@ def test_h2d_range_planner_declines_ambiguous_page_mappings(source, destination)
     )
 
 
+@pytest.mark.cpu
 def test_layerwise_load_drains_previous_copy_if_a_later_native_call_fails(monkeypatch):
     load_stream = SimpleNamespace(cuda_stream=73, synchronize=Mock())
     driver = Mock(side_effect=[0, 91])
@@ -185,6 +189,7 @@ def test_layerwise_load_drains_previous_copy_if_a_later_native_call_fails(monkey
     assert not connector.worker_handler._load_events
 
 
+@pytest.mark.cpu
 def test_layerwise_regions_must_match_native_dense_bases_strides_and_not_overlap():
     storage = torch.empty(16, 32, dtype=torch.uint8)
     first = storage[:8]

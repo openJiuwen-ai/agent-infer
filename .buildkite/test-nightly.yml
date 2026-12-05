@@ -15,39 +15,46 @@ steps:
         secrets:
           - HF_TOKEN
         mirror_hardwares: l20_2
-        env:
-          PYTEST_ADDOPTS: >-
-            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and nightly"
-            --correctness-ci --benchmark-run-as-user test-user
-            --correctness-evaluation-config /opt/agentbench/evaluation.yaml
-        plugins:
+        plugins: &accuracy-plugins
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
               cli-version: 2
               run: agentinfer-accuracy
               skip-pull: true
               require-prebuild: true
+              mount-buildkite-agent: true
+              volumes:
+                - ./.git:/app/.git:ro
               environment:
                 - HF_TOKEN
                 - HOME=/tmp/ci-home
                 - PYTEST_ADDOPTS
+                - AGENTINFER_CI_ARTIFACT_PATHS
+                - BUILDKITE_AGENT_ENDPOINT
+                - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
+        env:
+          AGENTINFER_CI_ARTIFACT_PATHS: |-
+            tests/run/acc/baseline-*/pytest.log
+            tests/run/acc/baseline-*/*/*-requirements.txt
+            tests/run/acc/baseline-*/*/vllm-logs/*.log
+            tests/run/acc/*-baseline-*/{manifest,summary,task_index}.json
+            tests/run/acc/*-baseline-*/proxy.*.log
+            tests/run/acc/*-baseline-*/tasks/*/*.{json,jsonl,patch}
+            tests/run/acc/*-baseline-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log
+            tests/run/acc/*-baseline-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log
+            tests/run/acc/*-baseline-*/tasks/*/jiuwenbox-audit/*.log
+            tests/run/acc/*-baseline-*/evaluations/*/*.{json,jsonl,log}
+            tests/run/acc/*-baseline-*/evaluations/*/raw/**/*.{json,log,txt}
+            tests/result/acc/*-baseline-*/correctness.json
+          PYTEST_ADDOPTS: >-
+            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and nightly"
+            --correctness-ci --benchmark-run-as-user test-user
+            --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         concurrency: 1
         concurrency_group: agentinfer/nightly-accuracy-l20
         timeout_in_minutes: 90
-        artifact_paths:
-          - "tests/run/acc/baseline-*/pytest.log"
-          - "tests/run/acc/baseline-*/*/*-requirements.txt"
-          - "tests/run/acc/baseline-*/*/vllm-logs/*.log"
-          - "tests/run/acc/*-baseline-*/{manifest,summary,task_index}.json"
-          - "tests/run/acc/*-baseline-*/proxy.*.log"
-          - "tests/run/acc/*-baseline-*/tasks/*/*.{json,jsonl,patch}"
-          - "tests/run/acc/*-baseline-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log"
-          - "tests/run/acc/*-baseline-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log"
-          - "tests/run/acc/*-baseline-*/tasks/*/jiuwenbox-audit/*.log"
-          - "tests/run/acc/*-baseline-*/evaluations/*/*.{json,jsonl,log}"
-          - "tests/run/acc/*-baseline-*/evaluations/*/raw/**/*.{json,log,txt}"
-          - "tests/result/acc/*-baseline-*/correctness.json"
         commands:
+          - . ./.buildkite/upload-test-artifacts.sh
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k baseline
 
       - label: "accuracy: AgentInfer"
@@ -56,37 +63,28 @@ steps:
         secrets:
           - HF_TOKEN
         mirror_hardwares: l20_2
+        plugins: *accuracy-plugins
         env:
+          AGENTINFER_CI_ARTIFACT_PATHS: |-
+            tests/run/acc/agentinfer-*/pytest.log
+            tests/run/acc/agentinfer-*/*/*-requirements.txt
+            tests/run/acc/agentinfer-*/*/vllm-logs/*.log
+            tests/run/acc/*-agentinfer-*/{manifest,summary,task_index}.json
+            tests/run/acc/*-agentinfer-*/proxy.*.log
+            tests/run/acc/*-agentinfer-*/tasks/*/*.{json,jsonl,patch}
+            tests/run/acc/*-agentinfer-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log
+            tests/run/acc/*-agentinfer-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log
+            tests/run/acc/*-agentinfer-*/tasks/*/jiuwenbox-audit/*.log
+            tests/run/acc/*-agentinfer-*/evaluations/*/*.{json,jsonl,log}
+            tests/run/acc/*-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}
+            tests/result/acc/*-agentinfer-*/correctness.json
           PYTEST_ADDOPTS: >-
             -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and nightly"
             --correctness-ci --benchmark-run-as-user test-user
             --correctness-evaluation-config /opt/agentbench/evaluation.yaml
-        plugins:
-          - docker-compose#v4.9.0:
-              config: docker/docker-compose.yml
-              cli-version: 2
-              run: agentinfer-accuracy
-              skip-pull: true
-              require-prebuild: true
-              environment:
-                - HF_TOKEN
-                - HOME=/tmp/ci-home
-                - PYTEST_ADDOPTS
         concurrency: 1
         concurrency_group: agentinfer/nightly-accuracy-l20
         timeout_in_minutes: 90
-        artifact_paths:
-          - "tests/run/acc/agentinfer-*/pytest.log"
-          - "tests/run/acc/agentinfer-*/*/*-requirements.txt"
-          - "tests/run/acc/agentinfer-*/*/vllm-logs/*.log"
-          - "tests/run/acc/*-agentinfer-*/{manifest,summary,task_index}.json"
-          - "tests/run/acc/*-agentinfer-*/proxy.*.log"
-          - "tests/run/acc/*-agentinfer-*/tasks/*/*.{json,jsonl,patch}"
-          - "tests/run/acc/*-agentinfer-*/tasks/*/{*.stderr,*.stdout,*-error,terminal-final}.log"
-          - "tests/run/acc/*-agentinfer-*/tasks/*/jiuwenswarm-instance/{data/agent/.logs,data/logs,home/.jiuwenswarm/logs}/**/*.log"
-          - "tests/run/acc/*-agentinfer-*/tasks/*/jiuwenbox-audit/*.log"
-          - "tests/run/acc/*-agentinfer-*/evaluations/*/*.{json,jsonl,log}"
-          - "tests/run/acc/*-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}"
-          - "tests/result/acc/*-agentinfer-*/correctness.json"
         commands:
+          - . ./.buildkite/upload-test-artifacts.sh
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k agentinfer
