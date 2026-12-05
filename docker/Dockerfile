@@ -52,6 +52,12 @@ RUN curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${
 # Accept the CI agent's Python index without invalidating the Node layers.
 ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple/
 
+# Restore nvJitLink from its versioned wheel and check imports during the build.
+RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
+ && pip install --no-cache-dir --no-deps --force-reinstall \
+      "nvidia-nvjitlink==${nvjitlink_version}" \
+ && python3 -c "import torch; import vllm"
+
 # Install deps before COPY so unchanged deps hit layer cache across PRs (vllm-omni deps-cache pattern).
 RUN pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' \
