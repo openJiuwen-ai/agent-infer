@@ -10,14 +10,19 @@ shutdown for one benchmark task.
 
 import asyncio
 import errno
+import ipaddress
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
+import sys
+import threading
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, cast
@@ -29,6 +34,38 @@ logger = logging.getLogger(__name__)
 
 _STARTUP_TIMEOUT_SECONDS = 120.0
 _STOP_TIMEOUT_SECONDS = 10.0
+_GROUP_REAP_TIMEOUT_SECONDS = 1.0
+_PORT_BIND_MAX_ATTEMPTS = 3
+_PORT_RESERVATION_LOCK = threading.Lock()
+_RESERVED_PORTS: set[int] = set()
+_ADDRESS_IN_USE_MARKERS = (
+    "address already in use",
+    "errno 98",
+    "eaddrinuse",
+    "no available port group",
+)
+_PORT_ALREADY_IN_USE_RE = re.compile(r"\bports?\b[^\n]*\balready in use\b")
+
+
+@dataclass
+class _PortLease:
+    port: int
+    _claim: socket.socket | None = None
+    _released: bool = False
+
+    def release(self) -> None:
+        with _PORT_RESERVATION_LOCK:
+            if self._released:
+                return
+            self._released = True
+            _RESERVED_PORTS.discard(self.port)
+            claim = self._claim
+            self._claim = None
+        if claim is not None:
+            try:
+                claim.close()
+            except OSError:
+                pass
 
 
 class JiuwenInstance:
@@ -63,7 +100,9 @@ class JiuwenInstance:
         self.data_dir = self.root / "data"
         self.sandbox_tmp_dir = self.root / "sandbox-tmp"
         self.config_path = self.data_dir / "config" / "config.yaml"
-        self.web_port, self.agent_server_port, self.gateway_port = _allocate_ports(3)
+        self._service_port_leases: list[_PortLease] = _reserve_ports(3)
+        self._jiuwenbox_port_lease: _PortLease | None = None
+        self.web_port, self.agent_server_port, self.gateway_port = (lease.port for lease in self._service_port_leases)
         self.gateway_url = f"ws://127.0.0.1:{self.gateway_port}/tui"
         # jiuwenbox-server owns the per-task SysOperation SANDBOX backend.
         # Its listen port is allocated immediately before spawn to keep the
@@ -116,24 +155,7 @@ class JiuwenInstance:
             await self._start_jiuwenbox_server()
             await asyncio.to_thread(self._configure)
 
-            env_paths = (
-                self.data_dir / "config" / ".env",
-                self.home_dir / ".jiuwenswarm" / "config" / ".env",
-            )
-            self._port_env_signatures = {path: _file_signature(path) for path in env_paths}
-            start_executable = _companion_executable(self.executable, "jiuwenswarm-start")
-            self._stdout = (self.artifact_dir / "jiuwenswarm-services.stdout.log").open("wb")
-            self._stderr = (self.artifact_dir / "jiuwenswarm-services.stderr.log").open("wb")
-            self._process = await asyncio.create_subprocess_exec(
-                start_executable,
-                "app",
-                cwd=self.workspace,
-                env=self.environment,
-                stdout=self._stdout,
-                stderr=self._stderr,
-                start_new_session=os.name != "nt",
-            )
-            await self._wait_ready()
+            await self._start_app_services()
             await self._wait_worker_extension()
         except BaseException:
             try:
@@ -236,6 +258,41 @@ class JiuwenInstance:
             return False
         return False
 
+    def __del__(self) -> None:
+        try:
+            self._release_port_leases()
+        except Exception:
+            pass
+
+    def _apply_service_ports(self, leases: list[_PortLease]) -> None:
+        old_leases = self._service_port_leases
+        self._service_port_leases = leases
+        self.web_port, self.agent_server_port, self.gateway_port = (lease.port for lease in leases)
+        self.gateway_url = f"ws://127.0.0.1:{self.gateway_port}/tui"
+        self.environment.update(
+            {
+                "WEB_PORT": str(self.web_port),
+                "AGENT_SERVER_PORT": str(self.agent_server_port),
+                "GATEWAY_PORT": str(self.gateway_port),
+                "JIUWENSWARM_WEB_PORT": str(self.web_port),
+                "JIUWENSWARM_AGENT_SERVER_PORT": str(self.agent_server_port),
+                "JIUWENSWARM_GATEWAY_PORT": str(self.gateway_port),
+            }
+        )
+        for lease in old_leases:
+            lease.release()
+
+    def _release_port_leases(self) -> None:
+        leases = getattr(self, "_service_port_leases", None)
+        if leases:
+            self._service_port_leases = []
+            for lease in leases:
+                lease.release()
+        box_lease = getattr(self, "_jiuwenbox_port_lease", None)
+        if box_lease is not None:
+            self._jiuwenbox_port_lease = None
+            box_lease.release()
+
     async def stop(self) -> None:
         """Terminate owned Jiuwen processes and close their log streams."""
 
@@ -245,6 +302,7 @@ class JiuwenInstance:
             if self._gateway_claim is not None:
                 self._gateway_claim.close()
                 self._gateway_claim = None
+            self._release_port_leases()
 
     async def _stop_services(self) -> None:
         init_process = self._init_process
@@ -254,7 +312,7 @@ class JiuwenInstance:
         process = self._process
         self._process = None
         if process is not None:
-            await _terminate_process(process)
+            await _terminate_process(process, terminate_group_on_exit=True)
         try:
             if self._runtime_dir is not None:
                 await self._stop_runtime_worker()
@@ -287,7 +345,7 @@ class JiuwenInstance:
 
         owned_process, interpreter = worker
         try:
-            with (self.artifact_dir / "jiuwenswarm-worker-stop.log").open("wb") as log:
+            with (self.artifact_dir / "jiuwenswarm-worker-stop.log").open("ab") as log:
                 try:
                     await self._request_worker_shutdown(interpreter, log)
                 except (OSError, RuntimeError) as exc:
@@ -324,41 +382,132 @@ class JiuwenInstance:
         if process.returncode:
             raise RuntimeError(f"Worker shutdown helper exited with code {process.returncode}")
 
+    async def _wait_jiuwenbox_ready(self) -> int | None:
+        """Wait for this jiuwenbox-server process tree to own the port and answer /health."""
+
+        process = self._jiuwenbox_process
+        if process is None:
+            raise RuntimeError("jiuwenbox-server process was not started")
+        deadline = asyncio.get_running_loop().time() + _STARTUP_TIMEOUT_SECONDS
+        while asyncio.get_running_loop().time() < deadline:
+            if process.returncode is not None:
+                return process.returncode
+            if await asyncio.to_thread(_owns_jiuwenbox_port, process.pid, self.jiuwenbox_port) and (
+                await asyncio.to_thread(_jiuwenbox_healthy, self.jiuwenbox_url)
+            ):
+                return None
+            await asyncio.sleep(0.2)
+        raise TimeoutError("jiuwenbox-server startup timed out")
+
+    def _close_log_handles(self, *handle_names: str) -> None:
+        for handle_name in handle_names:
+            handle = getattr(self, handle_name)
+            if handle is not None:
+                handle.close()
+                setattr(self, handle_name, None)
+
     async def _start_jiuwenbox_server(self) -> None:
-        """Launch a task-local jiuwenbox-server bound to the allocated port."""
+        """Launch a task-local jiuwenbox-server bound to a reserved port, retrying on bind collisions."""
 
         executable = _companion_executable(self.executable, "jiuwenbox-server")
         if shutil.which(executable) is None:
             raise RuntimeError(f"jiuwenbox-server is required for isolation but is not executable: {executable}")
-        self.jiuwenbox_port = _allocate_ports(1)[0]
-        self.jiuwenbox_url = f"http://127.0.0.1:{self.jiuwenbox_port}"
-        self._jiuwenbox_stdout = (self.artifact_dir / "jiuwenbox-server.stdout.log").open("wb")
-        self._jiuwenbox_stderr = (self.artifact_dir / "jiuwenbox-server.stderr.log").open("wb")
-        env = dict(self.environment)
-        env["JIUWENBOX_POLICY_PATH"] = str(self.jiuwenbox_policy_path)
-        self._jiuwenbox_process = await asyncio.create_subprocess_exec(
-            executable,
-            "--listen",
-            self.jiuwenbox_url,
-            "--save-logs",
-            str(self.artifact_dir / "jiuwenbox-audit"),
-            cwd=self.artifact_dir,
-            env=env,
-            stdout=self._jiuwenbox_stdout,
-            stderr=self._jiuwenbox_stderr,
-            start_new_session=os.name != "nt",
-        )
-        # Wait for the HTTP server to answer /health before creating a sandbox.
-        deadline = asyncio.get_running_loop().time() + _STARTUP_TIMEOUT_SECONDS
-        while asyncio.get_running_loop().time() < deadline:
-            if self._jiuwenbox_process.returncode is not None:
-                raise RuntimeError(
-                    f"jiuwenbox-server exited during startup with code {self._jiuwenbox_process.returncode}"
-                )
-            if await asyncio.to_thread(_jiuwenbox_healthy, self.jiuwenbox_url):
+        stderr_path = self.artifact_dir / "jiuwenbox-server.stderr.log"
+        stdout_path = self.artifact_dir / "jiuwenbox-server.stdout.log"
+        excluded_ports: set[int] = set()
+        for attempt in range(1, _PORT_BIND_MAX_ATTEMPTS + 1):
+            new_lease = _reserve_ports(1, exclude=excluded_ports)[0]
+            if self._jiuwenbox_port_lease is not None:
+                self._jiuwenbox_port_lease.release()
+            self._jiuwenbox_port_lease = new_lease
+            self.jiuwenbox_port = new_lease.port
+            self.jiuwenbox_url = f"http://127.0.0.1:{self.jiuwenbox_port}"
+            self._jiuwenbox_stdout, self._jiuwenbox_stderr, stdout_offset, stderr_offset = _open_attempt_logs(
+                stdout_path, stderr_path, "jiuwenbox-server", attempt
+            )
+            env = {**self.environment, "JIUWENBOX_POLICY_PATH": str(self.jiuwenbox_policy_path)}
+            self._jiuwenbox_process = await asyncio.create_subprocess_exec(
+                executable,
+                "--listen",
+                self.jiuwenbox_url,
+                "--save-logs",
+                str(self.artifact_dir / "jiuwenbox-audit"),
+                cwd=self.artifact_dir,
+                env=env,
+                stdout=self._jiuwenbox_stdout,
+                stderr=self._jiuwenbox_stderr,
+                start_new_session=os.name != "nt",
+            )
+            exited_code = await self._wait_jiuwenbox_ready()
+            if exited_code is None:
                 return
-            await asyncio.sleep(0.2)
-        raise TimeoutError("jiuwenbox-server startup timed out")
+            process, self._jiuwenbox_process = self._jiuwenbox_process, None
+            await _terminate_process(process, terminate_group_on_exit=True)
+            self._close_log_handles("_jiuwenbox_stdout", "_jiuwenbox_stderr")
+            if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(
+                (stderr_path, stderr_offset), (stdout_path, stdout_offset)
+            ):
+                logger.warning(
+                    "jiuwenbox-server hit address-in-use on port %s (attempt %s/%s); reallocating",
+                    self.jiuwenbox_port,
+                    attempt,
+                    _PORT_BIND_MAX_ATTEMPTS,
+                )
+                excluded_ports.add(self.jiuwenbox_port)
+                continue
+            raise RuntimeError(f"jiuwenbox-server exited during startup with code {exited_code}")
+
+    async def _start_app_services(self) -> None:
+        """Start Jiuwen Gateway/AgentServer and retry with fresh ports on bind collisions."""
+
+        env_paths = (
+            self.data_dir / "config" / ".env",
+            self.home_dir / ".jiuwenswarm" / "config" / ".env",
+        )
+        start_executable = _companion_executable(self.executable, "jiuwenswarm-start")
+        stdout_path = self.artifact_dir / "jiuwenswarm-services.stdout.log"
+        stderr_path = self.artifact_dir / "jiuwenswarm-services.stderr.log"
+        excluded_ports: set[int] = set()
+
+        for attempt in range(1, _PORT_BIND_MAX_ATTEMPTS + 1):
+            self._port_env_signatures = {path: _file_signature(path) for path in env_paths}
+            self._stdout, self._stderr, stdout_offset, stderr_offset = _open_attempt_logs(
+                stdout_path, stderr_path, "jiuwenswarm-start", attempt
+            )
+            self._process = await asyncio.create_subprocess_exec(
+                start_executable,
+                "app",
+                cwd=self.workspace,
+                env=self.environment,
+                stdout=self._stdout,
+                stderr=self._stderr,
+                start_new_session=os.name != "nt",
+            )
+            try:
+                await self._wait_ready()
+                return
+            except RuntimeError:
+                process = self._process
+                self._process = None
+                if process is not None:
+                    await _terminate_process(process, terminate_group_on_exit=True)
+                await self._stop_runtime_worker()
+                self._close_log_handles("_stdout", "_stderr")
+                if attempt < _PORT_BIND_MAX_ATTEMPTS and _is_address_in_use_log(
+                    (stderr_path, stderr_offset),
+                    (stdout_path, stdout_offset),
+                ):
+                    collided = (self.web_port, self.agent_server_port, self.gateway_port)
+                    logger.warning(
+                        "jiuwenswarm-start hit address-in-use on ports %s (attempt %s/%s); reallocating",
+                        collided,
+                        attempt,
+                        _PORT_BIND_MAX_ATTEMPTS,
+                    )
+                    excluded_ports.update(collided)
+                    self._apply_service_ports(_reserve_ports(3, exclude=excluded_ports))
+                    continue
+                raise
 
     async def _wait_ready(self) -> None:
         """Wait for Gateway and AgentServer while following published fallback ports."""
@@ -609,17 +758,142 @@ def _companion_executable(executable: Path, name: str) -> str:
     return shutil.which(name) or name
 
 
-def _allocate_ports(count: int) -> tuple[int, ...]:
-    sockets = []
+def _claim_port_reservation(port: int) -> tuple[bool, socket.socket | None]:
+    """Claim a cross-process abstract socket for a reserved port on Linux."""
+
+    if not sys.platform.startswith("linux"):
+        return True, None
+    claim = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-        for _ in range(count):
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.bind(("127.0.0.1", 0))
-            sockets.append(sock)
-        return tuple(int(sock.getsockname()[1]) for sock in sockets)
+        claim.bind(f"\0agentinfer.jiuwenswarm.port.{port}")
+    except OSError as exc:
+        claim.close()
+        if exc.errno == errno.EADDRINUSE:
+            return False, None
+        raise
+    return True, claim
+
+
+def _reserve_ports(count: int, *, exclude: Collection[int] = ()) -> list[_PortLease]:
+    """Allocate and reserve `count` loopback TCP ports across concurrent tasks and processes."""
+
+    if count <= 0:
+        return []
+    excluded = set(exclude)
+    max_probes = max(64, count * 64)
+    leases: list[_PortLease] = []
+    probe_sockets: list[socket.socket] = []
+    try:
+        with _PORT_RESERVATION_LOCK:
+            for _ in range(max_probes):
+                if len(leases) >= count:
+                    break
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                probe_sockets.append(sock)
+                sock.bind(("127.0.0.1", 0))
+                port = int(sock.getsockname()[1])
+                if port in _RESERVED_PORTS or port in excluded:
+                    continue
+                claimed, claim_socket = _claim_port_reservation(port)
+                if not claimed:
+                    continue
+                _RESERVED_PORTS.add(port)
+                leases.append(_PortLease(port=port, _claim=claim_socket))
+        if len(leases) < count:
+            raise RuntimeError(f"Unable to reserve {count} unique loopback ports after {max_probes} probes")
+        return leases
+    except BaseException:
+        for lease in leases:
+            lease.release()
+        raise
     finally:
-        for sock in sockets:
-            sock.close()
+        for sock in probe_sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _allocate_ports(count: int) -> tuple[int, ...]:
+    leases = _reserve_ports(count)
+    try:
+        return tuple(lease.port for lease in leases)
+    finally:
+        for lease in leases:
+            lease.release()
+
+
+def _open_attempt_logs(
+    stdout_path: Path,
+    stderr_path: Path,
+    label: str,
+    attempt: int,
+) -> tuple[BinaryIO, BinaryIO, int, int]:
+    """Open append-only service logs and return starting byte offsets for this attempt."""
+
+    stdout_handle = stdout_path.open("ab")
+    try:
+        stderr_handle = stderr_path.open("ab")
+    except BaseException:
+        stdout_handle.close()
+        raise
+    if attempt > 1:
+        marker = f"\n--- {label} retry attempt {attempt}/{_PORT_BIND_MAX_ATTEMPTS} ---\n".encode()
+        stdout_handle.write(marker)
+        stderr_handle.write(marker)
+        stdout_handle.flush()
+        stderr_handle.flush()
+    return stdout_handle, stderr_handle, stdout_path.stat().st_size, stderr_path.stat().st_size
+
+
+def _is_local_bind_ip(address: str) -> bool:
+    """Return True for loopback or wildcard bind addresses without hardcoded literals."""
+
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _is_address_in_use_log(*log_entries: Path | tuple[Path, int]) -> bool:
+    for entry in log_entries:
+        if isinstance(entry, tuple):
+            log_path, start_offset = entry
+        else:
+            log_path, start_offset = entry, 0
+        try:
+            with log_path.open("rb") as fh:
+                if start_offset > 0:
+                    fh.seek(start_offset)
+                content = fh.read().decode("utf-8", errors="ignore").lower()
+        except OSError:
+            continue
+        if any(marker in content for marker in _ADDRESS_IN_USE_MARKERS) or _PORT_ALREADY_IN_USE_RE.search(content):
+            return True
+    return False
+
+
+def _owns_jiuwenbox_port(launcher_pid: int, port: int) -> bool:
+    """Confirm the loopback listener on `port` belongs to this JiuwenBox process tree."""
+
+    try:
+        root = psutil.Process(launcher_pid)
+        candidates = [root, *root.children(recursive=True)]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+    for proc in candidates:
+        try:
+            if any(
+                conn.status == psutil.CONN_LISTEN and _is_local_bind_ip(conn.laddr.ip) and conn.laddr.port == port
+                for conn in proc.net_connections(kind="tcp")
+            ):
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return False
 
 
 def _port_open(port: int) -> bool:
@@ -712,10 +986,47 @@ def _file_signature(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
-async def _terminate_process(process: asyncio.subprocess.Process) -> None:
+async def _reap_process_group(pgid: int, timeout: float | None = None) -> None:
+    """Terminate any surviving processes in a POSIX process group after the leader exits."""
+
+    if os.name == "nt" or pgid <= 0:
+        return
+    wait_timeout = _GROUP_REAP_TIMEOUT_SECONDS if timeout is None else timeout
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_timeout
+    while loop.time() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        return
+    kill_deadline = loop.time() + min(wait_timeout, 0.5)
+    while loop.time() < kill_deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.05)
+
+
+async def _terminate_process(
+    process: asyncio.subprocess.Process,
+    *,
+    terminate_group_on_exit: bool = False,
+) -> None:
     """Terminate the process group, escalating to a kill after the stop timeout."""
 
     if process.returncode is not None:
+        if terminate_group_on_exit:
+            await _reap_process_group(process.pid)
         return
     if os.name == "nt":
         process.terminate()
@@ -726,6 +1037,8 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
             pass
     try:
         await asyncio.wait_for(process.wait(), _STOP_TIMEOUT_SECONDS)
+        if terminate_group_on_exit:
+            await _reap_process_group(process.pid)
         return
     except asyncio.TimeoutError:
         pass
@@ -737,6 +1050,8 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
         except ProcessLookupError:
             pass
     await process.wait()
+    if terminate_group_on_exit:
+        await _reap_process_group(process.pid)
 
 
 def _jiuwenbox_healthy(base_url: str) -> bool:
