@@ -78,7 +78,7 @@ successful completion still requires validated session evidence.
 | `executable` | `claude` | Agent CLI command name or path. |
 | `tmux_startup_seconds` | `2.0` | tmux session startup wait; must be `>= 0`. |
 | `terminal_capture_interval_seconds` | `30` | Terminal evidence capture interval; must be `>= 1`. |
-| `context_window` | `262144` | DSH/ZCode model context capacity; match the actual backend. YAML only. |
+| `context_window` | `262144` | DSH/ZCode/JiuwenSwarm model context capacity; match the actual backend. |
 | `max_tokens` | `8192` | DSH/ZCode output capacity; match the actual backend. YAML only. |
 | `max_subagents` | `1` | ZCode plan-subagent counts accepted child launches, including failed launches. JiuwenSwarm counts successful child launches per task, including teammates and descendants. |
 | `max_concurrent_subagents` | `1` | Concurrent child limit for ZCode plan-subagent and JiuwenSwarm. JiuwenSwarm counts children executing model or tool work. Must not exceed `max_subagents`. |
