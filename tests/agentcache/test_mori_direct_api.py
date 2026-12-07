@@ -26,7 +26,7 @@ from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddl
 from agentinfer.agentcache.mori.serving.api import mori_parsed_request_body
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 requires_vllm = pytest.mark.skipif(find_spec("vllm") is None, reason="uses native vLLM HTTP interfaces")
 
 

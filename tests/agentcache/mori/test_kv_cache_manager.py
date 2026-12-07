@@ -28,7 +28,7 @@ from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 @pytest.mark.parametrize(

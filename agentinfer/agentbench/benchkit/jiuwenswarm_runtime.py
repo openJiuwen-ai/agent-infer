@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -131,9 +132,15 @@ def build_runtime(output_dir: Path) -> None:
                 shutil.rmtree(path)
         for name in ("pip", "pip3", "pip3.12"):
             (python.parent / name).unlink(missing_ok=True)
+        # A venv with system site-packages can expose shadowed distributions.
+        # Keep the first version in import order for each normalized name.
+        versions: dict[str, str] = {}
+        for distribution in metadata.distributions():
+            name = re.sub(r"[-_.]+", "-", distribution.metadata["Name"]).lower()
+            versions.setdefault(name, distribution.version)
         constraints = root / "host-constraints.txt"
         constraints.write_text(
-            "\n".join(sorted({f"{d.metadata['Name']}=={d.version}" for d in metadata.distributions()})) + "\n",
+            "\n".join(f"{name}=={version}" for name, version in sorted(versions.items())) + "\n",
             encoding="utf-8",
         )
         subprocess.run(

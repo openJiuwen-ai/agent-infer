@@ -1,8 +1,6 @@
 # CI service. GPU and CPU builds run in parallel and must not share a tag:
-# each one deletes its own tag before building. Bind-mount the checkout onto
-# itself for pytest, and also onto /app. The image editable-installs
-# agentinfer there, and the vllm console script loads that path rather than
-# the pytest working directory.
+# each one deletes its own tag before building. Test jobs use the source
+# installed in the image, with private workspace and output directories.
 x-nvidia-driver-bind: &nvidia-driver-bind
   type: bind
   read_only: true
@@ -10,27 +8,25 @@ x-nvidia-driver-bind: &nvidia-driver-bind
     create_host_path: false
 
 x-ci-base: &ci-base
-  build: &ci-build
+  build:
     context: ..
     dockerfile: docker/Dockerfile
     target: ci
     # Share host source settings with explicit and plugin-triggered builds.
-    args: &ci-build-args
+    args:
       PIP_INDEX_URL:
       ZCODE_REPOSITORY:
       GITHUB_GIT_BASE_URL:
-  # Runs as root, then ci-entrypoint.sh switches to the UID that owns the
-  # checkout (the working directory). Do not set `user:` here.
+      CI_INSTALL_HARBOR: "1"
+  # The entrypoint sets up the private workspace before dropping privileges.
   entrypoint: ["/usr/local/bin/ci-entrypoint.sh"]
-  working_dir: ${BUILDKITE_BUILD_CHECKOUT_PATH:-/app}
+  working_dir: /app
   network_mode: host
   ipc: host
   shm_size: 64gb
   cap_add: [SYS_PTRACE]
   volumes:
     - &models-bind /home/models:/home/models
-    - &checkout-bind ${BUILDKITE_BUILD_CHECKOUT_PATH:-/app}:${BUILDKITE_BUILD_CHECKOUT_PATH:-/app}
-    - &app-bind ${BUILDKITE_BUILD_CHECKOUT_PATH:-/app}:/app
   environment: &ci-environment
     HF_ENDPOINT: https://hf-mirror.com
     HF_HOME: /home/models
@@ -38,9 +34,9 @@ x-ci-base: &ci-base
     HOME: /tmp/ci-home
     # Empty unless the step sets it. ci-entrypoint.sh stays root only then.
     AGENTINFER_CI_AS_ROOT: ${AGENTINFER_CI_AS_ROOT:-}
-    # Root workers and sudo-wrapped benchmarks share the checkout. Avoid
-    # root-owned __pycache__ directories that block the next host checkout.
     PYTHONDONTWRITEBYTECODE: "1"
+    # The CI plugin mounts Git metadata read-only for source-control evidence.
+    GIT_OPTIONAL_LOCKS: "0"
     PYTEST_ADDOPTS: -o cache_dir=/tmp/pytest-cache
 
 services:
@@ -71,8 +67,6 @@ services:
       AGENTINFER_CI_NVIDIA_DRIVER_DIR: /opt/agentbench-nvidia-driver
     volumes:
       - *models-bind
-      - *checkout-bind
-      - *app-bind
       - <<: *nvidia-driver-bind
         source: ${AGENTINFER_CI_NVIDIA_LIB_DIR:-/usr/lib/x86_64-linux-gnu}/libcuda.so.1
         target: /opt/agentbench-nvidia-driver/libcuda.so
@@ -97,11 +91,6 @@ services:
 
   agentinfer-cpu:
     <<: *ci-base
-    build:
-      <<: *ci-build
-      args:
-        <<: *ci-build-args
-        CI_INSTALL_HARBOR: "1"
     image: agentinfer-ci:${BUILDKITE_BUILD_ID:-local}-cpu
 
   # Reuse the GPU CI image; accuracy alone needs root and the scoring Docker socket.

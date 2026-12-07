@@ -21,7 +21,6 @@ from tests.e2e.helpers.server import managed_vllm
 
 from .output import output_dir_name
 
-_CHECKOUT_OWNER = pytest.StashKey[tuple[Path, int, int]]()
 _ARTIFACT_ROOT = pytest.StashKey[Path]()
 
 
@@ -56,7 +55,10 @@ def _artifact_root(config: pytest.Config) -> Path:
     selected = config.getoption("keyword")
     feature = selected if selected in agents | {"baseline", "agentinfer"} else "all"
     if feature == "all" and selected_file:
-        feature = cases[0].scenario.value
+        case = cases[0]
+        feature = (
+            "terminalbench" if case.benchmark_params.get("prepare_dataset") == "terminalbench" else case.scenario.value
+        )
     bases = {case.deploy.result_root for case in cases} or {Path("tests/run/acc")}
     if len(bases) != 1:
         raise pytest.UsageError("accuracy cases in one invocation must share result_root")
@@ -94,6 +96,13 @@ def _jiuwen_python(executable: str) -> Path:
     return Path(resolved).resolve().with_name("python")
 
 
+@pytest.fixture
+def terminalbench_ci_environment(pytestconfig: pytest.Config) -> None:
+    if pytestconfig.getoption("--correctness-ci"):
+        if os.name != "posix" or os.geteuid() != 0:
+            raise pytest.UsageError("--correctness-ci requires root inside the accuracy container")
+
+
 @pytest.fixture(scope="session")
 def correctness_ci_environment(pytestconfig: pytest.Config):
     """Prepare CI once; regular/manual pytest runs do not change the host."""
@@ -118,9 +127,6 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
     from agentinfer.agentbench.agents.registry import get_runtime
     from agentinfer.agentbench.benchkit.evaluation.config import load_evaluation_config
 
-    checkout = Path(__file__).resolve().parents[3]
-    owner = checkout.stat()
-    pytestconfig.stash[_CHECKOUT_OWNER] = (checkout, owner.st_uid, owner.st_gid)
     sudo = []
     if user:
         if subprocess.run(["id", "-u", user], capture_output=True).returncode:
@@ -251,11 +257,3 @@ def correctness_server(case_file: Path):
             )
 
         yield use
-
-
-def pytest_unconfigure(config: pytest.Config) -> None:
-    # JUnit and logging finish before unconfigure; restore report/artifact owners too.
-    owner = config.stash.get(_CHECKOUT_OWNER, None)
-    if owner is not None:
-        checkout, uid, gid = owner
-        subprocess.run(["chown", "-R", f"{uid}:{gid}", str(checkout)], check=True)
