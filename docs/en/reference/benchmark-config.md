@@ -66,9 +66,9 @@ successful completion still requires validated session evidence.
 | --- | --- | --- |
 | `name` | `swebench_verified` | `swebench_verified`, `terminalbench`, `workspacebench`, or `smoke`. |
 | `index_path` | `data/swebench/instances.jsonl` | Task metadata in JSONL format. |
+| `output_dir` | `agentinfer/agentbench/data/workspacebench/` for Workspace-Bench | Workspace-Bench data directory used by `prepare` and `run`. Supplies `instances.jsonl`, `task-lists/all.txt`, and `upstream/`. Existing configs can use `index_path` to locate the directory. |
 | `selection_path` | `data/swebench/task-lists/default.txt` | Ordered task IDs, one per line. |
 | `cache_dir` | `data/swebench/repo-cache` | Shared Git repository cache for tasks. |
-| `workspacebench_checkout` | `null` | Pinned upstream checkout. Defaults to `upstream/` beside the dataset index. |
 | `workspacebench_python_packages` | `null` | Replaces the default task Python packages with the supplied list of `name==version` pins. |
 
 Workspace-Bench always reads `task-lists/all.txt` beside the dataset index.
@@ -117,7 +117,8 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## Path Resolution
 
-YAML `result_dir`, dataset paths, and an `agent.executable` containing directories resolve relative to the YAML file.
+Workspace-Bench resolves YAML `dataset.output_dir` relative to the AgentInfer repository root.
+Other dataset paths, `result_dir`, and an `agent.executable` containing directories resolve relative to the YAML file.
 A bare executable name is found through `PATH`. Paths supplied as CLI overrides resolve from the invocation directory.
 
 See [Benchmark CLI](benchmark-cli.md) for override fields and flag names.

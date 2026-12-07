@@ -89,12 +89,15 @@ vllm bench serve --agentinfer run \
 英文和中文使用各自的原始文件名。
 
 ```bash
-DATA=agentinfer/agentbench/data/workspacebench
-vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml
 ```
 
-已有指定提交的官方仓库时，给 prepare 添加 `--workspacebench-checkout /path/to/Workspace-Bench`。
-下载中断后可用相同参数继续。数据目录的 `manifest.json` 记录任务、工作区与官方评测代码的版本。
+在 YAML 中将 `dataset.output_dir` 写为相对于代码仓根目录的路径，`prepare` 和 `run` 就会使用同一份数据。
+也可在两条命令中都传入 `--output-dir 路径` 临时覆盖。默认数据目录为 `agentinfer/agentbench/data/workspacebench/`。
+无论如何指定目录，`prepare` 都将官方源码放在 `instances.jsonl` 同级的 `upstream/`。
+运行时，宿主机上的任务进程从 `upstream/evaluation/src/` 加载官方 runner。
+下载中断后可用相同参数继续。旧版已准备好且版本匹配的数据如果缺少 `upstream/`，在原目录重跑 `prepare` 即可补齐源码并复用题目数据。
+数据目录的 `manifest.json` 记录任务、工作区与官方评测代码的版本。
 Workspace-Bench 从准备好的数据目录读取 `task-lists/all.txt`，按题号排序，同一题号先英文、后中文。
 设置 `--task-num N` 或 `experiment.task_num` 即可运行前 N 个实例。省略数量限制时运行全部 776 个实例。
 
@@ -128,17 +131,15 @@ vllm bench serve --agentinfer run \
   --result-dir results/wsb-jiuwen-host
 ```
 
-默认从本地索引同级的 `upstream/` 加载固定版本的官方 runner。若 prepare 使用了外部 checkout，
-给 run 加上 `--workspacebench-checkout /path/to/Workspace-Bench`。需要评分时再准备下节的裁判镜像。
-
 ### 独立评分与重评
 
 评分固定使用 32 题验证时的上游裁判版本 `3fbd0f1a`，以便复现分数。适配器在该裁判转换分数前校验评分项索引和布尔判定。
-官方评分需要 Docker。使用准备阶段的官方 checkout 构建裁判镜像。如果用了外部 checkout，将 `WSB_UPSTREAM` 指向其路径。
+官方评分需要 Docker。使用 `prepare` 下载的官方源码构建裁判镜像。
 已有裁判镜像时，可通过 `AGENTBENCH_WORKSPACEBENCH_IMAGE` 指定。
 
 ```bash
-WSB_UPSTREAM="${WSB_UPSTREAM:-$DATA/upstream}"
+DATA=agentinfer/agentbench/data/workspacebench  # 设置为实际准备好的数据目录
+WSB_UPSTREAM="$DATA/upstream"
 docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
 docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
 ```

@@ -19,14 +19,14 @@ vllm bench serve --agentinfer
 准备基准数据集输入。
 
 ```text
-vllm bench serve --agentinfer prepare swebench --output-dir PATH
+vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 ```
 
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
 | `dataset` | 是 | 可选 `swebench`、`terminalbench`、`workspacebench`。 |
-| `--output-dir PATH` | 否 | 写入任务数据的目录。Terminal-Bench 默认包内 `agentinfer/agentbench/data/terminalbench`；SWE-bench 仍为当前目录下 `data/swebench`。 |
-| `--workspacebench-checkout PATH` | 否 | 已检出固定版本的 Workspace-Bench 仓库，也可使用 `--upstream-checkout`。 |
+| `--config PATH` | 否 | Workspace-Bench 的运行配置。按代码仓根目录解析 `dataset.output_dir`，命令行 `--output-dir` 优先。 |
+| `--output-dir PATH` | 否 | 默认为代码仓根目录下的 `agentinfer/agentbench/data/<dataset>`。显式传入的相对路径按当前工作目录解析。 |
 | `--with-images` | 否 | 仅 Terminal-Bench：准备解题和评分镜像，支持在完整且版本匹配的数据目录上追加。 |
 | `--task-nums INT` | 否 | 仅 Terminal-Bench：累计准备 `all.txt` 中前 N 题的镜像，N ≥ 1，须搭配 `--with-images`。省略时准备全部，不裁剪索引。 |
 
@@ -53,7 +53,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--timeout INT` | 秒，`>= 1` | `experiment.task_timeout_seconds` |
 | `--dataset-name NAME` | 数据集名称 | `dataset.name` |
 | `--index-path PATH` | 文件路径 | `dataset.index_path` |
-| `--workspacebench-checkout PATH` | 目录路径 | `dataset.workspacebench_checkout` |
+| `--output-dir PATH` | 目录路径 | `dataset.output_dir`，Workspace-Bench 准备好的数据目录。 |
 | `--selection-path PATH` | 文件路径 | `dataset.selection_path`。Workspace-Bench 始终使用 `task-lists/all.txt`，用 `--task-num N` 取前 N 个实例。 |
 | `--agent-type {claude,jiuwenswarm,dsh}` | 枚举 | `agent.type` |
 | `--agent-profile PROFILE` | 枚举 | `agent.profile` |
@@ -64,8 +64,9 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | 字符串 | `backend.model` |
 | `--endpoint PATH` | API 路径 | `backend.endpoint` |
 
-配置优先级为内置默认值、YAML、显式 CLI 覆盖。YAML 中的相对路径以 YAML 文件目录为基准；CLI 路径以当前
-工作目录为基准。未知 YAML 字段会被拒绝。Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
+配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `dataset.output_dir` 以代码仓根目录为基准。
+其他 YAML 相对路径以 YAML 文件目录为基准，CLI 相对路径以当前工作目录为基准。未知 YAML 字段会被拒绝。
+Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
 
 DSH 和 ZCode 会使用这些 Agent token 预算。`--context-window` 应与模型服务的上下文上限一致。
 未传入参数时沿用 YAML 值或内置默认值。Claude Code 通过自身环境变量配置 token 预算。
@@ -131,8 +132,7 @@ JSON 中 `metadata.diagnostic_only=true`，每次运行的诊断信息分别位�
 
 ## 其他参数与 Replay
 
-`run` 可省略 `--config`，此时使用模型默认值。Terminal-Bench 默认数据目录为包内 `agentinfer/agentbench/data/terminalbench`；
-SWE-bench 的 prepare 默认仍为当前目录下的 `data/swebench`。
+`run` 可省略 `--config`，此时使用模型默认值。
 `run --metrics-url URL` 指定完整的 vLLM 指标端点。`summarize --output-figs-dir PATH` 输出分布图。
 
 ```bash

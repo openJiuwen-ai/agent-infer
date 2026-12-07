@@ -6,7 +6,7 @@ import json
 import sys
 import types
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -682,42 +682,68 @@ def test_summarize_passes_figures_directory(tmp_path: Path, monkeypatch: pytest.
     ]
 
 
-@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench"])
-def test_prepare_delegates_to_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str) -> None:
-    dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
-    calls = []
-    dataset.prepare_dataset = lambda name, output: (
-        calls.append((name, output)) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
-    )
-    monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
-    assert main(["prepare", dataset_name, "--output-dir", str(tmp_path / "data")]) == 0
-    assert calls == [(dataset_name, tmp_path / "data")]
-
-
-@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench"])
-def test_prepare_defaults_output_dir_to_dataset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str
+@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench", "workspacebench"])
+@pytest.mark.parametrize("custom_dir", [None, "custom-data"])
+def test_prepare_output_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str, custom_dir: str | None
 ) -> None:
-    captured: list[Path] = []
-    dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
-    dataset.prepare_dataset = lambda name, output: (
-        captured.append(output) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
-    )
-    monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
     monkeypatch.chdir(tmp_path)
+    args = ["prepare", dataset_name]
+    expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data" / dataset_name
+    if custom_dir is not None:
+        args.extend(["--output-dir", custom_dir])
+        expected = tmp_path / custom_dir
 
-    assert main(["prepare", dataset_name]) == 0
-    expected = (
-        Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data/terminalbench"
-        if dataset_name == "terminalbench"
-        else tmp_path / "data" / dataset_name
-    )
-    assert captured == [expected]
+    prepare = Mock(return_value=types.SimpleNamespace(rows=1, index_path=expected / "instances.jsonl"))
+    if dataset_name == "workspacebench":
+        monkeypatch.setattr("agentinfer.agentbench.benchkit.workspacebench.prepare.prepare", prepare)
+        expected_args: tuple[object, ...] = (expected,)
+    else:
+        monkeypatch.setattr("agentinfer.agentbench.benchkit.dataset.prepare_dataset", prepare)
+        expected_args = (dataset_name, expected)
+
+    assert main(args) == 0
+    prepare.assert_called_once_with(*expected_args)
 
 
 def test_unsupported_cli_override_type_fails_during_discovery() -> None:
     with pytest.raises(ValueError, match="unsupported CLI override type"):
         _resolve_type(list[str])
+
+
+@pytest.mark.parametrize("cli_dir", [None, "cli-data"])
+def test_workspacebench_prepare_and_run_use_same_data_root(tmp_path, monkeypatch, mock_benchmark, cli_dir):
+    checkout = tmp_path / "checkout"
+    benchkit = checkout / "agentinfer/agentbench/benchkit"
+    benchkit.mkdir(parents=True)
+    (benchkit / "config.py").touch()
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    yaml_path = configs / "wsb.yaml"
+    yaml_path.write_text("dataset:\n  name: workspacebench\n  output_dir: agentinfer/agentbench/data/workspacebench\n")
+    monkeypatch.chdir(checkout)
+    flags = ["--config", str(yaml_path)]
+    expected = checkout / "agentinfer/agentbench/data/workspacebench"
+    if cli_dir:
+        flags += ["--output-dir", cli_dir]
+        expected = checkout / cli_dir
+    prepare = Mock(return_value=types.SimpleNamespace(rows=1, index_path=expected / "instances.jsonl"))
+    monkeypatch.setattr("agentinfer.agentbench.benchkit.workspacebench.prepare.prepare", prepare)
+    assert main(["prepare", "workspacebench", *flags]) == 0
+    prepare.assert_called_once_with(expected)
+
+    assert main(["run", *flags]) == 0
+    run = mock_benchmark.await_args.args[0]
+    assert run.dataset.output_dir == expected
+    assert run.dataset.index_path == expected / "instances.jsonl"
+    assert run.dataset.selection_path == expected / "task-lists/all.txt"
+
+
+def test_workspacebench_run_without_config_uses_package_data(tmp_path, monkeypatch, mock_benchmark):
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", "--dataset-name", "workspacebench"]) == 0
+    expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data/workspacebench"
+    assert mock_benchmark.await_args.args[0].dataset.index_path == expected / "instances.jsonl"
 
 
 def test_prepare_rejects_unsupported_dataset() -> None:
