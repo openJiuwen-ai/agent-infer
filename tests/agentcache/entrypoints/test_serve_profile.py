@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import types
+from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -19,47 +20,45 @@ from tests.helpers.marks import test_marks
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
-def _stub_parser() -> argparse.ArgumentParser:
-    """Serve parser stub with the upstream dests injection interacts with."""
+@dataclass
+class _StubKVTransferConfig:
+    kv_connector: str | None = None
+    kv_role: str | None = None
+    kv_connector_module_path: str | None = None
+    kv_connector_extra_config: dict = field(default_factory=dict)
 
-    parser = argparse.ArgumentParser(prog="vllm serve")
+
+def _add_stub_serve_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument("model_tag", nargs="?", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--host")
     parser.add_argument("--scheduler-cls", dest="scheduler_cls", default=None)
     parser.add_argument("--middleware", dest="middleware", action="append", type=str, default=[])
     parser.add_argument("--additional-config", dest="additional_config", type=json.loads, default={})
+    parser.add_argument("--enable-prefix-caching", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--enable-prompt-tokens-details", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--kv-transfer-config", type=lambda raw: _StubKVTransferConfig(**json.loads(raw)))
+    parser.add_argument("--kv-offloading-size", type=float)
+    parser.add_argument("--kv-offloading-backend", choices=("native", "lmcache"), default="native")
     parser.add_argument(
         "--async-scheduling",
         dest="async_scheduling",
         action=argparse.BooleanOptionalAction,
         default=None,
     )
-    serve_profile.add_agentinfer_arguments(parser)
     return parser
 
 
 def _parse(argv: list[str]) -> tuple[argparse.Namespace, set[str]]:
-    return serve_profile.parse_args_with_explicit_keys(_stub_parser(), argv)
+    parser = _add_stub_serve_args(argparse.ArgumentParser(prog="vllm serve"))
+    serve_profile.add_agentinfer_arguments(parser)
+    return serve_profile.parse_args_with_explicit_keys(parser, argv)
 
 
 def _install_stub_vllm(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Install a stub vLLM surface exposing make_arg_parser, cli_env_setup, and ServeSubcommand."""
 
     recorded: dict[str, Any] = {}
-
-    def make_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-        parser.add_argument("model_tag", nargs="?", default=None)
-        parser.add_argument("--port", type=int, default=None)
-        parser.add_argument("--host")
-        parser.add_argument("--scheduler-cls", dest="scheduler_cls", default=None)
-        parser.add_argument("--middleware", dest="middleware", action="append", type=str, default=[])
-        parser.add_argument("--additional-config", dest="additional_config", type=json.loads, default={})
-        parser.add_argument(
-            "--async-scheduling",
-            dest="async_scheduling",
-            action=argparse.BooleanOptionalAction,
-            default=None,
-        )
-        return parser
 
     def cli_env_setup() -> None:
         recorded["cli_env_setup"] = True
@@ -72,13 +71,16 @@ def _install_stub_vllm(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             recorded["namespace"] = args
 
     cli_args = types.ModuleType("vllm.entrypoints.launchers.cli_args")
-    vars(cli_args)["make_arg_parser"] = make_arg_parser
+    vars(cli_args)["make_arg_parser"] = _add_stub_serve_args
+    vllm_config = types.ModuleType("vllm.config")
+    vars(vllm_config)["KVTransferConfig"] = _StubKVTransferConfig
     entrypoints_utils = types.ModuleType("vllm.entrypoints.serve.utils.api_utils")
     vars(entrypoints_utils)["cli_env_setup"] = cli_env_setup
     serve_mod = types.ModuleType("vllm.entrypoints.cli.serve")
     vars(serve_mod)["ServeSubcommand"] = ServeSubcommand
     for name, module in {
         "vllm": types.ModuleType("vllm"),
+        "vllm.config": vllm_config,
         "vllm.entrypoints": types.ModuleType("vllm.entrypoints"),
         "vllm.entrypoints.launchers": types.ModuleType("vllm.entrypoints.launchers"),
         "vllm.entrypoints.launchers.cli_args": cli_args,
@@ -333,25 +335,10 @@ def test_transparency_line_omits_user_config_secrets(
 @pytest.mark.parametrize("use_flag", [False, True])
 def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag):
     from contextlib import nullcontext
-    from dataclasses import dataclass, field
 
     from agentinfer.agentcache.mori.serving import profile as mori_serve
 
-    @dataclass
-    class Transfer:
-        kv_role: str = "kv_both"
-        kv_connector: str = "SimpleCPUOffloadConnector"
-        kv_connector_module_path: str | None = None
-        kv_connector_extra_config: dict = field(default_factory=lambda: {"cpu_bytes_to_use": 4096})
-
     recorded = _install_stub_vllm(monkeypatch)
-    configure = mori_serve.configure_embedded
-
-    def configure_with_transfer(namespace, agentcache):
-        namespace.kv_transfer_config = Transfer()
-        return configure(namespace, agentcache)
-
-    monkeypatch.setattr(mori_serve, "configure_embedded", configure_with_transfer)
     monkeypatch.setattr(mori_serve, "embedded_runtime", nullcontext)
     argv = [
         "MODEL",
@@ -375,7 +362,9 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.scheduler_cls == f"agentinfer.agentcache.mori.runtime.bridge.{bridge}"
     assert served.middleware == ["agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"]
     assert served.agentinfer_mori_chat_mode == "sglang_unseeded_chat"
+    assert served.enable_prefix_caching and served.enable_prompt_tokens_details
     assert served.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert served.kv_transfer_config.kv_role == "kv_both"
     assert served.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
     assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
@@ -383,9 +372,86 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.additional_config["backend"] == {"trace": True}
 
 
-def test_mori_requires_a_two_way_offload_connector() -> None:
-    namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
-    with pytest.raises(serve_profile.AgentInferServeError, match="kv_role=kv_both"):
+@pytest.mark.parametrize("explicit_connector", [True, False])
+def test_mori_preserves_compatible_kv_configuration(explicit_connector):
+    extras = {"cpu_bytes_to_use": 4096, "kv_offload_backend": "cpu", "lazy_offload": False}
+    config = {"kv_connector_extra_config": extras}
+    if explicit_connector:
+        config.update(
+            kv_connector="MoriCPUOffloadConnector",
+            kv_role="kv_both",
+            kv_connector_module_path="agentinfer.agentcache.mori.engine.connector",
+        )
+    namespace, explicit = _parse(
+        [
+            "MODEL",
+            "--agentinfer",
+            "--agentinfer-strategy",
+            "mori",
+            "--enable-prefix-caching",
+            "--enable-prompt-tokens-details",
+            "--kv-transfer-config",
+            json.dumps(config),
+        ]
+    )
+    transfer = namespace.kv_transfer_config
+    serve_profile.inject_profile(namespace, explicit)
+    assert namespace.enable_prefix_caching and namespace.enable_prompt_tokens_details
+    assert namespace.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert namespace.kv_transfer_config.kv_role == "kv_both"
+    assert namespace.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
+    assert namespace.kv_transfer_config.kv_connector_extra_config == extras
+    if explicit_connector:
+        assert namespace.kv_transfer_config is transfer
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--no-enable-prefix-caching"], "--enable-prefix-caching"),
+        (["--no-enable-prompt-tokens-details"], "--enable-prompt-tokens-details"),
+        (["--kv-offloading-size", "2"], "cannot be combined with --kv-offloading-size"),
+        (["--kv-offloading-backend", "lmcache"], "cannot be combined with --kv-offloading-backend"),
+        (
+            ["--kv-transfer-config", '{"kv_connector":"SimpleCPUOffloadConnector","kv_role":"kv_both"}'],
+            "kv_connector=MoriCPUOffloadConnector",
+        ),
+        (
+            ["--kv-transfer-config", '{"kv_connector":"MoriCPUOffloadConnector","kv_role":"kv_producer"}'],
+            "kv_role=kv_both",
+        ),
+        (
+            ["--kv-transfer-config", '{"kv_connector_module_path":"custom.connector"}'],
+            "kv_connector_module_path=agentinfer.agentcache.mori.engine.connector",
+        ),
+        (
+            ["--kv-transfer-config", '{"kv_connector_extra_config":{"kv_offload_backend":"ssd"}}'],
+            "kv_offload_backend=cpu",
+        ),
+        (["--kv-transfer-config", '{"kv_connector_extra_config":{"lazy_offload":true}}'], "lazy_offload=false"),
+    ],
+)
+def test_mori_cli_rejects_conflicting_kv_options(monkeypatch, capsys, args, error):
+    recorded = _install_stub_vllm(monkeypatch)
+    assert cli_main.main(["serve", "MODEL", "--agentinfer", "--agentinfer-strategy", "mori", *args]) == 2
+    assert error in capsys.readouterr().err
+    assert "namespace" not in recorded
+
+
+@pytest.mark.skipif(find_spec("vllm") is None, reason="requires native vLLM serve argument normalization")
+@pytest.mark.parametrize("from_yaml", [False, True])
+def test_mori_rejects_explicit_conflicts_after_native_argument_normalization(tmp_path, from_yaml):
+    argv = ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]
+    if from_yaml:
+        config = tmp_path / "serve.yaml"
+        config.write_text("enable-prompt-tokens-details: false\n", encoding="utf-8")
+        argv.extend(["--config", str(config)])
+    else:
+        argv.append("--no-enable_prompt_tokens_details")
+    parser = serve_profile._import_make_arg_parser()(serve_profile._build_parser())
+    serve_profile.add_agentinfer_arguments(parser)
+    namespace, explicit = serve_profile.parse_args_with_explicit_keys(parser, argv)
+    with pytest.raises(serve_profile.AgentInferServeError, match="remove --no-enable-prompt-tokens-details"):
         serve_profile.inject_profile(namespace, explicit)
 
 
@@ -396,7 +462,7 @@ def test_mori_profile_and_documented_worker_resolve_directly(async_flag: str) ->
     from vllm.utils.import_utils import resolve_obj_by_qualname
 
     namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori", async_flag])
-    namespace.kv_transfer_config = KVTransferConfig(kv_connector="SimpleCPUOffloadConnector", kv_role="kv_both")
+    namespace.kv_transfer_config = KVTransferConfig(kv_connector_extra_config={"cpu_bytes_to_use": 4096})
     serve_profile.inject_profile(namespace, explicit)
     transfer = namespace.kv_transfer_config
 
@@ -444,9 +510,7 @@ def test_conflicting_strategy_does_not_install_an_engine() -> None:
     ],
 )
 def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseeded, joint, mode):
-    from agentinfer.agentcache.mori.serving import profile as mori_serve
-
-    monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
+    _install_stub_vllm(monkeypatch)
     namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
     namespace.additional_config = {
         "agentcache": {
@@ -458,31 +522,139 @@ def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseede
     assert namespace.agentinfer_mori_chat_mode == mode
 
 
-def test_mori_response_framing_wraps_user_middlewares(monkeypatch):
-    from agentinfer.agentcache.mori.serving import profile as mori_serve
-
-    monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
-    path = "agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware"
+@pytest.mark.parametrize("nested", [{}, {"joint_flashinfer_sampling": False, "max_prefill_tokens": 4096}])
+def test_mori_preserves_explicit_runtime_settings(monkeypatch, nested):
+    _install_stub_vllm(monkeypatch)
+    agentcache = {
+        "mori": {"sglang_unseeded_chat": True, **nested},
+        "mori_joint_flashinfer_sampling": False,
+        "mori_max_prefill_tokens": 4096,
+    }
     namespace, explicit = _parse(
-        ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori", "--middleware", path, "--middleware", "example.GZip"]
+        [
+            "MODEL",
+            "--agentinfer",
+            "--agentinfer-strategy",
+            "mori",
+            "--additional-config",
+            json.dumps({"agentcache": agentcache}),
+        ]
     )
     serve_profile.inject_profile(namespace, explicit)
-    assert namespace.middleware == ["example.GZip", path]
+    resolved = namespace.additional_config["agentcache"]
+    assert resolved["mori_joint_flashinfer_sampling"] is False
+    assert resolved["mori_max_prefill_tokens"] == 4096
 
 
-@pytest.mark.parametrize("phase", ["config", "runtime"])
-def test_mori_cli_reports_setup_errors(monkeypatch, capsys, phase):
+@pytest.mark.parametrize("explicit_mori", [False, True])
+def test_mori_response_framing_wraps_user_middlewares(monkeypatch, explicit_mori):
+    _install_stub_vllm(monkeypatch)
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
+
+    argv = ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori", "--middleware", "example.GZip"]
+    if explicit_mori:
+        argv.extend(["--middleware", mori_serve.MIDDLEWARE])
+    namespace, explicit = _parse(argv)
+    serve_profile.inject_profile(namespace, explicit)
+    assert namespace.middleware == ["example.GZip", mori_serve.MIDDLEWARE]
+
+
+@pytest.mark.parametrize("last", ["example.GZip", "mori"])
+def test_mori_rejects_explicit_middleware_ordering_conflicts(last):
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
+
+    last = mori_serve.MIDDLEWARE if last == "mori" else last
+    namespace, explicit = _parse(
+        [
+            "MODEL",
+            "--agentinfer",
+            "--agentinfer-strategy",
+            "mori",
+            "--middleware",
+            mori_serve.MIDDLEWARE,
+            "--middleware",
+            last,
+        ]
+    )
+    with pytest.raises(serve_profile.AgentInferServeError, match="must appear exactly once and last"):
+        serve_profile.inject_profile(namespace, explicit)
+
+
+@pytest.mark.parametrize(
+    ("settings", "interval"),
+    [
+        ({}, 5),
+        ({"interval_seconds": 2.5}, 2.5),
+        ({"scheduler_interval": 7}, 7),
+        ({"interval_seconds": 3, "scheduler_interval": 3.0}, 3),
+    ],
+)
+def test_mori_cli_interval_reaches_timer(monkeypatch, settings, interval):
+    from agentinfer.agentcache.mori.runtime import timer
+    from agentinfer.agentcache.mori.runtime.controller import BackendObservation, MoriProgramAdmissionController
+
+    _install_stub_vllm(monkeypatch)
+    namespace, explicit = _parse(
+        [
+            "MODEL",
+            "--agentinfer",
+            "--agentinfer-strategy",
+            "mori",
+            "--additional-config",
+            json.dumps({"agentcache": {"mori": settings}}),
+        ]
+    )
+    serve_profile.inject_profile(namespace, explicit)
+    agentcache = namespace.additional_config["agentcache"]
+    assert agentcache["mori"] == {"interval_seconds": interval}
+    cache = types.SimpleNamespace(observe_backend=lambda: BackendObservation(True, 128, 256))
+    controller = MoriProgramAdmissionController.from_settings(cache, agentcache, "test")
+    deadlines = []
+    mori_timer = timer.MoriTimer(controller, lambda: None)
+    monkeypatch.setattr(timer.time, "monotonic", lambda: 100)
+    monkeypatch.setattr(mori_timer, "_arm", deadlines.append)
+    mori_timer.start()
+    assert deadlines == [100 + interval]
+
+
+@pytest.mark.parametrize(
+    ("agentcache", "error"),
+    [
+        ({"mori": {"interval_seconds": 2, "scheduler_interval": 3}}, "must agree"),
+        ({"mori": {"interval_seconds": 0}}, "interval_seconds must be positive and finite"),
+        ({"mori": {"interval_seconds": 2, "scheduler_interval": True}}, "scheduler_interval must be positive"),
+        ({"mori": {"max_prefill_tokens": True}}, "max_prefill_tokens must be a positive integer"),
+        ({"mori": {"max_prefill_tokens": 4096}, "mori_max_prefill_tokens": 8192}, "max_prefill_tokens.*disagree"),
+        (
+            {"mori": {"joint_flashinfer_sampling": True}, "mori_joint_flashinfer_sampling": False},
+            "joint_flashinfer_sampling.*disagree",
+        ),
+    ],
+)
+def test_mori_rejects_invalid_or_conflicting_strategy_parameters(agentcache, error):
+    namespace, explicit = _parse(
+        [
+            "MODEL",
+            "--agentinfer",
+            "--agentinfer-strategy",
+            "mori",
+            "--additional-config",
+            json.dumps({"agentcache": agentcache}),
+        ]
+    )
+    with pytest.raises(serve_profile.AgentInferServeError, match=error):
+        serve_profile.inject_profile(namespace, explicit)
+
+
+def test_mori_cli_reports_runtime_setup_error(monkeypatch, capsys):
     from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     recorded = _install_stub_vllm(monkeypatch)
-    if phase == "runtime":
-        monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
 
-        def unavailable_runtime():
-            raise mori_serve.MoriServeError("Engine ABI unavailable")
+    def unavailable_runtime():
+        raise mori_serve.MoriServeError("Engine ABI unavailable")
 
-        monkeypatch.setattr(mori_serve, "embedded_runtime", unavailable_runtime)
-    error = "kv_role=kv_both" if phase == "config" else "Engine ABI unavailable"
+    monkeypatch.setattr(mori_serve, "embedded_runtime", unavailable_runtime)
     assert cli_main.main(["serve", "MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]) == 2
-    assert error in capsys.readouterr().err
+    assert "Engine ABI unavailable" in capsys.readouterr().err
     assert "namespace" not in recorded

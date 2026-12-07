@@ -96,9 +96,8 @@ def parse_args_with_explicit_keys(
 
     argparse cannot distinguish an explicit value from a default, so a probe pass pre-fills every dest
     with a sentinel namespace before parsing: argparse skips defaults for attributes already present,
-    so any dest still holding the sentinel was not explicitly provided. The probe uses
-    ``parse_known_args`` so unknown options cannot abort detection; the real pass uses ``parse_args``
-    and fails with argparse's native error for unknown options.
+    so any dest still holding the sentinel was not explicitly provided. Both passes use
+    ``parse_args`` so vLLM expands config files and normalizes option aliases before detection.
     """
 
     probe = argparse.Namespace()
@@ -107,7 +106,7 @@ def parse_args_with_explicit_keys(
             continue
         if not hasattr(probe, action.dest):
             setattr(probe, action.dest, _UNSET)
-    parser.parse_known_args(argv, probe)
+    parser.parse_args(argv, probe)
     explicit = {
         action.dest
         for action in parser._actions
@@ -187,7 +186,7 @@ def inject_profile(
         from agentinfer.agentcache.mori.serving import profile as mori
 
         try:
-            mori_config = mori.configure_embedded(namespace, current.get("agentcache", {}))
+            mori_config = mori.configure_embedded(namespace, current.get("agentcache", {}), explicit_dests)
         except mori.MoriServeError as exc:
             raise AgentInferServeError(str(exc)) from exc
         current["agentcache"] = mori_config
