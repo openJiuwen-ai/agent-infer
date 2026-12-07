@@ -10,33 +10,47 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from filelock import FileLock
+
 from ..common import atomic_write_json
 from ..dataset import PreparedDataset
 from . import FILES_REVISION, LANGUAGES, REVISION, TASK_REVISION, UPSTREAM
 
 
-def prepare(output: Path, checkout: Path | None = None) -> PreparedDataset:
-    from filelock import FileLock
-
+def prepare(output: Path) -> PreparedDataset:
+    output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(output / ".prepare.lock"), timeout=0):
-        return _prepare(output, checkout)
+        return _prepare(output)
 
 
-def _prepare(output: Path, checkout: Path | None) -> PreparedDataset:
+def _prepare(output: Path) -> PreparedDataset:
     manifest = output / "manifest.json"
+    index = output / "instances.jsonl"
+    selection = output / "task-lists" / "all.txt"
     marker = output / ".workspacebench-preparing"
-    if manifest.exists() or (not marker.exists() and any(p.name != ".prepare.lock" for p in output.iterdir())):
+    checkout = output / "upstream"
+    versions = {"evaluation_revision": REVISION, "task_revision": TASK_REVISION, "workspace_revision": FILES_REVISION}
+    if manifest.exists():
+        # Older exports could keep their pinned checkout outside the data directory.
+        if not checkout.exists() and index.is_file() and selection.is_file():
+            source = json.loads(manifest.read_text(encoding="utf-8"))
+            if source.get("dataset") == "workspacebench" and all(source.get(k) == v for k, v in versions.items()):
+                rows_count = int(source["rows"])
+                with tempfile.TemporaryDirectory(dir=output) as temp_dir:
+                    staging = Path(temp_dir) / "upstream"
+                    _prepare_upstream(staging)
+                    staging.rename(checkout)
+                return PreparedDataset(index, selection, manifest, rows_count)
+        raise FileExistsError(f"Choose an empty Workspace-Bench destination: {output}")
+    reserved = {".prepare.lock"}
+    if not marker.exists() and (checkout / ".git").exists():
+        evaluation_path(checkout)
+        reserved.update({"upstream", "upstream.lock"})
+    if not marker.exists() and any(p.name not in reserved for p in output.iterdir()):
         raise FileExistsError(f"Choose an empty Workspace-Bench destination: {output}")
     marker.touch()
-    if checkout is None:
-        checkout = output / "upstream"
-        if not (checkout / ".git").exists():
-            subprocess.run(["git", "init", str(checkout)], check=True)
-        if subprocess.run(["git", "-C", str(checkout), "cat-file", "-e", REVISION], capture_output=True).returncode:
-            subprocess.run(["git", "-C", str(checkout), "fetch", "--depth=1", UPSTREAM, REVISION], check=True)
-        subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", REVISION], check=True)
-    evaluation = evaluation_path(checkout)
+    evaluation = _prepare_upstream(checkout)
     roles = runpy.run_path(str(evaluation / "scripts/build_run_config.py"))["ROLE_DIRS"]
     make_filesys = runpy.run_path(str(evaluation / "src/filesys_utils.py"))["make_filesys"]
     rows = []
@@ -53,14 +67,11 @@ def _prepare(output: Path, checkout: Path | None) -> PreparedDataset:
                 staging.rename(standard)
         rows.extend(language_rows)
     rows.sort(key=lambda row: (row["absolute_id"], LANGUAGES.index(row["language"])))
-    index = output / "instances.jsonl"
     temp = index.with_suffix(".tmp")
     temp.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
     os.replace(temp, index)
-    lists = output / "task-lists"
-    lists.mkdir(exist_ok=True)
+    selection.parent.mkdir(exist_ok=True)
     all_ids = [row["instance_id"] for row in rows]
-    selection = lists / "all.txt"
     selection.write_text("\n".join(all_ids) + "\n")
     atomic_write_json(
         manifest,
@@ -69,17 +80,27 @@ def _prepare(output: Path, checkout: Path | None) -> PreparedDataset:
             "split": "full",
             "rows": len(rows),
             "languages": LANGUAGES,
-            "evaluation_revision": REVISION,
-            "task_revision": TASK_REVISION,
-            "workspace_revision": FILES_REVISION,
+            **versions,
         },
     )
     marker.unlink()
     return PreparedDataset(index, selection, manifest, len(rows))
 
 
+def _prepare_upstream(checkout: Path) -> Path:
+    if not (checkout / ".git").exists():
+        subprocess.run(["git", "init", str(checkout)], check=True)
+    git = ["git", "-C", str(checkout)]
+    if subprocess.run([*git, "cat-file", "-e", REVISION], capture_output=True).returncode:
+        subprocess.run([*git, "fetch", "--depth=1", UPSTREAM, REVISION], check=True)
+    subprocess.run([*git, "checkout", "--detach", REVISION], check=True)
+    return evaluation_path(checkout)
+
+
 def evaluation_path(checkout: Path) -> Path:
     """Resolve the pinned, unmodified upstream evaluation code."""
+    if not (checkout / ".git").exists():
+        raise FileNotFoundError(f"Run 'prepare workspacebench' to populate {checkout}")
     revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
     if (
         revision != REVISION

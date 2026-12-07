@@ -17,7 +17,7 @@ from types import UnionType
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, load_config
+from .config import DATA_DIR, AgentBenchConfig, load_config, resolve_repo_path
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
@@ -233,10 +233,14 @@ def _parser() -> argparse.ArgumentParser:
 
     prepare = commands.add_parser("prepare", help="Prepare benchmark dataset inputs", allow_abbrev=False)
     prepare.add_argument("dataset", choices=["swebench", "terminalbench", "workspacebench"])
+    prepare.add_argument("--config", type=Path, help="Workspace-Bench YAML used by run")
     prepare.add_argument(
         "--output-dir",
         type=Path,
-        help="Defaults to agentinfer/agentbench/data/terminalbench for Terminal-Bench, or data/<dataset> otherwise",
+        help=(
+            "Defaults to agentinfer/agentbench/data/<dataset> under the repository root, "
+            "where <dataset> is swebench, terminalbench, or workspacebench."
+        ),
     )
     prepare.add_argument(
         "--with-images",
@@ -247,13 +251,6 @@ def _parser() -> argparse.ArgumentParser:
         "--task-nums",
         type=int,
         help="Terminal-Bench: prepare images for the first N tasks in all.txt; requires --with-images",
-    )
-    prepare.add_argument(
-        "--workspacebench-checkout",
-        "--upstream-checkout",
-        dest="upstream_checkout",
-        type=Path,
-        help="Existing pinned Workspace-Bench checkout",
     )
 
     run = commands.add_parser("run", help="Run one benchmark")
@@ -308,8 +305,8 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
     if args.command == "prepare":
         if args.dataset != "terminalbench" and (args.with_images or args.task_nums is not None):
             parser.error("--with-images and --task-nums are only supported for terminalbench prepare")
-        if args.dataset != "workspacebench" and args.upstream_checkout is not None:
-            parser.error("--workspacebench-checkout (--upstream-checkout) applies to workspacebench")
+        if args.config is not None and args.dataset != "workspacebench":
+            parser.error("prepare --config applies to workspacebench")
         if args.task_nums is not None and args.task_nums < 1:
             parser.error("--task-nums must be positive")
         if args.task_nums is not None and not args.with_images:
@@ -410,7 +407,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = _apply_cli_overrides(args, load_config(args.config))
+    config = _apply_cli_overrides(args, load_config(args.config, dataset_name=args.name))
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
         parser.error("--evaluation-config is only supported for SWE-bench and Workspace-Bench")
@@ -488,16 +485,17 @@ def _prepare(args: argparse.Namespace) -> None:
 
     from .dataset import prepare_dataset
 
-    default_dir = (
-        Path(__file__).resolve().parent.parent / "data" / "terminalbench"
-        if args.dataset == "terminalbench"
-        else Path("data") / args.dataset
-    )
-    output_dir = (args.output_dir if args.output_dir is not None else default_dir).resolve()
+    default_dir = resolve_repo_path(DATA_DIR / args.dataset)
+    if args.dataset == "workspacebench" and args.config is not None:
+        dataset = load_config(args.config).dataset
+        if dataset.name != "workspacebench":
+            raise ValueError("prepare workspacebench requires dataset.name: workspacebench in --config")
+        default_dir = dataset.index_path.parent
+    output_dir = _resolve_cli_path(args.output_dir) if args.output_dir is not None else default_dir
     if args.dataset == "workspacebench":
         from .workspacebench.prepare import prepare
 
-        prepared = prepare(output_dir, args.upstream_checkout)
+        prepared = prepare(output_dir)
     elif args.with_images:
         prepared = prepare_dataset(args.dataset, output_dir, with_images=True, task_nums=args.task_nums)
     else:

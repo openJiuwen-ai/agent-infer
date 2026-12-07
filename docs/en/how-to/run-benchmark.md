@@ -98,12 +98,15 @@ both role filesystem archives (about 38 GB compressed for the archives alone). R
 role snapshots and concurrent task copies.
 
 ```bash
-DATA=agentinfer/agentbench/data/workspacebench
-vllm bench serve --agentinfer prepare workspacebench --output-dir "$DATA"
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml
 ```
 
-Preparation accepts `--workspacebench-checkout` pointing to an existing checkout of the pinned official revision.
-Retry an interrupted prepare with the same destination.
+Set `dataset.output_dir` in the YAML relative to the repository root to use the same data directory for `prepare` and `run`.
+To override it for one invocation, pass `--output-dir PATH` to each command. The default is
+`agentinfer/agentbench/data/workspacebench/`. In each case, `prepare` puts the official source in
+`upstream/` beside `instances.jsonl`. The host worker loads the runner from `upstream/evaluation/src/`.
+Retry an interrupted prepare with the same destination. For an existing export of this revision that used an external
+checkout, rerun `prepare` on that directory to add the missing `upstream/` and reuse the prepared data.
 Workspace-Bench reads `task-lists/all.txt` from the prepared dataset, with English then Chinese for each task ID.
 Set `--task-num N` or `experiment.task_num` to run the first N entries. With no limit, all 776 entries run.
 
@@ -138,19 +141,16 @@ vllm bench serve --agentinfer run \
   --base-url http://127.0.0.1:8000 --model YOUR_MODEL --result-dir results/wsb-jiuwen-host
 ```
 
-For a checkout supplied externally during prepare, pass `--workspacebench-checkout /path/to/Workspace-Bench`.
-Host execution uses the pinned runner from that checkout or the prepared data directory's `upstream/` checkout.
-
 ### Official rubric grading
 
 Grading uses upstream revision `3fbd0f1a` to reproduce the judge used in the 32-task run. The adapter validates
 rubric indices and Boolean verdicts before this judge converts them into scores. Docker is required for grading.
-Build the judge image from the prepared upstream checkout, or set
-`WSB_UPSTREAM` to your external checkout before running the build commands. Set
+Build the judge image using the official checkout downloaded by `prepare`. Set
 `AGENTBENCH_WORKSPACEBENCH_IMAGE` to use an existing judge image.
 
 ```bash
-WSB_UPSTREAM="${WSB_UPSTREAM:-$DATA/upstream}"
+DATA=agentinfer/agentbench/data/workspacebench  # Set to your prepared data directory.
+WSB_UPSTREAM="$DATA/upstream"
 docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
 docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
 ```

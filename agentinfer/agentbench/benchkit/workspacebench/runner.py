@@ -37,8 +37,7 @@ def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
     if executable is None:
         raise FileNotFoundError(f"JiuwenSwarm executable not found: {agent.executable}")
     executable_path = Path(executable).absolute()
-    checkout = config.dataset.workspacebench_checkout or config.dataset.index_path.parent / "upstream"
-    evaluation = evaluation_path(checkout)
+    evaluation = evaluation_path(config.dataset.index_path.parent / "upstream")
     if not (evaluation / "src" / "agent_runner.py").is_file():
         raise FileNotFoundError(f"Workspace-Bench task runner missing from {evaluation}")
     versions = probe(executable_path)
