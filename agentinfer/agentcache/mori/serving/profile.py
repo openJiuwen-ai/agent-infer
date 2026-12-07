@@ -142,7 +142,7 @@ def configure_embedded(namespace: Namespace, agentcache: Any, explicit_dests: se
         agentcache.setdefault("mori_joint_flashinfer_sampling", True)
 
     # vLLM installs --middleware entries in order; the last wraps the response wire.
-    middlewares = getattr(namespace, "middleware", None) or ()
+    middlewares: list[str] | tuple[str, ...] = getattr(namespace, "middleware", None) or ()
     if MIDDLEWARE in middlewares and (middlewares[-1] != MIDDLEWARE or middlewares.count(MIDDLEWARE) != 1):
         raise MoriServeError("MORI middleware must appear exactly once and last; omit it for automatic installation")
     _configure_kv(namespace, explicit_dests)
