@@ -15,25 +15,6 @@ pytestmark = [
 ]
 
 
-@pytest.mark.cpu
-@pytest.mark.parametrize(
-    ("implementation_module", "class_name"),
-    [
-        ("serving.admission_api", "MoriSchedulingMiddleware"),
-        ("engine.attention", "MORIFlashAttentionPrefillWorker"),
-        ("runtime.bridge", "MoriAsyncSchedulerBridge"),
-        ("runtime.bridge", "MoriSyncSchedulerBridge"),
-        ("engine.connector", "MoriCPUOffloadConnector"),
-    ],
-)
-def test_configured_mori_class_paths_resolve_directly(implementation_module, class_name):
-    from vllm.utils.import_utils import resolve_obj_by_qualname
-
-    module_name = f"agentinfer.agentcache.mori.{implementation_module}"
-    cls = resolve_obj_by_qualname(f"{module_name}.{class_name}")
-    assert cls.__module__ == module_name
-
-
 @pytest.fixture(scope="module")
 def native_pool_class():
     from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool

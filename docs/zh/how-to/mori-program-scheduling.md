@@ -74,7 +74,7 @@ adapter 应允许按同一 Program 代次重放操作。
 
 原版规则的对应方法标在 [策略](../../../agentinfer/scheduling/mori/strategy.py)、
 [预算](../../../agentinfer/scheduling/mori/ledger.py)、
-[API 观察](../../../agentinfer/agentcache/mori/admission_api.py) 和
+[API 观察](../../../agentinfer/agentcache/mori/serving/admission_api.py) 和
 [IPC](../../../agentinfer/agentcache/mori/ipc.py) 的函数注释中。
 
 `MoriProgramAdmissionController` 处理 Program 准入。Chat 和 `POST /programs/release`

@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
@@ -144,8 +145,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
-def _merge_additional_config(current: Any, profile: ServeProfile) -> dict[str, Any]:
-    user_config = _coerce_additional_config(current)
+def _merge_additional_config(user_config: dict[str, Any], profile: ServeProfile) -> dict[str, Any]:
     user_agentcache = user_config.get("agentcache")
     if user_agentcache is not None and not isinstance(user_agentcache, dict):
         raise AgentInferServeError("--additional-config agentcache must be a JSON object when --agentinfer is set.")
@@ -184,9 +184,19 @@ def inject_profile(
             raise AgentInferServeError("Conflicting AgentInfer strategy settings")
         selected = selected or configured
     if selected == "mori":
-        from agentinfer.agentcache.mori.serving.profile import configure_embedded
+        from agentinfer.agentcache.mori.serving import profile as mori
 
-        resolved = configure_embedded(namespace)
+        try:
+            mori_config = mori.configure_embedded(namespace, current.get("agentcache", {}))
+        except mori.MoriServeError as exc:
+            raise AgentInferServeError(str(exc)) from exc
+        current["agentcache"] = mori_config
+        resolved = ServeProfile(
+            async_scheduler_cls=mori.ASYNC_SCHEDULER_CLS,
+            sync_scheduler_cls=mori.SYNC_SCHEDULER_CLS,
+            middlewares=(mori.MIDDLEWARE,),
+            agentcache_config=mori_config,
+        )
     elif selected not in (None, "progress_ttl"):
         raise AgentInferServeError(f"Unknown AgentInfer scheduling strategy {selected!r}")
 
@@ -214,7 +224,7 @@ def inject_profile(
         injected[MIDDLEWARE_DEST] = appended
 
     if hasattr(namespace, ADDITIONAL_CONFIG_DEST):
-        merged_config = _merge_additional_config(getattr(namespace, ADDITIONAL_CONFIG_DEST, None), resolved)
+        merged_config = _merge_additional_config(current, resolved)
         setattr(namespace, ADDITIONAL_CONFIG_DEST, merged_config)
         injected[ADDITIONAL_CONFIG_DEST] = merged_config
 
@@ -340,10 +350,14 @@ def run_agentinfer_serve(serve_argv: list[str]) -> int:
 
     injected = inject_profile(namespace, explicit_dests)
     if (namespace.additional_config.get("agentcache") or {}).get("strategy") == "mori":
-        from agentinfer.agentcache.mori.serving.profile import embedded_runtime
+        from agentinfer.agentcache.mori.serving import profile as mori
 
         _print_transparency(injected, False, "", False)
-        with embedded_runtime():
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(mori.embedded_runtime())
+            except mori.MoriServeError as exc:
+                raise AgentInferServeError(str(exc)) from exc
             _dispatch_serve(namespace)
         return 0
     socket_defaulted, socket_value, socket_from_config = _apply_lifecycle_socket_env(namespace)

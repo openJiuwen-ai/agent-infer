@@ -4,8 +4,11 @@
 import argparse
 import json
 import os
+import re
 import sys
 import types
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -168,14 +171,11 @@ def test_non_object_agentcache_is_rejected() -> None:
         serve_profile.inject_profile(namespace, explicit)
 
 
-def test_invalid_additional_config_json_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    namespace = argparse.Namespace(additional_config="{not json")
-    with pytest.raises(serve_profile.AgentInferServeError, match="invalid"):
-        serve_profile._merge_additional_config(namespace.additional_config, serve_profile.DEFAULT_SERVE_PROFILE)
-
-    namespace = argparse.Namespace(additional_config="[1, 2]")
-    with pytest.raises(serve_profile.AgentInferServeError, match="JSON object"):
-        serve_profile._merge_additional_config(namespace.additional_config, serve_profile.DEFAULT_SERVE_PROFILE)
+@pytest.mark.parametrize(("value", "error"), [("{not json", "invalid"), ("[1, 2]", "JSON object")])
+def test_invalid_additional_config_json_is_rejected(value: str, error: str) -> None:
+    namespace = argparse.Namespace(additional_config=value)
+    with pytest.raises(serve_profile.AgentInferServeError, match=error):
+        serve_profile.inject_profile(namespace, set())
 
 
 def test_run_agentinfer_serve_dispatches_enriched_namespace(
@@ -347,9 +347,9 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     recorded = _install_stub_vllm(monkeypatch)
     configure = mori_serve.configure_embedded
 
-    def configure_with_transfer(namespace):
+    def configure_with_transfer(namespace, agentcache):
         namespace.kv_transfer_config = Transfer()
-        return configure(namespace)
+        return configure(namespace, agentcache)
 
     monkeypatch.setattr(mori_serve, "configure_embedded", configure_with_transfer)
     monkeypatch.setattr(mori_serve, "embedded_runtime", nullcontext)
@@ -361,7 +361,8 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
         "--host",
         "0.0.0.0",
         "--additional-config",
-        '{"agentcache":{"strategy":"mori","mori":{"interval_seconds":3,"sglang_unseeded_chat":true}}}',
+        '{"backend":{"trace":true},"agentcache":{"strategy":"mori","mori":{"interval_seconds":3,'
+        '"sglang_unseeded_chat":true}}}',
     ]
     if use_flag:
         argv.extend(["--agentinfer-strategy", "mori"])
@@ -379,12 +380,42 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
     assert served.additional_config["agentcache"]["strategy"] == "mori"
+    assert served.additional_config["backend"] == {"trace": True}
 
 
 def test_mori_requires_a_two_way_offload_connector() -> None:
     namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
     with pytest.raises(serve_profile.AgentInferServeError, match="kv_role=kv_both"):
         serve_profile.inject_profile(namespace, explicit)
+
+
+@pytest.mark.skipif(find_spec("vllm") is None, reason="requires the native vLLM class resolver")
+@pytest.mark.parametrize("async_flag", ["--async-scheduling", "--no-async-scheduling"])
+def test_mori_profile_and_documented_worker_resolve_directly(async_flag: str) -> None:
+    from vllm.config import KVTransferConfig
+    from vllm.utils.import_utils import resolve_obj_by_qualname
+
+    namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori", async_flag])
+    namespace.kv_transfer_config = KVTransferConfig(kv_connector="SimpleCPUOffloadConnector", kv_role="kv_both")
+    serve_profile.inject_profile(namespace, explicit)
+    transfer = namespace.kv_transfer_config
+
+    docs = Path(__file__).resolve().parents[3] / "docs"
+    documented_workers = []
+    for language in ("en", "zh"):
+        guide = docs / language / "how-to" / "mori-program-scheduling.md"
+        (worker_path,) = re.findall(r"--worker-cls\s+([\w.]+)", guide.read_text(encoding="utf-8"))
+        documented_workers.append(worker_path)
+    assert documented_workers[0] == documented_workers[1]
+
+    paths = (
+        namespace.scheduler_cls,
+        *namespace.middleware,
+        f"{transfer.kv_connector_module_path}.{transfer.kv_connector}",
+        documented_workers[0],
+    )
+    for path in paths:
+        assert resolve_obj_by_qualname(path).__module__ == path.rpartition(".")[0], path
 
 
 def test_conflicting_strategy_does_not_install_an_engine() -> None:
@@ -416,16 +447,15 @@ def test_mori_can_select_joint_sampling_independently(monkeypatch, text, unseede
     from agentinfer.agentcache.mori.serving import profile as mori_serve
 
     monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
-    namespace, _ = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
+    namespace, explicit = _parse(["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"])
     namespace.additional_config = {
         "agentcache": {
             "mori": {"sglang_text_chat": text, "sglang_unseeded_chat": unseeded, "joint_flashinfer_sampling": joint}
         }
     }
-    profile = mori_serve.configure_embedded(namespace)
-    assert profile.agentcache_config["mori_joint_flashinfer_sampling"] is joint
+    serve_profile.inject_profile(namespace, explicit)
+    assert namespace.additional_config["agentcache"]["mori_joint_flashinfer_sampling"] is joint
     assert namespace.agentinfer_mori_chat_mode == mode
-    assert profile.middlewares == ("agentinfer.agentcache.mori.serving.admission_api.MoriSchedulingMiddleware",)
 
 
 def test_mori_response_framing_wraps_user_middlewares(monkeypatch):
@@ -438,3 +468,21 @@ def test_mori_response_framing_wraps_user_middlewares(monkeypatch):
     )
     serve_profile.inject_profile(namespace, explicit)
     assert namespace.middleware == ["example.GZip", path]
+
+
+@pytest.mark.parametrize("phase", ["config", "runtime"])
+def test_mori_cli_reports_setup_errors(monkeypatch, capsys, phase):
+    from agentinfer.agentcache.mori.serving import profile as mori_serve
+
+    recorded = _install_stub_vllm(monkeypatch)
+    if phase == "runtime":
+        monkeypatch.setattr(mori_serve, "_configure_kv", lambda namespace: None)
+
+        def unavailable_runtime():
+            raise mori_serve.MoriServeError("Engine ABI unavailable")
+
+        monkeypatch.setattr(mori_serve, "embedded_runtime", unavailable_runtime)
+    error = "kv_role=kv_both" if phase == "config" else "Engine ABI unavailable"
+    assert cli_main.main(["serve", "MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]) == 2
+    assert error in capsys.readouterr().err
+    assert "namespace" not in recorded

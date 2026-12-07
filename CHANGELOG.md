@@ -32,6 +32,11 @@ a versioned section.
 
 ### Changed
 
+- MORI component paths moved under `agentinfer.agentcache.mori`. Update explicitly pinned paths from `attention`,
+  `bridge`, `connector`, and `admission_api` to `engine.attention`, `runtime.bridge`, `engine.connector`, and
+  `serving.admission_api`, respectively. This includes the documented `MORIFlashAttentionPrefillWorker` path.
+  Logger filters for MORI's `admission`, `admission_api`, `sse_framing`, and `timer` modules should use
+  `runtime.controller`, `serving.admission_api`, `serving.sse_framing`, and `runtime.timer` under that package.
 - Inferact replay counts complete conversations with the configured chat template and its parameters, using a
  validated local tokenizer when available. Current-turn calibration preserves historical messages and requires exact
  input lengths; clipping checks prefixes from longest to shortest to handle nonmonotone token counts.
