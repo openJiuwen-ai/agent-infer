@@ -22,7 +22,7 @@ from agentinfer.scheduling.transitions import ProgramPlacement
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 def test_evict_whole_edges_and_reveal_parent(cache):

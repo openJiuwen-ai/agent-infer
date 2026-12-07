@@ -52,6 +52,12 @@ RUN curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${
 # Accept the CI agent's Python index without invalidating the Node layers.
 ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple/
 
+# Restore nvJitLink from its versioned wheel and check imports during the build.
+RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
+ && pip install --no-cache-dir --no-deps --force-reinstall \
+      "nvidia-nvjitlink==${nvjitlink_version}" \
+ && python3 -c "import torch; import vllm"
+
 # Install deps before COPY so unchanged deps hit layer cache across PRs (vllm-omni deps-cache pattern).
 RUN pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' \
@@ -75,7 +81,7 @@ RUN python3_target="$(readlink -f /usr/bin/python3)" \
     fi
 
 # Copy the entrypoint before the repo so dependency layers stay cached.
-# It drops root to whatever UID owns the checkout. See docker/ci-entrypoint.sh.
+# It preserves the Buildkite user's UID for unprivileged tests.
 COPY docker/ci-entrypoint.sh /usr/local/bin/ci-entrypoint.sh
 RUN chmod 755 /usr/local/bin/ci-entrypoint.sh \
  && mkdir -p /tmp/ci-home
@@ -104,7 +110,8 @@ RUN python3 -m venv --system-site-packages /opt/jiuwenswarm \
 
 # The scorer uses a separate Python environment to preserve vLLM dependencies.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends docker.io \
+ && apt-get install -y --no-install-recommends docker.io docker-compose-v2 \
+ && docker compose version \
  && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/agentbench/swebench-venv \
@@ -130,7 +137,7 @@ RUN sed -i '1{/^#!/d;}' /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
 # One target serves ready, nightly and CPU jobs; dependency layers precede the checkout.
 FROM agent-deps AS ci
 
-# The CPU adapter tests use Harbor without modifying the system Python packages.
+# Keep Harbor separate from the Python environment used by vLLM and pytest.
 ARG CI_INSTALL_HARBOR=0
 RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
       python3 -m venv --system-site-packages /opt/agentbench/harbor-venv \

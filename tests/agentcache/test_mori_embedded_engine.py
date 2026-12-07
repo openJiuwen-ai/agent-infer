@@ -30,7 +30,7 @@ from agentinfer.scheduling import runtime
 from agentinfer.scheduling.transitions import ProgramPlacement
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 @pytest.fixture(params=[MoriSyncSchedulerBridge, MoriAsyncSchedulerBridge])

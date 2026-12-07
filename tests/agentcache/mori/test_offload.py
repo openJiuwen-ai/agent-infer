@@ -25,7 +25,7 @@ from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheMan
 from tests.agentcache.mori.helpers import _request, _test_controller, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 def test_writeback_keeps_gpu_victim_order_and_assigns_host_slots_in_prefix_order(cache):

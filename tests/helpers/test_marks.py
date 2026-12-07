@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
     [
         ({"hardware": "cpu"}, ["cpu"]),
         ({"hardware": "cpu", "ci": "ready"}, ["cpu", "ready"]),
+        ({"hardware": "cpu", "ci": "local"}, ["cpu", "local"]),
         ({"hardware": "L20", "num_cards": 2}, ["L20", "cards_2"]),
         ({"hardware": "A3", "num_cards": 16, "ci": "nightly"}, ["A3", "cards_16", "nightly"]),
     ],
@@ -300,3 +301,149 @@ def test_invalid_python_timeout(seconds):
 def test_python_timeout_omitted():
     assert [mark.name for mark in test_marks(hardware="cpu")] == ["cpu"]
     assert [mark.name for mark in test_marks(hardware="cpu", timeout=None)] == ["cpu"]
+
+
+@pytest.fixture
+def mark_check_tree(tmp_path):
+    shutil.copyfile(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    (tmp_path / ".buildkite").mkdir()
+    (tmp_path / ".buildkite/test-ready.yml").write_text(
+        "steps:\n"
+        '  - command: pytest tests -m "cpu and ready"\n'
+        "  - group: Accuracy\n"
+        "    steps:\n"
+        "      - env:\n"
+        '          PYTEST_ADDOPTS: -m "L20 and cards_2 and ready"\n'
+        "        command: python -m pytest tests/e2e/acc/test_score.py::test_score -k jiuwen\n",
+        encoding="utf-8",
+    )
+
+    def write(relative, content):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return Path(relative)
+
+    return write
+
+
+@pytest.mark.parametrize(
+    ("declaration", "error"),
+    [
+        ("", "missing model"),
+        ('pytestmark = labels(hardware="cpu")', "missing CI lane"),
+        ('pytestmark = labels(hardware="cpu", ci="readi")', "invalid test_marks declaration"),
+        ("pytestmark = [pt.mark.cpu, pt.mark.readi]", "unregistered marker"),
+        ("pytestmark = [pt.mark.cpu, pt.mark.ready, pt.mark.local]", "multiple lane"),
+        ('pytestmark = labels(hardware="L20", num_cards=2, ci="ready")', "no Buildkite pytest command"),
+        ('pytestmark = labels(hardware="cpu", ci="ready")', None),
+        ('pytestmark = labels(hardware="A3", num_cards=16, ci="local")', None),
+    ],
+)
+def test_precommit_checks_python_without_importing_modules(tmp_path, mark_check_tree, declaration, error):
+    from tools.pre_commit.check_test_marks import check
+
+    source = mark_check_tree(
+        "tests/test_sample.py",
+        "import nonexistent_gpu_runtime\nimport pytest as pt\nfrom tests.helpers.marks import test_marks as labels\n"
+        f"{declaration}\ndef test_sample():\n    return pt.mark.intentionally_unregistered_at_runtime\n",
+    )
+    errors = check(tmp_path, [source])
+    if error is None:
+        assert errors == []
+    else:
+        assert len(errors) == 1 and error in errors[0]
+        assert errors[0].startswith("tests/test_sample.py:")
+
+
+@pytest.mark.parametrize(
+    ("agent", "lane", "override", "error"),
+    [
+        ("jiuwen", "nightly", "ready", None),
+        ("other", "nightly", "ready", "no Buildkite"),
+        ("jiuwen", None, None, "missing CI lane"),
+        ("jiuwen", None, "ready", None),
+    ],
+)
+def test_precommit_uses_case_override_and_buildkite_keyword(tmp_path, mark_check_tree, agent, lane, override, error):
+    import json
+
+    from tools.pre_commit.check_test_marks import check
+
+    source = mark_check_tree("tests/e2e/acc/test_score.py", "def test_score(benchmark_case): pass\n")
+    labels = {"hardware": "L20", "num_cards": 2}
+    if lane is not None:
+        labels["ci"] = lane
+    benchmark = {"agent-type": agent}
+    if override is not None:
+        benchmark["mark"] = {"ci": override}
+    case = mark_check_tree(
+        "tests/e2e/acc/cases/sample.json",
+        json.dumps(
+            {
+                "mark": labels,
+                "benchmark_params": [benchmark],
+            }
+        ),
+    )
+    for changed in (None, {source}, {case}):
+        errors = check(tmp_path, [source, case], changed=changed)
+        if error is None:
+            assert errors == []
+        else:
+            assert len(errors) == 1 and error in errors[0]
+            assert f"[sample-{agent}]" in errors[0]
+
+
+def test_precommit_checks_changed_files_and_rechecks_all_on_policy_updates(tmp_path, mark_check_tree):
+    from tools.pre_commit.check_test_marks import check
+
+    selected = mark_check_tree(
+        "tests/test_selected.py",
+        'from tests.helpers.marks import test_marks\npytestmark = test_marks(hardware="cpu", ci="ready")\n'
+        "def test_selected(): pass\n",
+    )
+    unrelated = mark_check_tree("tests/test_unrelated.py", "def test_unrelated(): pass\n")
+    paths = [selected, unrelated]
+
+    assert check(tmp_path, paths, changed={selected}) == []
+    for rule in (".buildkite/test-ready.yml", "pyproject.toml", "tests/e2e/conftest.py"):
+        errors = check(tmp_path, paths, changed={Path(rule)})
+        assert len(errors) == 1 and errors[0].startswith("tests/test_unrelated.py:")
+
+
+@pytest.mark.parametrize("separator", ["=", " "])
+def test_precommit_requires_a_separate_selection_for_excluded_tests(tmp_path, mark_check_tree, separator):
+    from tools.pre_commit.check_test_marks import check
+
+    code = "import pytest\npytestmark = [pytest.mark.cpu, pytest.mark.ready]\ndef test_sample(): pass\n"
+    general = mark_check_tree("tests/test_sample.py", code + "def test_feature(): pass\n")
+    feature = mark_check_tree("tests/feature/test_sample.py", code)
+    pipeline = ".buildkite/test-ready.yml"
+    feature_node = f"{general.as_posix()}::test_feature"
+    general_step = (
+        'steps:\n  - command: pytest tests -m "cpu and ready"'
+        f" --ignore{separator}./tests/feature/ --deselect{separator}{feature_node}\n"
+    )
+    mark_check_tree(pipeline, general_step)
+    assert check(tmp_path, [general, feature]) == [
+        f"tests/test_sample.py:4: {feature_node}: no Buildkite pytest command selects markers cpu, ready",
+        "tests/feature/test_sample.py:3: tests/feature/test_sample.py::test_sample: "
+        "no Buildkite pytest command selects markers cpu, ready",
+    ]
+
+    mark_check_tree(pipeline, general_step + f'  - command: pytest tests/feature {feature_node} -m "cpu and ready"\n')
+    assert check(tmp_path, [general, feature]) == []
+
+
+def test_precommit_checks_parameter_mark_combination(tmp_path, mark_check_tree):
+    from tools.pre_commit.check_test_marks import check
+
+    source = mark_check_tree(
+        "tests/test_sample.py",
+        "import pytest\npytestmark = pytest.mark.cpu\n"
+        "@pytest.mark.parametrize('value', [pytest.param(1, marks=pytest.mark.ready, id='selected'), 2])\n"
+        "def test_sample(value): pass\n",
+    )
+    errors = check(tmp_path, [source])
+    assert len(errors) == 1 and "test_sample[1]: missing CI lane" in errors[0]
