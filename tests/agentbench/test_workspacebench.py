@@ -88,10 +88,18 @@ def test_full_pair_index_and_selection(tmp_path):
         runner.select_tasks(cfg, tmp_path)
 
 
-@pytest.mark.parametrize("flag", ["--upstream-checkout", "--workspacebench-checkout"])
-def test_prepare_accepts_checkout_alias(tmp_path, flag):
-    args = cli._parser().parse_args(["prepare", "workspacebench", flag, str(tmp_path)])
-    assert args.upstream_checkout == tmp_path
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["prepare", "workspacebench", "--upstream-checkout"],
+        ["prepare", "workspacebench", "--workspacebench-checkout"],
+        ["run", "--workspacebench-checkout"],
+    ],
+)
+def test_checkout_override_is_rejected(args, tmp_path):
+    with pytest.raises(SystemExit) as error:
+        cli._parser().parse_args([*args, str(tmp_path)])
+    assert error.value.code == 2
 
 
 def test_workspacebench_requires_linux(monkeypatch):
@@ -186,7 +194,8 @@ def test_host_workers_isolate_failures_timeouts_and_role_directories(tmp_path, m
     (standard / "input.txt").write_text("original")
 
     # Exercise the host worker command without a system Agent installation.
-    evaluation_dir = tmp_path / "evaluation"
+    config.dataset.index_path = tmp_path / "custom-data" / "instances.jsonl"
+    evaluation_dir = config.dataset.index_path.parent / "upstream" / "evaluation"
     src = evaluation_dir / "src"
     src.mkdir(parents=True)
     (src / "agent_runner.py").write_text(
@@ -215,7 +224,7 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
     return {"summary": {"passed": 1}, "case": {"status": "passed"}}
 """
     )
-    monkeypatch.setattr(prepare, "evaluation_path", lambda checkout: evaluation_dir)
+    monkeypatch.setattr(prepare, "evaluation_path", lambda checkout: checkout / "evaluation")
     monkeypatch.setattr(worker, "probe", lambda executable: {"workswarm": "0.2.8", "openjiuwen": "0.1.20"})
     monkeypatch.setattr(office_runtime, "prepare_office_python", lambda packages: (tmp_path / "office", []))
     with monkeypatch.context() as platform:
@@ -224,6 +233,7 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
     assert report.executable == str(executable)
     assert report.capabilities["execution_environment"] == "host"
     assert report.installation["office_python"] == str(tmp_path / "office")
+    assert report.installation["evaluation_checkout"] == str(evaluation_dir)
     (tmp_path / "workspacebench.json").write_text(json.dumps(report.installation))
     evidence = tmp_path / "evidence"
     evidence.mkdir()
@@ -604,8 +614,6 @@ def test_judge_relay_auth_and_streaming(tmp_path, monkeypatch):
 
 
 def test_prepare_retries_and_keeps_full_role_snapshots(tmp_path, monkeypatch):
-    import subprocess
-
     # Use the official helper signatures with a small filesystem fixture.
     upstream = tmp_path / "upstream"
     evaluation_dir = upstream / "evaluation"
@@ -637,6 +645,7 @@ def test_prepare_retries_and_keeps_full_role_snapshots(tmp_path, monkeypatch):
         "REVISION",
         subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip(),
     )
+    monkeypatch.setattr(prepare, "UPSTREAM", upstream.as_uri())
     attempts = []
 
     def assets(evaluation, root, language):
@@ -658,9 +667,11 @@ def test_prepare_retries_and_keeps_full_role_snapshots(tmp_path, monkeypatch):
     monkeypatch.setattr(prepare, "_assets", assets)
     out = tmp_path / "data"
     with pytest.raises(OSError, match="interrupted"):
-        prepare.prepare(out, upstream)
+        prepare.prepare(out)
     assert not (out / "manifest.json").exists()
-    prepared = prepare.prepare(out, upstream)
+    assert prepare.evaluation_path(out / "upstream") == out / "upstream/evaluation"
+    monkeypatch.setattr(prepare, "UPSTREAM", (tmp_path / "offline").as_uri())
+    prepared = prepare.prepare(out)
     assert prepared.rows == 776
     assert prepared.selection_path == out / "task-lists" / "all.txt"
     assert prepared.selection_path.read_text().splitlines() == [
@@ -670,4 +681,15 @@ def test_prepare_retries_and_keeps_full_role_snapshots(tmp_path, monkeypatch):
     for lang in ("en", "cn"):
         assert (out / lang / "filesys/kaifa_standard/noise.md").read_text() == "role filesystem"
     with pytest.raises(FileExistsError):
-        prepare.prepare(out, upstream)
+        prepare.prepare(out)
+
+    # A previous export using a shared checkout can be upgraded without downloading assets.
+    (out / "upstream").rename(tmp_path / "previous-checkout")
+    with pytest.raises(subprocess.CalledProcessError):
+        prepare.prepare(out)
+    assert not (out / "upstream").exists()
+    monkeypatch.setattr(prepare, "UPSTREAM", upstream.as_uri())
+    attempts.clear()
+    assert prepare.prepare(out) == prepared
+    assert prepare.evaluation_path(out / "upstream") == out / "upstream/evaluation"
+    assert attempts == []
