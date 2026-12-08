@@ -142,6 +142,15 @@ def _register_run_args(parser: argparse.ArgumentParser) -> None:
     """Register schema-derived overrides on the run parser."""
 
     _register_schema_args(parser, _OVERRIDES)
+    parser.add_argument("--container-arch", choices=("arm64", "x86_64"), help="SWE-bench container architecture")
+    parser.add_argument("--container-network", choices=("host", "bridge"), help="SWE-bench container network mode")
+    parser.add_argument("--container-node-executable", type=Path, help="Node binary copied into the container")
+    parser.add_argument("--container-dsh-package", type=Path, help="DSH package directory copied into the container")
+    parser.add_argument("--container-workdir", help="Repository path inside the container")
+    parser.add_argument("--container-startup-timeout-seconds", type=float)
+    parser.add_argument("--container-mirror", action="append", help="Docker registry mirror for image preparation")
+    parser.add_argument("--docker-username-env", help="Environment variable holding the registry username")
+    parser.add_argument("--docker-password-env", help="Environment variable holding the registry password")
 
 
 def _apply_schema_overrides(
@@ -180,17 +189,69 @@ def _schema_override_payload(
 
 
 def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> AgentBenchConfig:
-    """Apply explicit CLI values and revalidate the complete configuration."""
+    """Merge every explicit CLI value, then validate the complete configuration once."""
 
-    return typing.cast(
-        AgentBenchConfig,
-        _apply_schema_overrides(
-            args,
-            config,
-            AgentBenchConfig,
-            _OVERRIDES,
-        ),
+    payload = config.model_dump(mode="python")
+    for section, values in _schema_override_payload(args, _OVERRIDES).items():
+        payload[section].update(values)
+    _merge_container_overrides(args, payload["agent"].setdefault("container", {}))
+    return AgentBenchConfig.model_validate(payload)
+
+
+def _merge_container_overrides(args: argparse.Namespace, container: dict[str, object]) -> None:
+    """Merge non-schema container overrides into one already-dumped payload."""
+
+    direct = {
+        "container_arch": "arch",
+        "container_network": "network",
+        "container_workdir": "workdir",
+        "container_startup_timeout_seconds": "startup_timeout_seconds",
+    }
+    for destination, field in direct.items():
+        value = getattr(args, destination, None)
+        if value is not None:
+            container[field] = value
+    for destination, field in (
+        ("container_node_executable", "node_executable"),
+        ("container_dsh_package", "dsh_package"),
+    ):
+        value = getattr(args, destination, None)
+        if value is not None:
+            container[field] = _resolve_cli_path(value)
+    registry = typing.cast(dict[str, object], container.setdefault("registry", {}))
+    if args.container_mirror:
+        registry["mirrors"] = args.container_mirror
+    if args.docker_username_env is not None:
+        registry["username_env"] = args.docker_username_env
+    if args.docker_password_env is not None:
+        registry["password_env"] = args.docker_password_env
+
+
+def _explicit_container_overrides(args: argparse.Namespace) -> dict[str, object]:
+    """Serialize explicitly supplied container flags for run metadata."""
+
+    names = (
+        "container_arch",
+        "container_network",
+        "container_node_executable",
+        "container_dsh_package",
+        "container_workdir",
+        "container_startup_timeout_seconds",
+        "container_mirror",
+        "docker_username_env",
+        "docker_password_env",
     )
+    values = {}
+    for name in names:
+        value = getattr(args, name, None)
+        if value is None:
+            continue
+        if isinstance(value, Path):
+            value = str(value)
+        elif isinstance(value, list):
+            value = [str(item) for item in value]
+        values[name] = value
+    return values
 
 
 def _apply_replay_cli_overrides(
@@ -349,6 +410,19 @@ def _evaluation_config(path: Path | None, parser: argparse.ArgumentParser) -> "E
         parser.error(str(exc))
 
 
+def _inherit_evaluation_arch(
+    evaluation: "EvaluationConfig | None", config: AgentBenchConfig
+) -> "EvaluationConfig | None":
+    """Make evaluation inspect the same architecture that generation used."""
+
+    if evaluation is None or evaluation.arch is not None or config.agent.sandbox != "container":
+        return evaluation
+    from .swebench.images import host_arch
+
+    evaluation.arch = config.agent.container.arch or host_arch()
+    return evaluation
+
+
 def _evaluate(run_dir: Path, config: "EvaluationConfig", output_dir: Path | None = None) -> int:
     from .evaluation.runner import evaluate
 
@@ -370,12 +444,16 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
     config = _apply_cli_overrides(args, load_config(args.config))
+    container_overrides = _explicit_container_overrides(args)
+    if container_overrides:
+        cli_metadata["container_overrides"] = container_overrides
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
         parser.error("--evaluation-config is only supported for SWE-bench")
     evaluation = (
         _evaluation_config(args.evaluation_config, parser) if args.with_correctness and not terminalbench else None
     )
+    evaluation = _inherit_evaluation_arch(evaluation, config)
     options = {"with_correctness": args.with_correctness} if terminalbench else {}
     run_dir = asyncio.run(run_benchmark(config, cli_metadata=cli_metadata, **options))
     logger.info("Results: %s", run_dir)

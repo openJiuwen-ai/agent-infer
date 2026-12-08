@@ -44,6 +44,46 @@ vllm bench serve --agentinfer prepare swebench \
 
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 
+## 在官方 instance 容器内运行 SWE-bench
+
+设置 `agent.sandbox: container` 后，DSH 不再使用宿主工作区，而是在官方 per-instance 镜像内运行。
+宿主只负责：为每个任务启动一个容器、注入 Node 和 DSH、在 `/testbed` 内运行 DSH、收集 staged diff
+作为 model patch。镜像已包含仓库和 conda 环境，agent 不需要花轮次安装 Python 或依赖。
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm 安装根，而不是只给 dsh 包目录
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+说明：
+
+- Docker 必须能获取 `swebench/sweb.eval.<arch>.<instance>:latest`。可用
+  `agent.container.registry.mirrors`、`username_env`、`password_env` 配置 mirror 或 Docker Hub 凭据；
+  凭据只写入临时 Docker config。
+- 必须使用 `network: host`，DSH 才能访问宿主 loopback 上的 Request Proxy。
+- 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
+  x86_64 Node。不做自动架构回退。
+- 官方评分时 evaluation YAML 中的 `arch` 可省略；容器模式下未设置时会继承 `container.arch`
+  （或宿主架构）。SWE-bench 4.1.0 没有 `--arch` 参数，AgentBench 会包装其入口，保证生成与评分
+  使用同一架构。
+- 本地 workspace 模式仍是默认值（`sandbox: local`）。
+- 容器内 DSH 以 `danger-full-access` 运行：一次性容器本身就是隔离边界，官方镜像通常没有
+  bubblewrap/Landlock 后端，headless 也没有审批通道。镜像的 `testbed` conda 环境会被加入 `PATH`
+  前部，`python`/`pytest` 直接使用预装环境。
+
 ## 运行 Terminal-Bench 4.1.0
 
 使用 Linux 宿主机，准备 Docker Compose、本机可达的 Docker 网桥和安装在 Python 3.12 环境中的

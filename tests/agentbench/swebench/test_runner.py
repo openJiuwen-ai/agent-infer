@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+"""Unit tests for SWE-bench container image preparation and task execution."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+from agentinfer.agentbench.agents.contracts import AgentRunOutcome, TerminationReason
+from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.swebench import runner
+from agentinfer.agentbench.benchkit.swebench.container import ContainerTimeout, ExecResult
+from agentinfer.agentbench.benchkit.swebench.images import PLATFORMS, SwebenchImagePlan, image_key
+from agentinfer.agentbench.benchkit.swebench.patch import PatchResult
+from tests.helpers.marks import test_marks
+
+pytestmark = test_marks(hardware="cpu", ci="ready")
+
+COMPLETE_EVENT = json.dumps({"type": "turn/end", "data": {"reason": {"kind": "completed"}}}) + "\n"
+BASE_COMMIT = "a" * 40
+
+
+def context(arch: str, *, output_dir: Path, tasks: tuple[Task, ...] = ()):
+    return SimpleNamespace(
+        config=SimpleNamespace(
+            agent=SimpleNamespace(
+                type="dsh",
+                profile="single",
+                context_window=1024,
+                max_tokens=128,
+                container=SimpleNamespace(
+                    arch=arch,
+                    network="host",
+                    workdir="/testbed",
+                    startup_timeout_seconds=30,
+                    node_executable=Path("/opt/node"),
+                    dsh_package=Path("/opt/dsh"),
+                    registry=SimpleNamespace(mirrors=[], username_env=None, password_env=None),
+                ),
+            ),
+            backend=SimpleNamespace(model="model"),
+            experiment=SimpleNamespace(task_timeout_seconds=1, max_concurrency=2),
+        ),
+        output_dir=output_dir,
+        preflight=SimpleNamespace(capabilities={"arch": arch}),
+        tasks=tuple(tasks),
+    )
+
+
+def plan(task: Task | None = None, *, arch: str = "arm64", available: bool = False) -> SwebenchImagePlan:
+    task = task or Task("django__django-11066", "django/django", "base", "problem")
+    return SwebenchImagePlan(
+        task=task,
+        requested_arch=arch,
+        arch=arch,
+        platform=PLATFORMS[arch],
+        image=image_key(task, arch),
+        emulated=False,
+        available=available,
+        reason=None,
+    )
+
+
+def patch_result() -> PatchResult:
+    return PatchResult(b"diff --git a/f.py b/f.py\n", ("f.py",), "sha")
+
+
+def test_session_events_prefer_the_durable_root_log(tmp_path):
+    session = tmp_path / "dsh-home-container" / "sessions" / "root"
+    session.mkdir(parents=True)
+    (session / "session.jsonl").write_text(
+        json.dumps({"type": "session", "id": "root-session", "delegationDepth": 0})
+        + "\n"
+        + json.dumps({"type": "turn/end", "data": {"reason": {"kind": "completed"}}})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    events = runner._session_events(tmp_path, "")
+
+    assert events[0]["id"] == "root-session"
+    assert runner.is_turn_complete(events)
+
+
+def test_pulled_plan_is_marked_available(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: calls.append(args))
+
+    resolved = runner._ensure_plans(context("arm64", output_dir=Path(".")), [plan()])
+
+    assert resolved[0].available is True
+    assert resolved[0].reason is None
+    assert len(calls) == 1
+
+
+def test_image_failure_marks_only_that_task_unavailable(monkeypatch):
+    first = Task("django__django-11066", "django/django", "base", "problem")
+    second = Task("sympy__sympy-13372", "sympy/sympy", "base", "problem")
+
+    def ensure(image_plan, **_kwargs):
+        if image_plan.task.instance_id == second.instance_id:
+            raise RuntimeError("manifest unknown")
+
+    monkeypatch.setattr(runner, "ensure_image", ensure)
+
+    resolved = runner._ensure_plans(
+        context("x86_64", output_dir=Path(".")),
+        [plan(first, arch="x86_64"), plan(second, arch="x86_64")],
+    )
+
+    assert resolved[0].available is True
+    assert resolved[1].available is False
+    assert resolved[1].reason == "image preparation failed: manifest unknown"
+
+
+def test_timeout_uses_failed_outcome_and_keeps_patch(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", stopped=False)
+    runtime.stop = lambda: setattr(runtime, "stopped", True)
+    runtime.inspect = lambda: {}
+
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        runner, "ContainerRuntime", SimpleNamespace(start=staticmethod(lambda *args, **kwargs: runtime))
+    )
+    monkeypatch.setattr(
+        runner.dsh,
+        "setup",
+        lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"),
+    )
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+
+    def timeout(*args, **kwargs):
+        raise ContainerTimeout("task timed out")
+
+    monkeypatch.setattr(runner.dsh, "run", timeout)
+    monkeypatch.setattr(runner.dsh, "read_lineage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    captured = []
+
+    def capture(*args, **kwargs):
+        captured.append(kwargs)
+        return patch_result()
+
+    monkeypatch.setattr(runner.patch, "capture", capture)
+
+    ctx = context("arm64", output_dir=tmp_path)
+    image_plan = plan(available=True)
+
+    result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
+
+    assert result.outcome == AgentRunOutcome.FAILED
+    assert result.termination_reason == TerminationReason.TIMEOUT
+    assert result.has_patch is True
+    task_dir = tmp_path / "tasks" / "django__django-11066"
+    assert (task_dir / "model.patch").read_bytes().startswith(b"diff --git")
+    payload = json.loads((task_dir / "result.json").read_text(encoding="utf-8"))
+    assert payload["outcome"] == "failed"
+    assert payload["termination_reason"] == "timeout"
+    container = json.loads((task_dir / "container.json").read_text(encoding="utf-8"))
+    assert container["timed_out"] is True
+    assert container["exit_code"] is None
+    assert container["base_commit"] == BASE_COMMIT
+    status = json.loads((task_dir / "dsh-run-status.json").read_text(encoding="utf-8"))
+    assert status == {
+        "exit_code": None,
+        "timed_out": True,
+        "patch": "exported",
+        "termination_reason": "timeout",
+    }
+    assert captured == [{"base": BASE_COMMIT, "workdir": "/testbed"}]
+    assert runtime.stopped is True
+
+
+def test_lineage_failure_classifies_plan_subagent(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="plan-subagent", enforce_plan_mode=True), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    failure = {"reason": "plan_not_approved", "session_id": "root", "message": "plan was not approved"}
+    monkeypatch.setattr(
+        runner.dsh,
+        "read_lineage",
+        lambda *args, **kwargs: {"failure": failure, "sessions": [], "auto_plan_approvals": 0},
+    )
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+
+    ctx = context("arm64", output_dir=tmp_path)
+    image_plan = plan(available=True)
+
+    result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
+
+    assert result.outcome == AgentRunOutcome.FAILED
+    assert result.termination_reason == TerminationReason.PLAN_NOT_APPROVED
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["failure"] == failure
+    assert status["termination_reason"] == "plan_not_approved"
+
+
+def test_cancelled_worker_does_not_start_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    started = []
+    monkeypatch.setattr(
+        runner.ContainerRuntime,
+        "start",
+        staticmethod(lambda *args, **kwargs: started.append(args)),
+    )
+    stop_event = threading.Event()
+    stop_event.set()
+
+    ctx = context("arm64", output_dir=tmp_path)
+    image_plan = plan(available=True)
+
+    result = runner._run_task(
+        ctx,
+        image_plan.task,
+        image_plan,
+        0,
+        "http://proxy",
+        stop_event=stop_event,
+        start_lock=threading.Lock(),
+    )
+
+    assert started == []
+    assert result.outcome == AgentRunOutcome.FAILED
+    assert result.termination_reason == TerminationReason.CANCELLED
+
+
+def test_same_basename_output_dirs_have_distinct_run_ids(tmp_path):
+    first = tmp_path / "experiment-a" / "result"
+    second = tmp_path / "experiment-b" / "result"
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+
+    assert runner._run_id(first) != runner._run_id(second)
+
+
+def test_second_image_failure_keeps_both_task_results(tmp_path, monkeypatch):
+    first = Task("django__django-11066", "django/django", "base", "problem")
+    second = Task("sympy__sympy-13372", "sympy/sympy", "base", "problem")
+    plans = [plan(first, arch="x86_64"), plan(second, arch="x86_64")]
+    monkeypatch.setattr(runner, "plan_images", lambda *_args, **_kwargs: plans)
+
+    def ensure(image_plan, **_kwargs):
+        if image_plan.task.instance_id == second.instance_id:
+            raise RuntimeError("manifest unknown")
+
+    monkeypatch.setattr(runner, "ensure_image", ensure)
+    started = []
+
+    class FakeRuntime:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def inspect(self) -> dict:
+            return {}
+
+        def stop(self) -> None:
+            pass
+
+    def start(spec, *, name, run_id, timeout):
+        started.append((spec, name, run_id))
+        return FakeRuntime(name)
+
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(start))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(runner.dsh, "read_lineage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+    cleaned = []
+    monkeypatch.setattr(runner, "cleanup_run", lambda run_id: cleaned.append(run_id))
+
+    ctx = context("x86_64", output_dir=tmp_path, tasks=(first, second))
+    results = []
+
+    asyncio.run(runner.run_swebench_container_tasks(ctx, "http://proxy", results))
+
+    assert len(started) == 1
+    assert started[0][0].labels["agentbench.task"] == first.instance_id
+    evidence = json.loads((tmp_path / "evidence" / "swebench-images.json").read_text(encoding="utf-8"))
+    assert evidence["plans"][0]["available"] is True
+    assert evidence["plans"][1]["available"] is False
+    assert evidence["plans"][1]["reason"] == "image preparation failed: manifest unknown"
+    assert len(results) == 2
+    by_id = {result.instance_id: result for result in results}
+    assert by_id[first.instance_id].outcome == AgentRunOutcome.COMPLETED
+    assert by_id[second.instance_id].outcome == AgentRunOutcome.FAILED
+    assert cleaned == [runner._run_id(ctx.output_dir)]

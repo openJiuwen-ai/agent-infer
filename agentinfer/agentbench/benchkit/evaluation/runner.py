@@ -5,6 +5,7 @@
 
 import json
 import os
+import platform
 import signal
 import subprocess
 import time
@@ -37,14 +38,30 @@ print(json.dumps({
     'version': version, 'source_sha256': h.hexdigest(),
     'python': platform.python_version(),
     'packages': {d.metadata['Name']: d.version for d in m.distributions()},
-    'images': {r['instance_id']: make_test_spec(r, namespace='swebench').instance_image_key for r in rows}
+    'images': {r['instance_id']: make_test_spec(r, namespace='swebench', arch=sys.argv[3]).instance_image_key
+               for r in rows}
 }))
 """
+
+_HARNESS_ARCH_SHIM = Path(__file__).with_name("harness_arch.py")
+
+
+def _resolve_arch(config: EvaluationConfig) -> str:
+    if config.arch:
+        return config.arch
+    return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
 
 
 def harness_identity(config: EvaluationConfig, dataset: Path, timeout: float) -> dict:
     result = subprocess.run(
-        [str(config.harness_python), "-c", _PROBE, str(dataset), config.expected_harness_version],
+        [
+            str(config.harness_python),
+            "-c",
+            _PROBE,
+            str(dataset),
+            config.expected_harness_version,
+            _resolve_arch(config),
+        ],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -169,6 +186,7 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
     has_patches = any(p["model_patch"] for p in prepared["predictions"])
     try:
         manifest["harness"] = harness_identity(config, output / "inputs/dataset.json", config.overall_timeout_seconds)
+        arch = _resolve_arch(config)
         if has_patches:
             command = [
                 str(config.harness_python),
@@ -191,6 +209,8 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
                 "--run_id",
                 evaluation_id,
             ]
+            if arch != "x86_64":
+                command = [str(config.harness_python), str(_HARNESS_ARCH_SHIM), arch, *command[3:]]
             manifest.update(command=command, status="running")
             atomic_write_json(manifest_path, manifest)
             launched = True

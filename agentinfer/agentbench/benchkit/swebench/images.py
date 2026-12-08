@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+"""Plan, fetch, and preflight official SWE-bench instance images.
+
+The generation path runs the agent inside the official per-instance image.
+Images are multi-arch; the requested architecture is explicit and the Node
+binary copied into the container must match it.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import platform
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from ...agents.contracts import AgentPreflightReport
+from ..dataset import Task
+
+logger = logging.getLogger(__name__)
+
+ARCHES = ("arm64", "x86_64")
+PLATFORMS = {"arm64": "linux/arm64", "x86_64": "linux/amd64"}
+
+
+def host_arch() -> str:
+    """Return the Docker architecture name for this host."""
+
+    machine = platform.machine().lower()
+    if machine in {"aarch64", "arm64"}:
+        return "arm64"
+    if machine in {"x86_64", "amd64"}:
+        return "x86_64"
+    raise ValueError(f"unsupported host architecture: {platform.machine()!r}")
+
+
+def image_key(task: Task | str, arch: str) -> str:
+    """Return the official image name for one task and architecture."""
+
+    if arch not in ARCHES:
+        raise ValueError(f"unsupported SWE-bench image architecture: {arch!r}")
+    instance_id = task.instance_id if isinstance(task, Task) else str(task)
+    mangled = instance_id.lower().replace("__", "_1776_")
+    return f"swebench/sweb.eval.{arch}.{mangled}:latest"
+
+
+@dataclass(frozen=True)
+class SwebenchImagePlan:
+    """One resolved image choice for a task."""
+
+    task: Task
+    requested_arch: str
+    arch: str
+    platform: str
+    image: str
+    emulated: bool
+    available: bool
+    reason: str | None = None
+
+
+def _run(
+    arguments: list[str],
+    *,
+    timeout: float = 30.0,
+    environment: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        arguments,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=environment,
+    )
+
+
+def local_image(image: str) -> bool:
+    """Return whether the Docker engine already has this image."""
+
+    return _run(["docker", "image", "inspect", image]).returncode == 0
+
+
+def remote_image(image: str, *, timeout: float = 30.0) -> bool:
+    """Return whether a registry manifest is reachable (best effort)."""
+
+    try:
+        result = _run(["docker", "manifest", "inspect", image], timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def plan_images(
+    tasks: tuple[Task, ...] | list[Task],
+    *,
+    arch: str | None = None,
+    inspect: bool = True,
+) -> list[SwebenchImagePlan]:
+    """Resolve one image per task for the explicitly requested architecture."""
+
+    requested = arch or host_arch()
+    if requested not in ARCHES:
+        raise ValueError(f"unsupported SWE-bench image architecture: {requested!r}")
+    plans = []
+    for task in tasks:
+        image = image_key(task, requested)
+        available = local_image(image)
+        if not available and inspect:
+            available = remote_image(image)
+        plans.append(
+            SwebenchImagePlan(
+                task=task,
+                requested_arch=requested,
+                arch=requested,
+                platform=PLATFORMS[requested],
+                image=image,
+                emulated=requested != host_arch(),
+                available=available,
+                reason=None
+                if available
+                else ("image is not local; pull required" if not inspect else "image is neither local nor reachable"),
+            )
+        )
+    return plans
+
+
+def registry_login(
+    username_env: str | None,
+    password_env: str | None,
+    *,
+    registry: str = "docker.io",
+    docker_config: Path | None = None,
+) -> None:
+    """Log in with credentials from the environment into a temporary Docker config."""
+
+    if not username_env and not password_env:
+        return
+    if not username_env or not password_env:
+        raise ValueError("container registry username_env and password_env must be set together")
+    username = os.environ.get(username_env)
+    password = os.environ.get(password_env)
+    if not username or not password:
+        raise ValueError(f"container registry credentials are unset: {username_env}/{password_env}")
+    environment = dict(os.environ)
+    if docker_config is not None:
+        docker_config.mkdir(parents=True, exist_ok=True)
+        environment["DOCKER_CONFIG"] = str(docker_config)
+    result = subprocess.run(
+        ["docker", "login", "--username", username, "--password-stdin", registry],
+        input=password,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"docker login to {registry} failed: {detail[-300:]}")
+
+
+def ensure_image(
+    plan: SwebenchImagePlan,
+    *,
+    mirrors: list[str] | None = None,
+    username_env: str | None = None,
+    password_env: str | None = None,
+    timeout: float = 5400.0,
+) -> None:
+    """Pull and tag one image if it is not already local.
+
+    Credentials are used from a throwaway Docker config so a login never mutates
+    the caller's persistent Docker configuration.
+    """
+
+    if local_image(plan.image):
+        return
+    with tempfile.TemporaryDirectory(prefix="agentbench-docker-") as config_dir:
+        environment = None
+        if username_env or password_env:
+            registry_login(username_env, password_env, docker_config=Path(config_dir))
+            environment = {**os.environ, "DOCKER_CONFIG": config_dir}
+        sources = [*mirrors, None] if mirrors else [None]
+        errors = []
+        for mirror in sources:
+            reference = f"{mirror}/{plan.image}" if mirror else plan.image
+            logger.info("pulling %s (%s)", reference, plan.platform)
+            try:
+                result = _run(
+                    ["docker", "pull", "--platform", plan.platform, reference],
+                    timeout=timeout,
+                    environment=environment,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                errors.append(f"{reference}: {type(exc).__name__}: {exc}")
+                continue
+            if result.returncode != 0:
+                errors.append(f"{reference}: {(result.stderr or result.stdout).strip()[-300:]}")
+                continue
+            if reference != plan.image:
+                tag = _run(["docker", "tag", reference, plan.image], environment=environment)
+                if tag.returncode != 0:
+                    errors.append(f"tag {plan.image}: {tag.stderr.strip()[-300:]}")
+                    continue
+            logger.info("pulled %s", plan.image)
+            return
+    raise RuntimeError("unable to pull " + plan.image + ": " + " | ".join(errors))
+
+
+def check_container_preflight(config) -> AgentPreflightReport:
+    """Validate Docker, agent runtime files, and architecture before generation."""
+
+    docker = _run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20)
+    if docker.returncode != 0:
+        raise RuntimeError(f"Docker preflight failed: {(docker.stderr or docker.stdout).strip()[-300:]}")
+    container = config.agent.container
+    node = container.node_executable
+    package = container.dsh_package
+    if node is None or not Path(node).is_file():
+        raise ValueError(f"agent.container.node_executable is missing or not a file: {node}")
+    if package is None:
+        raise ValueError("agent.container.dsh_package is required")
+    from .dsh import resolve_package_layout
+
+    layout = resolve_package_layout(Path(package))
+    node_result = _run([str(node), "--version"], timeout=20)
+    if node_result.returncode != 0:
+        raise RuntimeError(f"Node preflight failed: {(node_result.stderr or node_result.stdout).strip()[-300:]}")
+    node_arch = _run([str(node), "-p", "process.arch"], timeout=20).stdout.strip()
+    node_target = "arm64" if node_arch == "arm64" else "x86_64"
+    arch = container.arch or host_arch()
+    if node_target != arch:
+        raise ValueError(
+            f"agent.container node architecture {node_target} does not match container.arch {arch}; "
+            "set container.arch explicitly and provide a matching Node binary"
+        )
+    if container.network == "bridge":
+        raise ValueError(
+            "agent.container.network=bridge is not supported yet; use host networking so the container reaches "
+            "the loopback Request Proxy"
+        )
+    return AgentPreflightReport(
+        runtime="dsh",
+        executable=str(layout.source / layout.bin_relative),
+        versions={"node": node_result.stdout.strip(), "docker": docker.stdout.strip()},
+        capabilities={
+            "execution_environment": "docker-container",
+            "arch": arch,
+            "platform": PLATFORMS[arch],
+            "network": container.network,
+        },
+        installation={
+            "node_executable": str(node),
+            "dsh_package": str(layout.source),
+            "dsh_bin": layout.bin_relative,
+            "docker_server": docker.stdout.strip(),
+        },
+    )

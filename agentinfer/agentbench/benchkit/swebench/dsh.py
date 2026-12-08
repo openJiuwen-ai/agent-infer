@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+"""Run DSH inside a SWE-bench instance container.
+
+The host DSH package and Node binary are copied into the container; the agent
+then executes with ``/testbed`` as its workspace and the host Request Proxy as
+its model endpoint.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from ...agents.dsh.bridge import AGENTBENCH_BRIDGE
+from ...agents.dsh.instance import build_dsh_settings
+from ...agents.dsh.profiles import DshProfile, get_profile
+from ...agents.dsh.runtime import DSH_VERSION
+from ..dataset import Task
+from .container import ContainerRuntime, ExecResult
+
+logger = logging.getLogger(__name__)
+
+REMOTE_HOME = "/tmp/agentbench-dsh-home"
+REMOTE_NODE_DIR = "/opt/agentbench-node/bin"
+REMOTE_NODE = f"{REMOTE_NODE_DIR}/node"
+REMOTE_PACKAGE = "/opt/agentbench-dsh"
+REMOTE_BRIDGE = f"{REMOTE_HOME}/agentbench-bridge.mjs"
+REMOTE_POLICY = f"{REMOTE_HOME}/agentbench.patch.yml"
+REMOTE_LINEAGE = f"{REMOTE_HOME}/dsh-lineage.json"
+REMOTE_PROMPT = f"{REMOTE_HOME}/prompt.txt"
+
+_TITLE_PATCH = "- id: session-title-llm\n  disabled: true\n"
+
+# The disposable container is the isolation boundary. DSH's confined bash
+# backend requires bubblewrap or Landlock, which official images may not have,
+# and headless mode has no approval channel for escalation. Running unconfined
+# inside the container keeps shell tools usable without weakening host safety.
+CONTAINER_PERMISSION_MODE = "danger-full-access"
+
+
+@dataclass(frozen=True)
+class DshSetup:
+    node_version: str
+    dsh_version: str
+
+
+def resolve_package_dir(value: Path) -> Path:
+    """Accept either the DSH package directory or its npm install root."""
+
+    candidates = (value, value / "node_modules" / "@deepseek-ai" / "dsh")
+    for candidate in candidates:
+        if (candidate / "lib" / "bin.js").is_file():
+            return candidate
+    raise ValueError(f"DSH package has no lib/bin.js: {value}")
+
+
+@dataclass(frozen=True)
+class DshPackageLayout:
+    """Directory to copy and the bin entry relative to it."""
+
+    source: Path
+    bin_relative: str
+
+
+def resolve_package_layout(value: Path) -> DshPackageLayout:
+    """Resolve what must be copied so hoisted DSH dependencies stay resolvable."""
+
+    nested = value / "node_modules" / "@deepseek-ai" / "dsh"
+    if (nested / "lib" / "bin.js").is_file():
+        return DshPackageLayout(value, "node_modules/@deepseek-ai/dsh/lib/bin.js")
+    if (value / "lib" / "bin.js").is_file():
+        return DshPackageLayout(value, "lib/bin.js")
+    raise ValueError(f"DSH package has no lib/bin.js: {value}")
+
+
+def setup(runtime: ContainerRuntime, *, node_executable: Path, dsh_package: Path) -> DshSetup:
+    """Copy Node and DSH into the container and verify both versions."""
+
+    layout = resolve_package_layout(dsh_package)
+    targets = f"{REMOTE_NODE_DIR} {REMOTE_PACKAGE} {REMOTE_HOME} /usr/local/bin"
+    npm_root = layout.bin_relative.startswith("node_modules/")
+    if npm_root:
+        targets += f" {REMOTE_PACKAGE}/node_modules"
+    prepared = runtime.exec(f"mkdir -p {targets}", timeout=30)
+    if prepared.returncode != 0:
+        raise RuntimeError(f"DSH setup failed: {prepared.stderr or prepared.stdout}")
+    bin_path = f"{REMOTE_PACKAGE}/{layout.bin_relative}"
+    runtime.copy_in(node_executable, REMOTE_NODE)
+    if npm_root:
+        # An npm install root can also be a project checkout. Upload only the
+        # dependency tree that DSH needs, never .npmrc, .git, or other files.
+        runtime.copy_dir_contents(layout.source / "node_modules", f"{REMOTE_PACKAGE}/node_modules")
+    else:
+        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE)
+    linked = runtime.exec(
+        f"chmod 755 {REMOTE_NODE} {bin_path} && "
+        f"ln -sfn {REMOTE_NODE} /usr/local/bin/node && "
+        f"ln -sfn {bin_path} /usr/local/bin/dsh && "
+        "node --version && dsh --version",
+        timeout=60,
+    )
+    if linked.returncode != 0:
+        raise RuntimeError(f"DSH setup failed: {linked.stderr or linked.stdout}")
+    lines = [line.strip() for line in linked.stdout.splitlines() if line.strip()]
+    node_version = next((line for line in lines if line.startswith("v")), "")
+    dsh_version = ""
+    for line in lines:
+        if line == node_version:
+            continue
+        match = re.search(r"\d+\.\d+\.\d+(?:-[\w.]+)?", line)
+        if match:
+            dsh_version = match.group()
+            break
+    if not node_version or not dsh_version:
+        raise RuntimeError(f"DSH setup produced no versions: {linked.stdout!r}")
+    if dsh_version != DSH_VERSION:
+        raise RuntimeError(f"DSH version mismatch: expected {DSH_VERSION}, found {dsh_version}")
+    return DshSetup(node_version=node_version, dsh_version=dsh_version)
+
+
+def prepare_home(
+    runtime: ContainerRuntime,
+    *,
+    task: Task,
+    artifact_dir: Path,
+    proxy_url: str,
+    model: str,
+    profile_name: str,
+    session_id: str,
+    context_window: int,
+    max_tokens: int,
+) -> tuple[DshProfile, str]:
+    """Write DSH settings, bridge, policy patch, and prompt into the container."""
+
+    profile = get_profile(profile_name)
+    settings = build_dsh_settings(
+        proxy_url,
+        model,
+        context_window=context_window,
+        max_tokens=max_tokens,
+    )
+    provider_patch = yaml.safe_dump(
+        [{"id": name, "config": value} for name, value in settings.items()],
+        allow_unicode=True,
+        sort_keys=False,
+    )
+    bridge_patch = (
+        "\n- insert:\n"
+        "    - id: agentbench-bridge\n"
+        f"      name: {REMOTE_BRIDGE}\n"
+        "      config:\n"
+        f"        enforcePlanMode: {str(profile.enforce_plan_mode).lower()}\n"
+        f"        apiBaseURL: {json.dumps(proxy_url)}\n"
+        f"        lineagePath: {json.dumps(REMOTE_LINEAGE)}\n"
+    )
+    policy = _TITLE_PATCH + profile.policy_patch + bridge_patch
+    prompt = profile.build_prompt(task) + (
+        "- The official test environment is preinstalled at /opt/miniconda3/envs/testbed; "
+        "use its Python and the project's own test runner. Avoid installing packages; "
+        "network access may be unavailable.\n"
+    )
+
+    home = artifact_dir / "dsh-home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "cordis.patch.yml").write_text(provider_patch, encoding="utf-8")
+    (home / "agentbench.patch.yml").write_text(policy, encoding="utf-8")
+    (home / "agentbench-bridge.mjs").write_text(AGENTBENCH_BRIDGE, encoding="utf-8")
+    (artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (artifact_dir / "dsh-settings-snapshot.json").write_text(
+        json.dumps(
+            {
+                "settings": settings,
+                "session_id": session_id,
+                "profile": profile.name,
+                "permission_mode": CONTAINER_PERMISSION_MODE,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    for name in ("cordis.patch.yml", "agentbench.patch.yml", "agentbench-bridge.mjs"):
+        runtime.copy_in(home / name, f"{REMOTE_HOME}/{name}")
+    runtime.copy_in(artifact_dir / "prompt.txt", REMOTE_PROMPT)
+    return profile, prompt
+
+
+def read_lineage(artifact_dir: Path) -> dict | None:
+    """Return the copied bridge lineage, if the container produced one."""
+
+    for path in (
+        artifact_dir / "dsh-home-container" / "agentbench-dsh-home" / "dsh-lineage.json",
+        artifact_dir / "dsh-home-container" / "dsh-lineage.json",
+    ):
+        if not path.is_file():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+    return None
+
+
+def run(
+    runtime: ContainerRuntime,
+    *,
+    artifact_dir: Path,
+    profile: DshProfile,
+    session_id: str,
+    timeout: float,
+    workdir: str,
+) -> ExecResult:
+    """Execute DSH inside the container and retain its output."""
+
+    environment = {
+        "DSH_HOME": REMOTE_HOME,
+        "DSH_PERMISSION_MODE": CONTAINER_PERMISSION_MODE,
+        "AGENTBENCH_DSH_API_KEY": "agentbench",
+        "AGENTBENCH_ROOT_SESSION_ID": session_id,
+        "NO_COLOR": "1",
+        "TERM": "dumb",
+        "PAGER": "cat",
+        "GIT_PAGER": "cat",
+    }
+    try:
+        result = runtime.exec(
+            "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
+            f"dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT}",
+            timeout=timeout,
+            environment=environment,
+            workdir=workdir,
+        )
+    finally:
+        # Copy even after a timeout so lineage can classify the partial run.
+        try:
+            runtime.copy_out(REMOTE_HOME, artifact_dir / "dsh-home-container")
+        except Exception as exc:  # transcripts are evidence, never a task failure
+            logger.warning("unable to copy DSH home from %s: %s", runtime.name, exc)
+    (artifact_dir / "dsh.stdout.log").write_text(result.stdout, encoding="utf-8", errors="replace")
+    (artifact_dir / "dsh.stderr.log").write_text(result.stderr, encoding="utf-8", errors="replace")
+    return result

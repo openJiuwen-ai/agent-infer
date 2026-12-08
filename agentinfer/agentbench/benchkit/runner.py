@@ -313,6 +313,11 @@ async def _run_tasks(
 
         await run_terminalbench_tasks(context, api_base_url, results)
         return
+    if config.agent.sandbox == "container":
+        from .swebench.runner import run_swebench_container_tasks
+
+        await run_swebench_container_tasks(context, api_base_url, results)
+        return
     cache = config.dataset.cache_dir.resolve()
     for task in context.tasks:
         await asyncio.to_thread(ensure_repo_cache, task, cache, owner)
@@ -523,6 +528,10 @@ async def check_preflight(
         from .terminalbench import check_terminalbench_preflight
 
         report = await asyncio.to_thread(check_terminalbench_preflight, config)
+    elif config.agent.sandbox == "container":
+        from .swebench.images import check_container_preflight
+
+        report = await asyncio.to_thread(check_container_preflight, config)
     else:
         report = await check_agent_preflight(config.agent.type, config.agent.executable)
     url = f"{config.backend.base_url.rstrip('/')}/v1/models"

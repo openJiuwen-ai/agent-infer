@@ -46,6 +46,48 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+## Run SWE-bench in the Official Instance Container
+
+Set `agent.sandbox: container` to run DSH inside the official per-instance image instead of a host
+workspace. The host starts one container per task, injects Node and DSH, runs DSH in `/testbed`, and
+collects the staged diff as the model patch. The image already contains the repository and its conda
+environment, so the agent does not spend turns bootstrapping Python or dependencies.
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm install root, not only the dsh package
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+Notes:
+
+- Docker must be able to see `swebench/sweb.eval.<arch>.<instance>:latest`. Configure
+  `agent.container.registry.mirrors`, `username_env`, and `password_env` to use a mirror or Docker Hub
+  credentials; credentials are used from a throwaway Docker config.
+- `network: host` is required because DSH reaches the loopback Request Proxy.
+- The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
+  and provide a matching x86_64 Node. There is no automatic architecture fallback.
+- For official scoring, `arch` in the evaluation YAML is optional; when unset, a container-mode run
+  inherits `container.arch` (or the host architecture). SWE-bench 4.1.0 has no `--arch` flag, so
+  AgentBench patches the harness entrypoint to keep generation and scoring on the same architecture.
+- Local workspace mode remains the default (`sandbox: local`).
+- Inside the container, DSH runs unconfined (`danger-full-access`): the disposable container is the
+  isolation boundary, while the official images usually lack a bubblewrap/Landlock backend and headless
+  mode has no approval channel. The image's `testbed` conda environment is prepended to `PATH`, so
+  `python` and `pytest` use the preinstalled environment.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0

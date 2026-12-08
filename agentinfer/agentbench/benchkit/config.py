@@ -36,10 +36,32 @@ class DatasetConfig(StrictModel):
     cache_dir: Path = Path("data/swebench/repo-cache")
 
 
+class ContainerRegistryConfig(StrictModel):
+    """Optional registry access used only while preparing images."""
+
+    mirrors: list[str] = Field(default_factory=list)
+    username_env: str | None = None
+    password_env: str | None = None
+
+
+class ContainerConfig(StrictModel):
+    """SWE-bench instance-container execution settings."""
+
+    arch: Literal["arm64", "x86_64"] | None = None
+    network: Literal["host", "bridge"] = "host"
+    node_executable: Path | None = None
+    dsh_package: Path | None = None
+    workdir: str = "/testbed"
+    startup_timeout_seconds: float = Field(120.0, gt=0, allow_inf_nan=False)
+    registry: ContainerRegistryConfig = Field(default_factory=ContainerRegistryConfig)
+
+
 class AgentConfig(StrictModel):
     type: Literal["claude", "jiuwenswarm", "dsh", "zcode"] = Field(
         "claude", json_schema_extra={"cli": {"flag": "--agent-type", "dest": "agent_type"}}
     )
+    sandbox: Literal["local", "container"] = Field("local", json_schema_extra={"cli": {"flag": "--agent-sandbox"}})
+    container: ContainerConfig = Field(default_factory=ContainerConfig)
     profile: str = Field("single", json_schema_extra={"cli": {"flag": "--agent-profile", "dest": "agent_profile"}})
     executable: Path = Field(
         Path("claude"), json_schema_extra={"cli": {"flag": "--agent-executable", "dest": "agent_executable"}}
@@ -86,6 +108,9 @@ class AgentConfig(StrictModel):
             raise ValueError(
                 f"agent.profile {self.profile!r} for agent.type {self.type!r} does not support subagent limits"
             )
+        if self.sandbox == "container":
+            if self.type != "dsh":
+                raise ValueError("agent.sandbox=container is only supported for agent.type=dsh")
         return self
 
 
@@ -163,6 +188,8 @@ class AgentBenchConfig(StrictModel):
                 f"agent.type {self.agent.type!r} does not yet support backend.api_key_env; "
                 "use an unauthenticated local backend"
             )
+        if self.agent.sandbox == "container" and self.dataset.name != "swebench_verified":
+            raise ValueError("agent.sandbox=container is only supported for dataset.name=swebench_verified")
         return self
 
 
@@ -181,6 +208,10 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     executable = config.agent.executable
     if not executable.is_absolute() and len(executable.parts) > 1:
         config.agent.executable = (base_dir / executable).resolve()
+    for name in ("node_executable", "dsh_package"):
+        value = getattr(config.agent.container, name)
+        if value is not None and not value.is_absolute():
+            setattr(config.agent.container, name, (base_dir / value).resolve())
     return config
 
 

@@ -1,0 +1,56 @@
+# SWE-bench Verified inside the official per-instance containers with DSH.
+#
+# The agent runs in /testbed of the official image; the host only starts the
+# container, injects Node/DSH, and collects the patch. Point node_executable and
+# dsh_package at the host install (the npm install root keeps hoisted
+# @deepseek-ai/* dependencies resolvable).
+#
+#   PYTHONPATH=. vllm bench serve --agentinfer run \
+#     --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+
+experiment:
+  task_num: null
+  result_dir: ../result_swebench_container
+  max_concurrency: 1
+  task_timeout_seconds: 3600
+  run_timeout_seconds: null
+  patch_flush_seconds: 15
+  prompt_delivery_timeout_seconds: 30
+
+dataset:
+  name: swebench_verified
+  index_path: ../data/swebench/instances.jsonl
+  selection_path: ../data/swebench/task-lists/default.txt
+  cache_dir: ../data/swebench/repo-cache
+
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  executable: /opt/agentbench/dsh/node_modules/.bin/dsh
+  context_window: 131072
+  max_tokens: 8192
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh
+    workdir: /testbed
+    startup_timeout_seconds: 120
+    registry:
+      mirrors: []
+      username_env: null
+      password_env: null
+
+backend:
+  type: vllm
+  base_url: http://127.0.0.1:8000
+  model: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+  endpoint: /v1/chat/completions
+  api_key_env: null
+
+request_proxy:
+  listen_url: http://127.0.0.1:0
+  request_timeout_seconds: 3600
+  startup_timeout_seconds: 120
+  shutdown_timeout_seconds: 30
