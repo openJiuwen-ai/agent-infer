@@ -78,3 +78,52 @@ def jiuwen_trace(path: Path, session_id: str | None = None, *, allow_truncated_t
             if event == "chat.tool_result":
                 calls[key]["output"] = {k: payload[k] for k in ("result", "rendered_result", "success") if k in payload}
     return {"executionTrace": events, "lastText": last_text}
+
+
+def dsh_trace(artifact_dir: Path) -> dict:
+    """Project validated DSH v4 lead and child transcripts into one chronological trace."""
+    from ...agents.dsh.transcript import session_is_root
+
+    events = []
+    last_text = ""
+    for path in sorted((artifact_dir / "dsh-sessions").glob("session-*.jsonl")):
+        frames = _rows(path)
+        header: dict = next(frames, {})
+        root = session_is_root([header])
+        calls: dict[str, dict] = {}
+        for frame in frames:
+            kind, data = frame["type"], frame.get("data", {})
+            message = data.get("message", {})
+            time = frame.get("time", 0)
+            if kind == "assistant/message":
+                content = "".join(block["text"] for block in message["content"] if block["type"] == "text")
+                if content:
+                    events.append(
+                        {
+                            "type": "text",
+                            "role": "assistant",
+                            "content": content,
+                            "timestamp": time,
+                            "sessionId": header["id"],
+                        }
+                    )
+                    if root:
+                        last_text = content
+            elif kind == "tool/call":
+                call = {
+                    "type": "tool",
+                    "tool": data["name"],
+                    "callID": data["callId"],
+                    "sessionId": header["id"],
+                    "input": _arguments(data["arguments"]),
+                    "output": None,
+                    "timestamp": time,
+                    "status": "started",
+                }
+                calls[data["callId"]] = call
+                events.append(call)
+            elif kind == "tool/result" and (finished := calls.get(message.get("toolCallId", ""))) is not None:
+                finished["output"] = {"content": message.get("content"), "success": not message.get("isError")}
+                finished["status"] = "failed" if message.get("isError") else "completed"
+    events.sort(key=lambda event: event["timestamp"])
+    return {"executionTrace": events, "lastText": last_text}

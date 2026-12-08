@@ -31,23 +31,42 @@ def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
     from .worker import probe
 
     agent = config.agent
-    if sys.platform != "linux" or agent.type != "jiuwenswarm" or agent.profile != "agent.code.normal":
-        raise ValueError("Workspace-Bench requires JiuwenSwarm with profile agent.code.normal on Linux")
+    profiles = {"jiuwenswarm": {"agent.code.normal"}, "dsh": {"single", "plan-subagent"}}
+    if sys.platform != "linux" or agent.profile not in profiles.get(agent.type, set()):
+        raise ValueError("Workspace-Bench requires Linux and JiuwenSwarm agent.code.normal or DSH single/plan-subagent")
     executable = shutil.which(agent.executable)
     if executable is None:
-        raise FileNotFoundError(f"JiuwenSwarm executable not found: {agent.executable}")
+        raise FileNotFoundError(f"{agent.type} executable not found: {agent.executable}")
     executable_path = Path(executable).absolute()
     evaluation = evaluation_path(config.dataset.index_path.parent / "upstream")
     if not (evaluation / "src" / "agent_runner.py").is_file():
         raise FileNotFoundError(f"Workspace-Bench task runner missing from {evaluation}")
-    versions = probe(executable_path)
     office_python, packages = prepare_office_python(config.dataset.workspacebench_python_packages)
+    installation: dict[str, object] = {}
+    capabilities: dict[str, object] = {}
+    if agent.type == "dsh":
+        from ...agents.dsh.runtime import DshRuntime
+
+        report = asyncio.run(
+            DshRuntime().preflight(
+                executable_path,
+                sandbox_command=(str(office_python / "bin/python"), str(office_python / "probe.py"), "."),
+            )
+        )
+        versions = report.versions
+        capabilities.update(report.capabilities)
+        installation.update(report.installation)
+        if capabilities.get("sandbox") != "full":
+            raise RuntimeError("Workspace-Bench requires the DSH workspace-write sandbox")
+    else:
+        versions = probe(executable_path)
     return AgentPreflightReport(
         agent.type,
         str(executable_path),
         versions,
-        {"profile": agent.profile, "execution_environment": "host"},
+        {**capabilities, "profile": agent.profile, "execution_environment": "host"},
         {
+            **installation,
             "evaluation_checkout": str(evaluation),
             "evaluation_revision": REVISION,
             "office_python": str(office_python),
@@ -88,6 +107,8 @@ def select_tasks(config: AgentBenchConfig, result_dir: Path) -> tuple[Task, ...]
         result_dir / "workspacebench.json",
         {
             "source": provenance,
+            "agent": config.agent.type,
+            "profile": config.agent.profile,
             "execution_environment": "host",
             "evaluation_checkout": evidence["installation"]["evaluation_checkout"],
             "tasks": planned,
@@ -130,7 +151,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
     agent = config.agent
     run_dir = output.parents[1]
     manifest = json.loads((run_dir / "workspacebench.json").read_text())
-    evidence = json.loads((run_dir / "evidence/jiuwenswarm-runtime.json").read_text())
+    evidence = json.loads((run_dir / "evidence" / f"{agent.type}-runtime.json").read_text())
     # Send the instruction, output contract, and source workbooks visible in the task workspace.
     public = {key: meta[key] for key in ("task", "language", "file_system", "output_files")}
     public["id"] = str(meta["absolute_id"])
@@ -141,6 +162,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         "proxy": proxy,
         "session_id": session,
         "timeout": config.experiment.task_timeout_seconds,
+        "cleanup_timeout": config.experiment.cleanup_timeout_seconds,
         "prompt_timeout": config.experiment.prompt_delivery_timeout_seconds,
         "sandbox_python": evidence["installation"]["office_python"],
         "office_python_packages": evidence["installation"]["office_python_packages"],
@@ -159,6 +181,8 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         for key, value in os.environ.items()
         if key in {"PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "PYTHONPATH"}
     }
+    if agent.type == "dsh":
+        environment["PATH"] = os.pathsep.join([str(Path(payload["sandbox_python"]) / "bin"), os.environ["PATH"]])
     artifact = case / public["id"]
     started_at, started = utc_now().isoformat(), time.monotonic()
     timed_out = False
@@ -197,9 +221,12 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         )
     report_path = artifact / "agent.json"
     reason = None
+    approvals = 0
     try:
         execution = json.loads(report_path.read_text(encoding="utf-8"))
         status = execution["runnerStatus"]
+        if agent.type == "dsh" and status == "ok":
+            approvals = int(execution["trace"]["raw"]["runner"]["autoPlanApprovals"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         logger.warning("Cannot read Workspace-Bench worker report %s: %s", report_path, exc)
         reason = TerminationReason.HARNESS_ERROR
@@ -218,6 +245,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         agent.type,
         agent.profile,
         outcome=AgentRunOutcome.FAILED if reason else AgentRunOutcome.COMPLETED,
+        auto_plan_approvals=approvals,
         termination_reason=reason,
         instance_id=task.instance_id,
         session_id=session,
@@ -228,7 +256,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
 
 
 async def _stop_host_worker(process: asyncio.subprocess.Process, grace_seconds: float) -> None:
-    """Interrupt the official runner so the Jiuwen runtime can stop its services."""
+    """Interrupt the worker and reap descendants, including agent-owned process groups."""
     import psutil
 
     try:
@@ -240,13 +268,14 @@ async def _stop_host_worker(process: asyncio.subprocess.Process, grace_seconds: 
     try:
         await asyncio.wait_for(process.wait(), grace_seconds)
     except asyncio.TimeoutError:
-        for child in reversed(children):
-            try:
-                child.kill()
-            except psutil.NoSuchProcess:
-                pass
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         await process.wait()
+    finally:
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass

@@ -51,7 +51,7 @@ const ctx = new Context();
 await ctx.plugin(LocalSandboxProvider, {});
 try {
   const confined = await ctx.sandbox.confine(
-    [process.execPath, "-e", ""],
+    process.argv.length > 3 ? process.argv.slice(3) : [process.execPath, "-e", ""],
     { mode: "workspace-write", workspaceRoot: process.cwd() },
   );
   const result = spawnSync(confined.argv[0], confined.argv.slice(1), {
@@ -67,11 +67,11 @@ try {
 """
 
 
-def _probe_sandbox(executable: Path) -> dict[str, object]:
+def _probe_sandbox(executable: Path, command: tuple[str, ...] = ()) -> dict[str, object]:
     with tempfile.TemporaryDirectory() as workspace:
         try:
             result = subprocess.run(
-                ["node", "--input-type=module", "-", str(executable)],
+                ["node", "--input-type=module", "-", str(executable), *command],
                 input=_SANDBOX_PROBE.encode(),
                 cwd=workspace,
                 capture_output=True,
@@ -117,7 +117,7 @@ def node_version_supported(version: str) -> bool:
     return (major == 22 and minor >= 19) or major >= 24
 
 
-def _runtime_report(path: Path) -> AgentPreflightReport:
+def _runtime_report(path: Path, sandbox_command: tuple[str, ...] = ()) -> AgentPreflightReport:
     version = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=20, check=True)
     actual = re.search(r"\b\d+\.\d+\.\d+(?:-[\w.]+)?", version.stdout + version.stderr)
     if actual is None or actual.group() != DSH_VERSION:
@@ -147,7 +147,7 @@ def _runtime_report(path: Path) -> AgentPreflightReport:
     lock = next(
         (parent / "package-lock.json" for parent in path.parents if (parent / "package-lock.json").is_file()), None
     )
-    capabilities = _probe_sandbox(path)
+    capabilities = _probe_sandbox(path, sandbox_command)
     with tempfile.TemporaryDirectory() as workspace:
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("DSH_", "DEEPSEEK_"))}
         environment["DSH_HOME"] = str(Path(workspace) / "home")
@@ -188,14 +188,14 @@ class DshRuntime:
     def get_profile(self, name: str) -> AgentProfile:
         return get_profile(name)
 
-    async def preflight(self, executable: Path) -> AgentPreflightReport:
+    async def preflight(self, executable: Path, *, sandbox_command: tuple[str, ...] = ()) -> AgentPreflightReport:
         _require_zstandard()
         command = str(executable)
         path = await check_executable_output(
             command, ["--help"], label="Agent", expected=("--profile", "--patch", "--dump-config")
         )
         try:
-            return await asyncio.to_thread(_runtime_report, path)
+            return await asyncio.to_thread(_runtime_report, path, sandbox_command)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
             detail = f"{type(exc).__name__}: {exc}"
             if isinstance(exc, subprocess.CalledProcessError):

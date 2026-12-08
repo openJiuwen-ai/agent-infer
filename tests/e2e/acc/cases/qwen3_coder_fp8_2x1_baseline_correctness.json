@@ -40,10 +40,11 @@
       "max-concurrency": 1,
       "timeout": 3600,
       "with-correctness": true,
-      "agent-type": "claude"
+      "agent-type": "claude",
+      "endpoint": "/v1/messages"
     },
     {
-      "config": "agentinfer/agentbench/configs/swebench_vllm_dsh.yaml",
+      "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
@@ -59,7 +60,7 @@
       "endpoint": "/v1/chat/completions"
     },
     {
-      "config": "agentinfer/agentbench/configs/swebench_vllm_zcode.yaml",
+      "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
@@ -74,7 +75,7 @@
       "endpoint": "/v1/chat/completions"
     },
     {
-      "config": "agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml",
+      "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",

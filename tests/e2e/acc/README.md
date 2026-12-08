@@ -41,10 +41,9 @@ Expanded cases inherit the common hardware/card
 markers. Per-benchmark mark overrides may contain only `ci`; they are consumed by E2E collection and are not
 passed to BenchKit. Ready selects only Jiuwen's AgentInfer case; nightly selects the other seven cases.
 
-Claude and DSH reuse `swebench_vllm.yaml` and `swebench_vllm_dsh.yaml`, respectively.
-ZCode and JiuwenSwarm use `swebench_vllm_zcode.yaml` and `swebench_vllm_jiuwenswarm.yaml`, respectively.
-The cases enable accuracy scoring with `with-correctness` and reuse the repository YAMLs.
-DSH entries override `context-window` to match the serve limit through the CLI; the shared DSH YAML is preserved.
+All four agents use `swebench_vllm.yaml`. Each case selects the agent, profile, executable, and endpoint
+in `benchmark_params` and enables scoring with `with-correctness`.
+DSH entries override `context-window` to match the serve limit.
 `context-window` and `max-tokens` in `benchmark_params` map to the corresponding CLI budget overrides.
 For Claude, the accuracy fixture sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the case's serve limit and
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192`, including when bench runs through sudo.

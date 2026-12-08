@@ -37,7 +37,7 @@ def test_dsh_preflight_functionally_probes_native_sandbox(monkeypatch: pytest.Mo
     asyncio.run(DshRuntime().preflight(Path("dsh")))
 
     check.assert_awaited_once_with("dsh", ["--help"], label="Agent", expected=("--profile", "--patch", "--dump-config"))
-    probe.assert_awaited_once_with(_runtime_report, path)
+    probe.assert_awaited_once_with(_runtime_report, path, ())
 
 
 def test_sandbox_probe_uses_installed_dsh_package(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

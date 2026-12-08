@@ -89,7 +89,7 @@ vllm bench serve --agentinfer run \
 英文和中文使用各自的原始文件名。
 
 ```bash
-vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
 在 YAML 中将 `dataset.output_dir` 写为相对于代码仓根目录的路径，`prepare` 和 `run` 就会使用同一份数据。
@@ -101,22 +101,24 @@ vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbe
 Workspace-Bench 从准备好的数据目录读取 `task-lists/all.txt`，按题号排序，同一题号先英文、后中文。
 设置 `--task-num N` 或 `experiment.task_num` 即可运行前 N 个实例。省略数量限制时运行全部 776 个实例。
 
-### 在宿主机运行 JiuwenSwarm
+### 在宿主机运行 JiuwenSwarm 或 DSH
 
-Workspace-Bench 在 Linux 宿主机上通过 JiuwenSwarm 的 `agent.code.normal` 运行任务，模型端点为 `/v1/chat/completions`。
+示例默认使用 JiuwenSwarm 的 `agent.code.normal`。DeepSeek Harness（DSH）支持 `single` 和 `plan-subagent`。
+三种模式均在 Linux 宿主机运行，模型端点为 `/v1/chat/completions`。
 
 和 SWE-bench、Terminal-Bench 一样，先用 `prepare` 准备可复用的输入。Workspace-Bench 按语言和角色保存完整的标准目录。
 每次 `run` 为各题复制一份可写工作目录，任务结束后收集交付物和轨迹，并清理副本。
 文件系统支持写时复制时会自动使用，否则复制文件内容。同角色的下一题仍从标准目录开始。
 
-激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
+使用 JiuwenSwarm 时，激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
 `jiuwenswarm`、`jiuwenbox-server`、`bwrap` 和 `uv` 可用。Workspace-Bench 使用 `/usr` 下的系统 Python，
 在预检时自动准备独立环境，默认包含 `python-docx`、`pandas`、`openpyxl` 和 `python-pptx`。
 首次预检会通过 `uv` 下载依赖，使用镜像源时可设置 `UV_DEFAULT_INDEX`。
 任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
 如需增减依赖，在运行配置的 `dataset.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
 同一解释器和依赖清单可复用已准备的环境。LibreOffice、Poppler、Pandoc 等工具取决于宿主机的安装情况。
-Agent 直接调用读写文件和 Bash 工具，这些操作仍在 JiuwenBox 沙箱内执行。任务工具使用同一环境的 `python` 和 `pip`。
+JiuwenSwarm 在 JiuwenBox 沙箱内调用文件和 Bash 工具。DSH 通过原生 `workspace-write` 沙箱执行，
+预检在沙箱内启动 Office Python，验证已配置的文档依赖。
 对 Word 题，框架会提示工作区中与原始附件逐字节一致的 Excel 文件相对路径。
 如果工作簿把多行数据的使用范围声明为单个单元格，框架会在任务副本中修复范围声明。
 Agent 正常结束但指定交付物缺失或无效时，框架在剩余任务时限内补做一次。
@@ -125,10 +127,22 @@ Agent 正常结束但指定交付物缺失或无效时，框架在剩余任务�
 
 ```bash
 vllm bench serve --agentinfer run \
-  --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml \
+  --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
   --task-num 4 \
   --base-url http://127.0.0.1:8000 --model YOUR_MODEL \
   --result-dir results/wsb-jiuwen-host
+```
+
+使用 DSH 时，安装 `0.2.1-rc.2`，并在 `PATH` 中选择满足 `^22.19.0 || >=24` 的 Node。
+`single` 直接生成交付物。`plan-subagent` 由主 Agent 委派只读探索，收齐报告并通过计划审批后再生成文件。
+框架将主、子 Agent 的工具记录合并到官方轨迹，并在 `official/<id>/raw/` 中保存 DSH 原生日志。
+
+```bash
+for profile in single plan-subagent; do
+  vllm bench serve --agentinfer run --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+    --agent-type dsh --agent-profile "$profile" --agent-executable dsh \
+    --task-num 4 --max-concurrency 2 --result-dir "results/wsb-dsh-$profile"
+done
 ```
 
 ### 独立评分与重评
@@ -350,19 +364,18 @@ vllm bench serve --agentinfer compare-correctness \
 
 ## 选择 Agent 与透明 Router
 
-默认示例 `agentinfer/agentbench/configs/swebench_vllm.yaml` 使用 Claude Code 的 `plan-subagent`。
-该模式的提示词要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
+`agentinfer/agentbench/configs/swebench_vllm.yaml` 默认使用 JiuwenSwarm 的 `agent.code.normal` 单 Agent 模式。
+切换到 Claude Code、DSH 或 ZCode 时，注释当前 Agent 字段并取消目标配置块的注释。
+选择 Claude Code 时，同时将 `backend.endpoint` 切换为 `/v1/messages`。
+Claude Code 的 `plan-subagent` 模式要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
 Claude Code 也支持 `single`，需要 Claude CLI 和 tmux。
 
-同一份 YAML 的注释中提供了 JiuwenSwarm 配置。
 以下命令选择 WorkSwarm 团队模式运行一题，累计最多启动 8 个子 Agent，同时最多 4 个执行模型请求或工具。
-如需使用单 Agent 模式，把参数改为 `--agent-profile agent.code.normal`。
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable jiuwenswarm \
-  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
+  --agent-profile team.code.normal --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
@@ -396,6 +409,7 @@ DSH_EXECUTABLE="$(command -v dsh)"
 agent:
   type: dsh
   profile: plan-subagent
+  executable: dsh
   context_window: 262144
   max_tokens: 8192
 backend:
@@ -617,9 +631,8 @@ AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwen
 
 ## 精度 CI 配置
 
-精度 E2E 的 Claude、DSH 分别复用 `swebench_vllm.yaml` 和 `swebench_vllm_dsh.yaml`，
-保留共享 YAML 的原值。DSH 精度 case 通过 `--context-window` 与 serve 上限对齐，
-其他入口未传覆盖参数时继续沿用原有默认值。
+四个 Agent 的精度 E2E 共用 `swebench_vllm.yaml`。各用例通过命令行指定 Agent、运行模式、可执行文件和端点。
+DSH 精度用例通过 `--context-window` 与 serve 上限对齐。
 Claude 精度用例通过环境变量传入 serve 上下文上限及 `8192` 的输出预算。
 pytest 按 root 运行时，E2E 公共 helper 在每个 case 开始前收回缓存所有权，运行时交给指定普通用户，
 并在 case 结束的 `finally` 中交回 root；case 失败时同样恢复。
