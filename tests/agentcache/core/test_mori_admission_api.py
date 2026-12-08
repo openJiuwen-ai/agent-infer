@@ -11,8 +11,8 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
 from agentinfer.agentcache.mori.ipc import ATTEMPT_ARG, CHILD_COUNT_ARG, PROGRAM_ARG, RESERVED_ARGS
+from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddleware
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

@@ -12,7 +12,7 @@ except ImportError:
 
 from vllm.v1.core.kv_cache_utils import BlockHash, make_block_hash_with_group_id
 
-from agentinfer.agentcache.mori.offload import MoriHiCacheController
+from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key
 from tests.helpers.marks import test_marks
 
