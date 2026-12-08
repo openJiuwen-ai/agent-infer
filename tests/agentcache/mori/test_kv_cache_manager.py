@@ -21,10 +21,10 @@ from vllm.v1.core.sched.request_queue import FCFSRequestQueue
 from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-from agentinfer.agentcache.mori.hiradix import HiRadix
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-from agentinfer.agentcache.mori.scheduler import PrefillBatch
+from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -100,7 +100,7 @@ def test_first_publication_of_attached_hbm_prefix(monkeypatch, case):
     import torch
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
 
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     page = 16
     spec = FullAttentionSpec(block_size=page, num_kv_heads=1, head_size=64, dtype=torch.float16)
@@ -222,8 +222,8 @@ def test_generated_pages_are_private_until_finish_or_replayed_prefill(retract):
     from vllm.v1.core.kv_cache_utils import get_request_block_hasher, init_none_hash
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
 
-    from agentinfer.agentcache.mori.scheduler import MoriAsyncScheduler
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.scheduler import MoriAsyncScheduler
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     page = 16
     spec = FullAttentionSpec(block_size=page, num_kv_heads=1, head_size=64, dtype=torch.float16)
@@ -352,8 +352,8 @@ def test_mixed_chunk_stash_uses_certified_h2d_without_consuming_ack(completion):
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
     from vllm.v1.simple_kv_offload.worker import SimpleCPUOffloadWorker
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     page = 16
     spec = FullAttentionSpec(block_size=page, num_kv_heads=1, head_size=64, dtype=torch.float16)
@@ -433,9 +433,9 @@ def test_native_allocation_preserves_a_later_waiters_host_source(monkeypatch):
     from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorRole
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec, KVCacheTensor
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-    from agentinfer.agentcache.mori.schedule_batch import ScheduleBatch
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     spec = FullAttentionSpec(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
     page_bytes = spec.page_size_bytes
