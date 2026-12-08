@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from .artifacts import RunManifest, RunSummary
+from .metrics.request import normalize_summary_timings
 from .metrics.vllm import parse_prometheus
 
 _T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
@@ -43,10 +44,13 @@ _METRIC_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("latency_p50_seconds", ("requests", "latency_seconds", "p50")),
     ("latency_p95_seconds", ("requests", "latency_seconds", "p95")),
     ("latency_p99_seconds", ("requests", "latency_seconds", "p99")),
-    ("ttft_mean_seconds", ("requests", "ttft_seconds", "mean")),
-    ("ttft_p50_seconds", ("requests", "ttft_seconds", "p50")),
-    ("ttft_p95_seconds", ("requests", "ttft_seconds", "p95")),
-    ("ttft_p99_seconds", ("requests", "ttft_seconds", "p99")),
+    ("ttft_valid_requests", ("requests", "ttft_valid_requests")),
+    ("tpot_valid_requests", ("requests", "tpot_valid_requests")),
+    *(
+        (f"{metric}_{stat}_seconds", ("requests", f"{metric}_seconds", stat))
+        for metric in ("ttft", "tpot", "ttft_content", "tpot_content")
+        for stat in ("mean", "p50", "p95", "p99")
+    ),
 )
 _VLLM_COMPONENTS = ("queue_time", "prefill_time", "decode_time", "inference_time")
 _EXECUTION_METRIC_ROOTS = {
@@ -89,6 +93,7 @@ def _load_run(run_dir: Path) -> tuple[dict[str, Any], RunManifest]:
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas") from exc
     if not isinstance(summary_data, dict):
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas")
+    normalize_summary_timings(summary_data)
     if manifest.status == "running":
         raise ValueError(f"run in {run_dir} is still running; compare requires finalized artifacts")
     if manifest.finished_at is None:

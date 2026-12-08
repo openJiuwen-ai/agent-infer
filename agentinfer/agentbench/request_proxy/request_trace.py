@@ -8,7 +8,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from pydantic import TypeAdapter
 
@@ -27,7 +27,7 @@ class TraceHealth:
 class RequestFact:
     """Store one immutable request observation from the transparent proxy."""
 
-    schema_version: str
+    schema_version: Literal["2"]
     run_id: str
     request_id: str
     session_id: str | None
@@ -38,7 +38,7 @@ class RequestFact:
     status: str
     status_code: int | None
     latency_seconds: float
-    ttft_seconds: float | None
+    ttft_content_seconds: float | None
     input_tokens: int | None
     output_tokens: int | None
     cache_creation_tokens: int | None
@@ -46,9 +46,22 @@ class RequestFact:
     upstream: str
     error: str | None
     request_purpose: str | None = None
+    ttft_seconds: float | None = None
 
 
 _REQUEST_FACT_ADAPTER = TypeAdapter(RequestFact)
+
+
+def upgrade_v1_request_timings(fields: dict) -> None:
+    """Rename v1 timings before validation. Missing observations stay unavailable."""
+    for metric in ("ttft", "tpot"):
+        old = f"{metric}_seconds"
+        if old in fields:
+            fields[f"{metric}_content_seconds"] = fields.pop(old)
+        for suffix in ("seconds", "valid_requests"):
+            preview = f"{metric}_any_output_{suffix}"
+            if preview in fields:
+                fields[f"{metric}_{suffix}"] = fields.pop(preview)
 
 
 class RequestTraceWriter:
@@ -163,6 +176,10 @@ def load_request_facts(path: Path, *, session_id: str | None = None) -> list[Req
 def _append_request_fact(facts: list[RequestFact], line: str, session_id: str | None) -> None:
     if not line.strip():
         return
-    fact = _REQUEST_FACT_ADAPTER.validate_python(json.loads(line))
+    data = json.loads(line)
+    if isinstance(data, dict) and data.get("schema_version") == "1":
+        upgrade_v1_request_timings(data)
+        data["schema_version"] = "2"
+    fact = _REQUEST_FACT_ADAPTER.validate_python(data)
     if session_id is None or fact.session_id == session_id:
         facts.append(fact)

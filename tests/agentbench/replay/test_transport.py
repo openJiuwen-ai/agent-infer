@@ -37,7 +37,8 @@ def test_replay_transport_disables_keepalive_reuse(tmp_path: Path) -> None:
     asyncio.run(transport.close())
 
 
-def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tool_only", [False, True])
+def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path, tool_only: bool) -> None:
     async def send() -> tuple[object, dict[str, object]]:
         config = ReplayBenchConfig.model_validate(
             {
@@ -64,8 +65,10 @@ def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) 
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured.update(json.loads(request.content))
+            first = {"tool_calls": [{"function": {"name": "search"}}]} if tool_only else {"content": "hello"}
             stream = (
-                'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+                'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+                f"data: {json.dumps({'choices': [{'delta': first}]})}\n\n"
                 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\n'
                 "data: [DONE]\n\n"
             )
@@ -96,7 +99,10 @@ def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) 
     result, body = asyncio.run(send())
     facts = load_request_facts(tmp_path / "requests.jsonl")
 
-    assert result.assistant_content == "hello"
+    assert result.success
+    assert result.assistant_content == ("" if tool_only else "hello")
+    assert facts[0].ttft_seconds is not None
+    assert facts[0].ttft_content_seconds == (None if tool_only else facts[0].ttft_seconds)
     assert body["min_tokens"] == body["max_tokens"] == 3
     assert body["seed"] == 7
     assert body["chat_template_kwargs"] == {"enable_thinking": False, "clear_thinking": True}
@@ -287,7 +293,7 @@ def test_token_continuations_require_actual_output_ids(tmp_path: Path, trace_typ
         def respond(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/v1/completions"
             assert json.loads(request.content)["return_token_ids"] is True
-            choice = {"text": "answer"}
+            choice = {"text": ""}
             if output_ids is not None:
                 choice["token_ids"] = output_ids
             event = {"choices": [choice], "usage": {"prompt_tokens": 12, "completion_tokens": 2}}
@@ -317,6 +323,9 @@ def test_token_continuations_require_actual_output_ids(tmp_path: Path, trace_typ
 
     result = asyncio.run(send())
     assert result.success is (output_ids == [90, 91])
+    (fact,) = load_request_facts(tmp_path / "requests.jsonl")
+    assert (fact.ttft_seconds is not None) == bool(output_ids)
+    assert fact.ttft_content_seconds == fact.ttft_seconds
     if result.success:
         assert result.assistant_token_ids == (90, 91)
     else:
