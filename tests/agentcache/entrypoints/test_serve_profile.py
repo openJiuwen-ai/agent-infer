@@ -440,7 +440,10 @@ def test_mori_cli_rejects_conflicting_kv_options(monkeypatch, capsys, args, erro
 
 @pytest.mark.skipif(find_spec("vllm") is None, reason="requires native vLLM serve argument normalization")
 @pytest.mark.parametrize("from_yaml", [False, True])
-def test_mori_rejects_explicit_conflicts_after_native_argument_normalization(tmp_path, from_yaml):
+def test_mori_rejects_explicit_conflicts_after_native_argument_normalization(monkeypatch, tmp_path, from_yaml):
+    from vllm.engine.arg_utils import _compute_kwargs
+    from vllm.platforms import current_platform
+
     argv = ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]
     if from_yaml:
         config = tmp_path / "serve.yaml"
@@ -448,7 +451,13 @@ def test_mori_rejects_explicit_conflicts_after_native_argument_normalization(tmp
         argv.extend(["--config", str(config)])
     else:
         argv.append("--no-enable_prompt_tokens_details")
-    parser = serve_profile._import_make_arg_parser()(serve_profile._build_parser())
+    # Building the native parser constructs DeviceConfig(auto) to collect CLI defaults.
+    with monkeypatch.context() as patch:
+        patch.setattr(current_platform, "device_type", "cpu")
+        try:
+            parser = serve_profile._import_make_arg_parser()(serve_profile._build_parser())
+        finally:
+            _compute_kwargs.cache_clear()
     serve_profile.add_agentinfer_arguments(parser)
     namespace, explicit = serve_profile.parse_args_with_explicit_keys(parser, argv)
     with pytest.raises(serve_profile.AgentInferServeError, match="remove --no-enable-prompt-tokens-details"):
