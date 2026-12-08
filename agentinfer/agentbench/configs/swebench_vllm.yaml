@@ -1,13 +1,14 @@
 # SWE-bench Verified directly on vLLM through the transparent Request Proxy.
 #
-# This config defaults to Claude Code. To switch runtimes, override --agent-type,
-# --agent-profile, --agent-executable and --endpoint together, or edit the matching fields below.
+# JiuwenSwarm is active. To switch agents, comment out its fields, uncomment one
+# agent block below, and select the matching backend.endpoint.
 
 # === Experiment: per-run execution limits ===
 experiment:
   task_num: null                       # first N tasks; null = full selection_path list
-  # Set result_dir to ../result_vllm_jiuwenswarm for a separate WorkSwarm output directory.
-  result_dir: ../result_vllm           # result output directory
+  result_dir: ../result_vllm_jiuwenswarm
+  # result_dir: ../result_vllm        # Claude Code or DSH
+  # result_dir: ../result_vllm_zcode  # ZCode
   max_concurrency: 1                   # number of concurrent agent workers
   task_timeout_seconds: 3600           # per-task wall-clock cap in seconds
   run_timeout_seconds: null            # whole-run wall-clock cap; null = uncapped
@@ -16,50 +17,52 @@ experiment:
 
 # === Dataset: which tasks to run ===
 dataset:
-  name: swebench_verified              # dataset identifier; only swebench_verified is supported
+  name: swebench_verified
   index_path: ../data/swebench/instances.jsonl  # local SWE-bench task metadata index
   selection_path: ../data/swebench/task-lists/default.txt  # ordered task IDs
   cache_dir: ../data/swebench/repo-cache  # shared git repository cache
 
-# === Agent: Claude Code, JiuwenSwarm, or DeepSeek Harness subprocess ===
+# === Agent ===
 agent:
-  # For Claude Code:
-  type: claude                         # agent runtime implementation
-  profile: plan-subagent               # single | plan-subagent
-  executable: claude                   # PATH lookup when bare; relative paths resolve from this YAML
+  # JiuwenSwarm (WorkSwarm 0.2.8)
+  type: jiuwenswarm
+  profile: agent.code.normal           # use team.code.normal for a team
+  executable: jiuwenswarm
+  context_window: 65536
+  max_tokens: 8192
+  # max_subagents: 8                   # cumulative child launches per task
+  # max_concurrent_subagents: 4        # children concurrently executing model or tool work
 
-  # For WorkSwarm 0.2.8, replace the active Claude fields with this block
-  # and set backend.endpoint to /v1/chat/completions.
-  # type: jiuwenswarm
-  # profile: team.code.normal          # agent.code.normal | team.code.normal
-  # executable: jiuwenswarm
-  # max_subagents: 8                    # cumulative child launches per task, including team members
-  # max_concurrent_subagents: 4         # children concurrently executing model or tool work
+  # Claude Code (select /v1/messages below)
+  # type: claude
+  # profile: plan-subagent             # single | plan-subagent
+  # executable: claude
 
-  # For DeepSeek Harness (uncomment, comment out the Claude lines above,
-  # and set backend.endpoint to /v1/chat/completions):
+  # Optional Claude Code diagnostics
+  # tmux_startup_seconds: 2.0
+  # terminal_capture_interval_seconds: 30
+
+  # DeepSeek Harness (DSH)
   # type: dsh
-  # profile: plan-subagent              # single | plan-subagent
+  # profile: single                    # single | plan-subagent
   # executable: dsh
-  # context_window: 32768               # set to the actual served model context limit
-  # max_tokens: 8192                    # set to the actual served model output limit
-
-  # For ZCode (set backend.endpoint to /v1/chat/completions):
-  # type: zcode
-  # profile: plan-subagent              # single | plan-subagent
-  # executable: /absolute/path/to/zcode-launcher
-  # context_window: 32768
+  # context_window: 262144             # set to the served model's context limit
   # max_tokens: 8192
 
-  # tmux_startup_seconds: 2.0          # optional: wait for the tmux session to become ready (Claude only)
-  # terminal_capture_interval_seconds: 30  # optional: capture the tmux pane every N seconds for debugging
+  # ZCode
+  # type: zcode
+  # profile: single                    # single | plan-subagent
+  # executable: zcode                  # executable launcher on PATH, or its path
+  # context_window: 65536
+  # max_tokens: 8192
 
 # === Backend: upstream LLM ===
 backend:
   type: vllm                           # backend type; currently only vllm
   base_url: http://127.0.0.1:8000      # vLLM API base URL
   model: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8  # model name sent in requests
-  endpoint: /v1/messages               # /v1/messages (Claude Code) or /v1/chat/completions (JiuwenSwarm / DSH)
+  endpoint: /v1/chat/completions       # JiuwenSwarm, DSH, ZCode
+  # endpoint: /v1/messages             # Claude Code
   api_key_env: null                    # environment variable containing the API key; null = none
 
 # === Request Proxy: transparent local listener ===

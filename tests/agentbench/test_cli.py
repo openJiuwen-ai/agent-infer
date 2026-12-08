@@ -121,9 +121,9 @@ def test_shared_swebench_config_selects_jiuwenswarm_with_cli_overrides(profile: 
     )
     default = load_config(args.config)
     assert (default.agent.type, default.agent.profile, default.backend.endpoint) == (
-        "claude",
-        "plan-subagent",
-        "/v1/messages",
+        "jiuwenswarm",
+        "agent.code.normal",
+        "/v1/chat/completions",
     )
 
     config = _apply_cli_overrides(args, default)
