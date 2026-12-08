@@ -324,6 +324,7 @@ vllm bench serve --agentinfer run \
 使用 `--agent-profile single` 可运行单 Agent 模式。该模式直接执行任务，模型的工具清单中没有 `exit_plan_mode`。
 `plan-subagent` 强制初始计划模式、子 Agent 只读工具和计划审批；主 Agent 必须等待所有子 Agent 正常完成，
 再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+实施和验证结束后，主 Agent 用纯文本总结改动和测试结果，说明哪些必测项失败或未运行，最终回复中不调用工具。
 
 主 Agent 最多执行 200 个步骤（`agent_step_limit`），探索子 Agent 最多执行 100 个步骤；最近 8 次工具调用中，第 4 次读取相同文件、offset 和 limit 时会终止任务，
 并分别记录为 `subagent_step_limit` 或 `subagent_read_loop`。其他子 Agent 异常结束记录为 `subagent_failed`。
