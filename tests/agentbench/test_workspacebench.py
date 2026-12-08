@@ -33,11 +33,11 @@ from agentinfer.agentbench.benchkit.workspacebench import (
     runner,
     worker,
 )
-from agentinfer.agentbench.benchkit.workspacebench.trace import jiuwen_trace
+from agentinfer.agentbench.benchkit.workspacebench.trace import dsh_trace, jiuwen_trace
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
-CONFIG = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml"
+CONFIG = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/configs/workspacebench_vllm.yaml"
 
 
 def test_full_pair_index_and_selection(tmp_path):
@@ -129,6 +129,25 @@ def test_jiuwen_trace_preserves_nested_ids_and_failed_tools(tmp_path):
     assert first["input"] == {"path": "src/a"} and first["output"]["result"] == "contents"
     assert second["input"] == {"path": "a"} and second["output"]["success"] is False
     assert text["content"] == trace["lastText"] == "done"
+
+
+def test_dsh_trace_pairs_calls_within_each_session(tmp_path):
+    sessions = tmp_path / "dsh-sessions"
+    sessions.mkdir()
+    for role, start in (("lead", 2), ("child", 1)):
+        message = {"toolCallId": "call1", "content": [{"type": "text", "text": role}], "isError": role == "child"}
+        rows = [
+            {"type": "session", "id": role, "delegationDepth": int(role == "child")},
+            {"type": "tool/call", "time": start, "data": {"callId": "call1", "name": "read", "arguments": '{"x":1}'}},
+            {"type": "tool/result", "time": 3, "data": {"message": message}},
+            {"type": "assistant/message", "time": 4, "data": {"message": {"content": message["content"]}}},
+        ]
+        (sessions / f"session-{role}.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    trace = dsh_trace(tmp_path)
+    child, lead = trace["executionTrace"][:2]
+    assert child["output"] == {"content": [{"type": "text", "text": "child"}], "success": False}
+    assert lead["status"] == "completed" and lead["input"] == {"x": 1}
+    assert trace["lastText"] == "lead"
 
 
 @pytest.mark.parametrize("timed_out", [False, True])
@@ -285,6 +304,38 @@ def _run_one_case(meta, runs_root, standard_work_dir_map, isolated_workdir, **kw
     assert (standard / "input.txt").read_text() == "original"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Workspace-Bench host workers use Linux process groups")
+def test_worker_timeout_stops_detached_agent_child():
+    import psutil
+
+    async def exercise():
+        script = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                         start_new_session=True, stdout=subprocess.DEVNULL)
+print(child.pid, flush=True)
+time.sleep(60)
+"""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", script, start_new_session=True, stdout=asyncio.subprocess.PIPE
+        )
+        assert process.stdout is not None
+        child = psutil.Process(int(await asyncio.wait_for(process.stdout.readline(), 5)))
+        try:
+            await runner._stop_host_worker(process, 2)
+            for _ in range(100):
+                if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("Agent child survived its worker")
+        finally:
+            if child.is_running():
+                child.kill()
+
+    asyncio.run(exercise())
+
+
 def test_host_collector_rejects_links_outside_workdir(tmp_path):
     workdir = tmp_path / "workdir"
     workdir.mkdir()
@@ -361,21 +412,24 @@ def test_workbook_repairs_stale_dimensions_without_changing_cells(tmp_path, end)
         assert archive.read("xl/styles.xml") == b"<styles/>"
 
 
-def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path):
-    import sys
-
-    from agentinfer.agentbench.agents.jiuwenswarm import runner as jiuwen
-
+@pytest.mark.parametrize(
+    ("agent", "profile"), [("jiuwenswarm", "agent.code.normal"), ("dsh", "single"), ("dsh", "plan-subagent")]
+)
+def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, profile):
     prompts = []
     requests = []
 
-    async def run(request, *, workspace_prompt, sandbox_python, collect_patch):
+    async def run(request, *, workspace_prompt, collect_patch, sandbox_python=None):
         assert collect_patch is False
+        assert (request.agent_type, request.profile_name) == (agent, profile)
         requests.append(request)
         prompts.append(workspace_prompt)
-        return AgentRunResult("jiuwenswarm", "agent.code.normal", outcome=AgentRunOutcome.COMPLETED)
+        return AgentRunResult(
+            agent, profile, outcome=AgentRunOutcome.COMPLETED, auto_plan_approvals=int(profile == "plan-subagent")
+        )
 
     def official(**kwargs):
+        assert kwargs["agent_name"] == agent
         assert "model_output/report.docx" in kwargs["prompt_tail_by_language"]["en"]
         result = kwargs["run_fn"](
             prompt="Write the report.",
@@ -385,15 +439,17 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path):
             api_provider={},
         )
         assert result["status"] == "ok"
+        if agent == "dsh":
+            assert result["trace"]["autoPlanApprovals"] == (2 if profile == "plan-subagent" else 0)
         return {"case": {"status": "failed"}, "summary": {"failed": 1}}
 
     (tmp_path / "model_output").mkdir()
     (tmp_path / "model_output/report.docx").write_text("invalid Word file")
-    monkeypatch.setattr(jiuwen, "run_jiuwenswarm", run)
+    monkeypatch.setattr(f"agentinfer.agentbench.agents.{agent}.runner.run_{agent}", run)
     monkeypatch.setitem(sys.modules, "agent_runner", SimpleNamespace(_run_one_case=official))
     worker.run_case(
         {
-            "agent": load_config(CONFIG).agent.model_dump(mode="json"),
+            "agent": {**load_config(CONFIG).agent.model_dump(mode="json"), "type": agent, "profile": profile},
             "task": {"id": "1", "task": "report", "file_system": "dev", "output_files": ["report.docx"]},
             "model": "test",
             "proxy": "http://test",
@@ -417,7 +473,7 @@ def test_workspacebench_rejects_other_agents():
     config = load_config(CONFIG)
     config.agent.type = "zcode"
     config.agent.profile = "single"
-    with pytest.raises(ValueError, match="requires JiuwenSwarm"):
+    with pytest.raises(ValueError, match="DSH single/plan-subagent"):
         runner.preflight(config)
 
 

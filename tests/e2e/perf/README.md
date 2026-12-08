@@ -35,6 +35,10 @@ pytest -s -v tests/e2e/perf/run_benchmark.py \
   "result_root": "test-results/agentinfer",
   "benchmark_params": {
     "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
+    "agent-type": "claude",
+    "agent-executable": "claude",
+    "agent-profile": "plan-subagent",
+    "endpoint": "/v1/messages",
     "prepare_dataset": "swebench",
     "prepare_output_dir": "agentinfer/agentbench/data/swebench",
     "host": "127.0.0.1",

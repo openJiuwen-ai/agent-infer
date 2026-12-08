@@ -98,7 +98,7 @@ both role filesystem archives (about 38 GB compressed for the archives alone). R
 role snapshots and concurrent task copies.
 
 ```bash
-vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
 Set `dataset.output_dir` in the YAML relative to the repository root to use the same data directory for `prepare` and `run`.
@@ -110,16 +110,17 @@ checkout, rerun `prepare` on that directory to add the missing `upstream/` and r
 Workspace-Bench reads `task-lists/all.txt` from the prepared dataset, with English then Chinese for each task ID.
 Set `--task-num N` or `experiment.task_num` to run the first N entries. With no limit, all 776 entries run.
 
-### Run JiuwenSwarm on the host
+### Run JiuwenSwarm or DSH on the host
 
-Workspace-Bench runs tasks with JiuwenSwarm on Linux using the `agent.code.normal` profile and the
-`/v1/chat/completions` endpoint.
+The example uses JiuwenSwarm `agent.code.normal`. DeepSeek Harness (DSH) supports `single` and `plan-subagent`.
+All three profiles use the Linux host and the `/v1/chat/completions` endpoint.
 
 Prepare the inputs once using the same `prepare` command. Each run copies the complete role workspace into a fresh
 directory per task, collects deliverables and trace, and cleans up the working copy. The official runner uses
 copy-on-write when available and falls back to copying file contents.
 
-Activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20. Install bubblewrap and `uv`.
+For JiuwenSwarm, activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20.
+Both runtimes require bubblewrap and `uv`.
 Workspace-Bench uses a system Python under `/usr` to prepare a separate environment with `python-docx`, `pandas`,
 `openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
 `UV_DEFAULT_INDEX` when using a package mirror.
@@ -127,7 +128,8 @@ JiuwenBox mounts the environment read-only and checks it before starting the age
 Set `dataset.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
 Runs reuse the environment for the same interpreter and package list.
 Tools such as LibreOffice, Poppler, and Pandoc depend on the host installation.
-The agent calls file and Bash tools directly within JiuwenBox and uses the environment's `python` and `pip`.
+JiuwenSwarm calls file and Bash tools within JiuwenBox. DSH uses its native `workspace-write` sandbox and
+checks the Office interpreter inside it during preflight.
 For Word tasks, the prompt lists workspace-relative paths to Excel files that match the original inputs byte for byte.
 If a workbook declares a single-cell range for a sheet with more data, the task copy gets its used range repaired.
 If the agent finishes with missing or invalid deliverables, it gets one retry within the remaining task timeout.
@@ -136,9 +138,22 @@ A worker exit error is recorded as `harness_error` for that task. The remaining 
 
 ```bash
 vllm bench serve --agentinfer run \
-  --config agentinfer/agentbench/configs/workspacebench_jiuwenswarm.yaml \
+  --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
   --task-num 4 \
   --base-url http://127.0.0.1:8000 --model YOUR_MODEL --result-dir results/wsb-jiuwen-host
+```
+
+For DSH, use CLI version `0.2.1-rc.2` and put a supported Node version (`^22.19.0 || >=24`) on `PATH`.
+The single profile completes the task directly. In plan-subagent mode the lead delegates read-only exploration,
+waits for the report, obtains plan approval, and produces the files. Each run records the lead and child tool
+calls in the official trace and preserves DSH session logs under `official/<id>/raw/`.
+
+```bash
+for profile in single plan-subagent; do
+  vllm bench serve --agentinfer run --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+    --agent-type dsh --agent-profile "$profile" --agent-executable dsh \
+    --task-num 4 --max-concurrency 2 --result-dir "results/wsb-dsh-$profile"
+done
 ```
 
 ### Official rubric grading
@@ -379,20 +394,20 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 
 ## Select an agent and transparent Router
 
-The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
-The `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
+The shared `agentinfer/agentbench/configs/swebench_vllm.yaml` runs JiuwenSwarm with `agent.code.normal` by default.
+To switch to Claude Code, DSH, or ZCode, comment out the active agent fields and uncomment the chosen block.
+For Claude Code, also switch `backend.endpoint` to `/v1/messages`.
+Claude Code's `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
 with a text-only summary of the changes and test results. Claude Code also supports `single` and requires the
 Claude CLI and tmux.
 
-The same YAML includes the commented JiuwenSwarm settings. This command selects WorkSwarm team mode for one task,
+This command selects WorkSwarm team mode for one task,
 with up to eight child launches and four children executing model or tool work at a time.
-For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable jiuwenswarm \
-  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
+  --agent-profile team.code.normal --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
@@ -415,6 +430,7 @@ in `swebench_vllm.yaml`. Merge these fields into that YAML, keeping `agent:` as 
 agent:
   type: dsh
   profile: plan-subagent
+  executable: dsh
   context_window: 262144
   max_tokens: 8192
 backend:
@@ -624,9 +640,8 @@ use the first task of the same selection. Pytest skips the test when the model U
 
 ## Accuracy CI configuration
 
-The accuracy E2E cases reuse `swebench_vllm.yaml` for Claude and `swebench_vllm_dsh.yaml` for DSH,
-preserving those shared YAMLs. DSH cases pass `--context-window` to match their serve limit;
-other callers keep the original defaults when they omit the override.
+All four accuracy E2E agents use `swebench_vllm.yaml`. Each case selects its agent, profile, executable,
+and endpoint through CLI overrides. DSH cases pass `--context-window` to match their serve limit.
 Claude accuracy cases pass the serve context limit and an 8,192-token output budget through the Claude
 environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
 hands it to the requested regular user, and returns it to root after the case, including on failure.
