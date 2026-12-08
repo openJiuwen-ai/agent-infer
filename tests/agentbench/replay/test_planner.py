@@ -101,7 +101,7 @@ def test_execution_metadata_partitions_context_cache_usage(context_mode: str) ->
     task_results = (ReplayTaskExecution("task", "session", "completed", 1, None, nodes),)
     facts = tuple(
         RequestFact(
-            "1",
+            "2",
             "run",
             request_id,
             "session",
@@ -439,7 +439,7 @@ def test_runner_writes_completed_execution_artifacts(tmp_path: Path, monkeypatch
                     if node.node_type == "request":
                         self.transport.writer.submit(
                             RequestFact(
-                                "1",
+                                "2",
                                 self.transport.run_id,
                                 node.runtime_request_id,
                                 task.runtime_session_id,

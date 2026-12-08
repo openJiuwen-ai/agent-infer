@@ -28,10 +28,19 @@ _REQUEST_FIELDS = (
     "cache_creation_input_tokens",
     "cached_input_tokens",
     "prefix_cache_hit_rate",
+    "ttft_valid_requests",
+    "tpot_valid_requests",
 )
-_REQUEST_DISTRIBUTIONS = ("latency_seconds", "ttft_seconds", "tpot_seconds")
+_REQUEST_DISTRIBUTIONS = (
+    "latency_seconds",
+    "ttft_content_seconds",
+    "tpot_content_seconds",
+    "ttft_seconds",
+    "tpot_seconds",
+)
 _GAP_FIELDS = ("count", "overlap_count", "overlap_ratio", "minimum", "mean", "p50", "p90", "p95", "p99", "maximum")
 _SAMPLE_COLUMNS = (
+    "schema_version",
     "run_id",
     "level",
     "metric",
@@ -79,9 +88,12 @@ class AgentDiagnostics:
     actor_id: str
     actor_role: str
     requests: RequestMetrics
-    tpot_seconds: LatencyStats
     inter_request_gap_seconds: GapDistribution
     facts: tuple[RequestFact, ...]
+
+    @property
+    def tpot_seconds(self) -> LatencyStats:
+        return self.requests.tpot_seconds
 
 
 @dataclass(frozen=True)
@@ -89,10 +101,13 @@ class SessionDiagnostics:
     session_id: str
     task: TaskDiagnostics | None
     requests: RequestMetrics
-    tpot_seconds: LatencyStats
     inter_request_gap_seconds: GapDistribution
     agents: tuple[AgentDiagnostics, ...]
     facts: tuple[RequestFact, ...]
+
+    @property
+    def tpot_seconds(self) -> LatencyStats:
+        return self.requests.tpot_seconds
 
 
 @dataclass(frozen=True)
@@ -214,7 +229,7 @@ def _session_csv_row(run_id: str, session: SessionDiagnostics) -> dict[str, obje
     row = _task_columns(session)
     row["run_id"] = run_id
     row["agent_count"] = _agent_count(session)
-    row.update(_request_columns(session.requests, session.tpot_seconds))
+    row.update(_request_columns(session.requests))
     row.update(_gap_columns("adjacent_gap", session.inter_request_gap_seconds))
     return row
 
@@ -223,7 +238,7 @@ def _agent_csv_row(run_id: str, session: SessionDiagnostics, agent: AgentDiagnos
     row = _task_columns(session)
     row["run_id"] = run_id
     row.update({"actor_id": agent.actor_id, "actor_role": agent.actor_role})
-    row.update(_request_columns(agent.requests, agent.tpot_seconds))
+    row.update(_request_columns(agent.requests))
     row.update(_gap_columns("adjacent_gap", agent.inter_request_gap_seconds))
     return row
 
@@ -235,13 +250,10 @@ def _request_column_names() -> list[str]:
     ]
 
 
-def _request_columns(metrics: RequestMetrics, tpot_seconds: LatencyStats) -> dict[str, object]:
+def _request_columns(metrics: RequestMetrics) -> dict[str, object]:
     result = {field: _csv_value(getattr(metrics, field)) for field in _REQUEST_FIELDS}
-    for name, stats in (
-        ("latency_seconds", metrics.latency_seconds),
-        ("ttft_seconds", metrics.ttft_seconds),
-        ("tpot_seconds", tpot_seconds),
-    ):
+    for name in _REQUEST_DISTRIBUTIONS:
+        stats = getattr(metrics, name)
         for percentile in ("mean", "p50", "p95", "p99"):
             result[f"{name}_{percentile}"] = _csv_value(getattr(stats, percentile))
     return result
@@ -285,26 +297,33 @@ def _aggregate_sample_rows(
     facts = agent.facts if agent else session.facts
     successful = tuple(fact for fact in facts if fact.status == "success")
     latency = latency_stats([fact.latency_seconds for fact in successful])
-    ttft = latency_stats([fact.ttft_seconds for fact in successful if fact.ttft_seconds is not None])
-    tpot = agent.tpot_seconds if agent else session.tpot_seconds
+    content_ttft = latency_stats(
+        [fact.ttft_content_seconds for fact in successful if fact.ttft_content_seconds is not None]
+    )
     gaps = agent.inter_request_gap_seconds if agent else session.inter_request_gap_seconds
+    timing_distributions = (
+        ("latency_seconds", latency, "seconds"),
+        ("ttft_content_seconds", content_ttft, "seconds"),
+        ("tpot_content_seconds", metrics.tpot_content_seconds, "seconds_per_token"),
+        ("ttft_seconds", metrics.ttft_seconds, "seconds"),
+        ("tpot_seconds", metrics.tpot_seconds, "seconds_per_token"),
+    )
     values = (
         ("request_count", metrics.requests, "count", None),
         ("agent_count", _agent_count(session), "count", None) if level == "session" else None,
         ("input_tokens", metrics.input_tokens, "tokens", None),
         ("output_tokens", metrics.output_tokens, "tokens", None),
+        ("ttft_valid_requests", metrics.ttft_valid_requests, "count", None),
+        ("tpot_valid_requests", metrics.tpot_valid_requests, "count", None),
         *(
             (
                 f"request_{name}_{percentile}",
-                getattr(
-                    tpot if name == "tpot_seconds" else latency if name == "latency_seconds" else ttft,
-                    percentile,
-                ),
-                "seconds_per_token" if name == "tpot_seconds" else "seconds",
+                getattr(stats, percentile),
+                unit,
                 "no_valid_samples",
             )
-            for name in _REQUEST_DISTRIBUTIONS
-            for percentile in ("mean", "p50", "p95")
+            for name, stats, unit in timing_distributions
+            for percentile in ("mean", "p50", "p95", "p99")
         ),
         ("adjacent_gap_mean_seconds", gaps.mean, "seconds", "no_adjacent_requests"),
         ("adjacent_gap_p50_seconds", gaps.p50, "seconds", "no_adjacent_requests"),
@@ -327,6 +346,7 @@ def _request_sample_rows(
     rows = []
     for fact in facts:
         tpot, tpot_reason = request_tpot(fact)
+        tpot_content, tpot_content_reason = request_tpot(fact, content=True)
         values = (
             (
                 "latency_seconds",
@@ -334,6 +354,13 @@ def _request_sample_rows(
                 "seconds",
                 "request_failed" if fact.status != "success" else None,
             ),
+            (
+                "ttft_content_seconds",
+                fact.ttft_content_seconds if fact.status == "success" else None,
+                "seconds",
+                "request_failed" if fact.status != "success" else "missing_ttft_content",
+            ),
+            ("tpot_content_seconds", tpot_content, "seconds_per_token", tpot_content_reason),
             (
                 "ttft_seconds",
                 fact.ttft_seconds if fact.status == "success" else None,
@@ -376,6 +403,7 @@ def _sample_row(
     task = session.task if session else None
     available = value is not None
     return {
+        "schema_version": "2",
         "run_id": run_id,
         "level": level,
         "metric": metric,
@@ -437,7 +465,6 @@ def _build_session(
             else None
         ),
         aggregate_request_metrics(ordered),
-        _tpot_stats(ordered),
         _gap_distribution(ordered),
         agents,
         tuple(ordered),
@@ -453,7 +480,6 @@ def _build_agent(actor_id: str, facts: list[RequestFact]) -> AgentDiagnostics:
         actor_id,
         next(iter(roles)),
         aggregate_request_metrics(ordered),
-        _tpot_stats(ordered),
         _gap_distribution(ordered),
         tuple(ordered),
     )
@@ -483,10 +509,6 @@ def _timestamp(value: str, request_id: str) -> datetime:
     if parsed.tzinfo is None:
         raise ValueError(f"timestamp lacks timezone for request {request_id}: {value}")
     return parsed
-
-
-def _tpot_stats(facts: list[RequestFact]) -> LatencyStats:
-    return latency_stats([value for fact in facts if (value := request_tpot(fact)[0]) is not None])
 
 
 def _gap_distribution(facts: list[RequestFact]) -> GapDistribution:

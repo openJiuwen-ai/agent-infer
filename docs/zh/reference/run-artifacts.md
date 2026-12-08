@@ -45,6 +45,28 @@ BenchKit 将每次运行写入一个全新的结果目录。原始请求事实�
 
 `compare` 只读取已完成且兼容的摘要。未完成、错误配对或模式不兼容的基线和候选摘要会被拒绝。
 
+### 流式请求的首输出时间
+
+在线代理和 Replay 在 `requests.jsonl` 中记录 `ttft_seconds`。从请求开始计时，首次收到非空正文、
+推理内容、工具名或工具参数时停止。Replay 的 completions 接口也接受后端返回的生成 token ID。
+仅含角色、调用 ID、心跳或 usage 的事件会继续等待。一个分片可以携带多个 token。
+
+分析时使用 `(latency_seconds - ttft_seconds) / (output_tokens - 1)` 计算
+`tpot_seconds`，单位为秒/token，终点为请求结束。分母采用后端的输出总数，工具名、参数、
+模型生成的工具控制标记和 reasoning token 均以后端统计为准。用户 prompt 和回传的工具执行结果属于输入。
+缺少 usage 或输出不足两个 token 时 TPOT 留空。
+
+请求记录从 `schema_version: "2"` 起使用上述默认名称。`summary.json` 的版本仍为 `"1"`，
+读取器通过 `requests.ttft_content_seconds` 字段是否存在来区分两种统计口径。
+`ttft_content_seconds` 保留原来的首输出判定。OpenAI 代理等待正文，Anthropic 代理使用首个内容块增量，
+Replay 沿用原来对正文、推理或生成 token ID 等输出的判定。`tpot_content_seconds` 使用相同公式和后端
+token 总数，代入 `ttft_content_seconds`。读取旧请求记录或旧摘要时，原来的 `ttft_seconds` 归入
+`ttft_content_seconds`，缺少首个有效输出观测的请求，其默认 TTFT 和 TPOT 均留空。
+
+`summary.json` 的 `requests` 块和 session/agent 汇总给出均值、P50、P95、P99。
+`ttft_valid_requests` 和 `tpot_valid_requests` 分别记录有效样本数，
+覆盖率分母均为 `requests` 总数。失败请求可以在原始记录中保留首输出时间，仅成功请求参与两项指标的分布统计。
+
 ## `evidence/`
 
 | 文件 | 内容 |

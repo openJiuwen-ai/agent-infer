@@ -47,6 +47,30 @@ fails to execute, the error includes the expected version, executable path, and 
 `compare` reads only finalized, compatible summaries. It rejects incomplete, incorrectly paired, or incompatible
 baseline and candidate summaries.
 
+### First output in streaming requests
+
+The proxy and Replay record `ttft_seconds` in `requests.jsonl`. It measures the time from request start
+to the first nonempty text, reasoning, tool name, or tool argument. Replay completions also accept generated token IDs.
+Role, call ID, heartbeat, and usage events alone do not trigger the timer. One chunk can contain several tokens.
+
+Analysis derives `tpot_seconds` in seconds per token as
+`(latency_seconds - ttft_seconds) / (output_tokens - 1)`, ending at request completion. The denominator uses
+the backend's output total, including any tool names, arguments, generated control tokens, and reasoning tokens counted
+by that backend. User prompts and tool execution results supplied to the model are inputs. Missing usage or fewer than
+two output tokens leave TPOT unavailable.
+
+Request traces use these default names starting with `schema_version: "2"`. Run summaries keep version `"1"`.
+The presence of `requests.ttft_content_seconds` identifies summaries that report both timing definitions.
+`ttft_content_seconds` retains the original first-output rule for each collector. The OpenAI proxy waits for text,
+the Anthropic proxy uses the first content block delta, and Replay retains its original handling of text, reasoning,
+and generated token IDs. `tpot_content_seconds` uses the same formula and token count with `ttft_content_seconds`.
+When reading historical traces or summaries, the old `ttft_seconds` maps to `ttft_content_seconds`. Records without a first
+effective output observation have no default TTFT or TPOT.
+
+The `requests` block in `summary.json` and the session and agent reports include the mean, P50, P95, and P99.
+Use `ttft_valid_requests` and `tpot_valid_requests` with the total `requests` count for coverage.
+Failed requests can retain the observed time in the raw trace. Only successful requests enter either distribution.
+
 ## `evidence/`
 
 | File | Content |

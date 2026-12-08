@@ -46,6 +46,7 @@ def write_distribution_plots_from_rows(rows: list[dict[str, str]], output_dir: P
     """Render the distribution summary from validated sample rows."""
 
     _validate_samples(rows)
+    rows = [_normalize_sample(row) for row in rows]
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_summary(rows, output_dir / "distribution_summary.png")
     _write_task_request_breakdown(rows, output_dir / "task_request_breakdown.png")
@@ -67,6 +68,19 @@ def _validate_samples(rows: list[dict[str, str]]) -> None:
                 float(row["value"])
             except ValueError as exc:
                 raise ValueError(f"invalid distribution value: {row['value']}") from exc
+
+
+def _normalize_sample(row: dict[str, str]) -> dict[str, str]:
+    version = row.get("schema_version", "1")
+    if version == "2":
+        return row
+    if version != "1":
+        raise ValueError(f"unsupported distribution sample version: {version}")
+    metric = row["metric"]
+    for prefix in ("ttft", "tpot"):
+        metric = metric.replace(f"{prefix}_seconds", f"{prefix}_content_seconds")
+        metric = metric.replace(f"{prefix}_any_output_", f"{prefix}_")
+    return {**row, "metric": metric, "schema_version": "2"}
 
 
 def _values(rows: list[dict[str, str]], level: str, metric: str) -> dict[str, list[float]]:
@@ -367,7 +381,7 @@ def _write_task_request_breakdown(rows: list[dict[str, str]], path: Path) -> Non
 
 
 def _write_summary(rows: list[dict[str, str]], path: Path) -> None:
-    figure, axes = plt.subplots(2, 3, figsize=(18, 10), facecolor=_FIGURE_BACKGROUND)
+    figure, axes = plt.subplots(3, 3, figsize=(18, 14), facecolor=_FIGURE_BACKGROUND)
     for axis in axes.flat:
         _style_axis(axis)
     _plot_ecdf(
@@ -382,31 +396,26 @@ def _write_summary(rows: list[dict[str, str]], path: Path) -> None:
         "Request latency",
         "seconds",
     )
-    _plot_probability_histogram(
-        axes[0, 2],
-        _values(rows, "request", "ttft_seconds"),
-        "Request TTFT",
-        "seconds",
-    )
-    _plot_probability_histogram(
-        axes[1, 0],
-        _values(rows, "request", "tpot_seconds"),
-        "Request TPOT",
-        "seconds/token",
-    )
-    _boxplot(
-        axes[1, 1],
-        _values(rows, "session", "request_ttft_seconds_p50"),
-        "Per-session TTFT P50",
-        "seconds",
-    )
     _agent_role_boxplot(
-        axes[1, 2],
+        axes[0, 2],
         rows,
         "request_latency_seconds_p50",
         "Per-agent latency P50 by role",
         "seconds",
     )
+    for row, suffix, label in ((1, "", ""), (2, "_content", "content ")):
+        _plot_probability_histogram(
+            axes[row, 0], _values(rows, "request", f"ttft{suffix}_seconds"), f"Request {label}TTFT", "seconds"
+        )
+        _plot_probability_histogram(
+            axes[row, 1], _values(rows, "request", f"tpot{suffix}_seconds"), f"Request {label}TPOT", "seconds/token"
+        )
+        _boxplot(
+            axes[row, 2],
+            _values(rows, "session", f"request_ttft{suffix}_seconds_p50"),
+            f"Per-session {label}TTFT P50",
+            "seconds",
+        )
     figure.suptitle("AgentInfer distribution summary", fontsize=16, color=_TEXT_COLOR, fontweight="bold")
     _save(figure, path)
 

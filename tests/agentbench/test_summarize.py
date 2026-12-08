@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agentinfer.agentbench.benchkit.distribution_plot import _task_request_buckets
+from agentinfer.agentbench.benchkit.distribution_plot import _normalize_sample, _task_request_buckets
 from agentinfer.agentbench.benchkit.summarize import combine_summaries
 from tests.helpers.marks import test_marks
 
@@ -68,6 +68,31 @@ def test_combine_summaries_validates_all_inputs_before_writing(tmp_path: Path) -
         combine_summaries([valid, invalid], output=output)
 
     assert not output.exists()
+
+
+def test_historical_timing_names_in_summary_and_plot_exports(tmp_path: Path) -> None:
+    old = _run(tmp_path, "old", {"run_id": "old", "schema_version": "1", "requests": {"ttft_seconds": {"mean": 0.5}}})
+    new = _run(
+        tmp_path,
+        "new",
+        {
+            "run_id": "new",
+            "schema_version": "1",
+            "requests": {
+                "ttft_content_seconds": {"mean": 0.4},
+                "ttft_seconds": {"mean": 0.15},
+            },
+        },
+    )
+    output = tmp_path / "combined.csv"
+    combine_summaries([old, new], output=output)
+    with output.open() as f:
+        values = {row["metric"]: row for row in csv.DictReader(f)}
+    assert values["requests.ttft_content_seconds.mean"]["old"] == "0.5"
+    assert values["requests.ttft_seconds.mean"]["old"] == "N/A"
+    assert values["requests.ttft_seconds.mean"]["new"] == "0.15"
+    assert _normalize_sample({"metric": "request_ttft_seconds_p50"})["metric"] == "request_ttft_content_seconds_p50"
+    assert _normalize_sample({"schema_version": "2", "metric": "ttft_seconds"})["metric"] == "ttft_seconds"
 
 
 def test_combine_summaries_rejects_duplicate_run_ids(tmp_path: Path) -> None:
