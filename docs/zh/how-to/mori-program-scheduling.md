@@ -30,6 +30,8 @@ vllm serve "$MODEL" --agentinfer --agentinfer-strategy mori \
 | 参数 | 取值和默认值 | 作用 |
 | --- | --- | --- |
 | `interval_seconds` | 有限正数，默认 `5` | Program 周期调度的间隔，单位为秒。兼容旧键 `scheduler_interval`，同时指定时两值须一致。 |
+| `policy` | 默认 `safe`，可选 `mori` | 选择压力缓解或原 MORI 策略。 |
+| `aging_threshold_s` | 默认 `null`，可选有限非负秒数 | 在 safe 策略下启用账龄预约。 |
 | `max_prefill_tokens` | 正整数，默认 `16384` | MORI 选批的 prefill 预算，仍受 vLLM 单步总预算约束。 |
 | `sglang_text_chat` | 布尔值，默认 `false` | 使用与 SGLang 兼容的文本模板。 |
 | `sglang_unseeded_chat` | 布尔值，默认 `false` | 使用兼容模板并忽略请求 seed。两种模板模式均开启时，以此模式为准。 |
@@ -115,3 +117,19 @@ adapter 应允许按同一 Program 代次重放操作。
 再读 `extra_body.program_id`，跳过 null 和空白值。Chat 缺省使用 `default`；
 释放必须显式给出 ID，包括释放默认 Program 时的 `{"program_id":"default"}`。
 同代 Program 有并发请求时，最后一个请求完成后才转为 ACTING。
+
+## 压力缓解与账龄预约
+
+启动命令继续使用 `--agentinfer-strategy mori`。Program 策略默认启用
+`safe`，账龄预约默认关闭，等价配置如下。
+
+```json
+{"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
+```
+
+把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。预约保留到原生
+调度器提交首个计算步。设置 `"policy":"mori"` 可切回原 MORI 策略。
+
+`safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
+如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。
+放置成功后才派发请求，成功释放 Program 后立即再做一次调度检查。

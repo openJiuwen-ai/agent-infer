@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from operator import le, lt
 from time import monotonic
 
 from vllm.logger import init_logger
@@ -48,6 +49,7 @@ class PrefillBatch:
     token_caps: dict[str, int] = field(default_factory=dict)
     waiting: list[Request] = field(default_factory=list)
     holding: list[Request] = field(default_factory=list)
+    waiting_order: list[Request] = field(default_factory=list)
     protected: set[int] = field(default_factory=set)
     planned_host: set[int] = field(default_factory=set)
     needs_host_load: bool = False
@@ -189,6 +191,12 @@ class MoriScheduler(Scheduler):
         ranked.sort(key=lambda row: row[:2])
         return [request for _, _, request in ranked]
 
+    def _safe_reservation(self):
+        admission = getattr(self, "program_admission", None)
+        if admission is not None:
+            return admission.safe_reservation()
+        return None, 0
+
     def _ready(self, request) -> bool:
         if request.status == RequestStatus.WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR:
             grammar = request.structured_output_request
@@ -238,10 +246,31 @@ class MoriScheduler(Scheduler):
         lora_config = self.lora_config
         if lora_config is not None:
             active_loras = {req.lora_request.lora_int_id for req in self.running if req.lora_request is not None}
-        for request in (*holding_ranked, *ranked):
+        candidates = [*holding_ranked, *ranked]
+        safe_holder, safe_reserve = self._safe_reservation()
+        drain_prerequisites = set()
+        if safe_holder is not None:
+            can_drain = self.program_admission.safe_drain_prerequisite
+            drain_prerequisites = {
+                request_program(request) for request in candidates if can_drain(request_program(request))
+            }
+            candidates.sort(
+                key=lambda request: (
+                    request_program(request) != safe_holder,
+                    request_program(request) not in drain_prerequisites,
+                )
+            )
+        for request in candidates:
             if remaining_slots <= 0:
                 batch.full = bool(decode or batch.tokens)
                 break
+            ref = request_program(request)
+            holder_request = safe_holder is not None and ref == safe_holder
+            is_safe_backfill = safe_holder is not None and not holder_request and ref not in drain_prerequisites
+            if is_safe_backfill and (
+                remaining_slots < 2 or available <= safe_reserve or budget <= page or input_budget <= page
+            ):
+                continue
             if lora_config is not None and request.lora_request is not None:
                 if len(active_loras) >= lora_config.max_loras and request.lora_request.lora_int_id not in active_loras:
                     continue
@@ -267,34 +296,60 @@ class MoriScheduler(Scheduler):
             program_id = request_program(request)
             if program_id is not None:
                 tree.stamp_prefill(request.block_hashes[prefix_pages - 1] if prefix_pages else None, program_id)
+            # Backfill can skip a blocked request while the reservation is held.
+            bypass = safe_holder is not None
             remaining = request.num_tokens - prefix_tokens
             host_hit = len(host) * page
             output = min(max(request.max_tokens - request.num_output_tokens, 0), _MAX_NEW_TOKENS)
-            if remaining + output >= available:
+            # A drain reserves its first compute rather than speculative
+            # output growth. The native allocator still checks full ISL.
+            need = round_up(remaining, page) if holder_request else remaining + output
+            # Only the holder may consume the last token of available capacity.
+            fits = le if holder_request else lt
+            if not fits(need, available):
+                if bypass:
+                    continue
                 batch.full = bool(decode or batch.tokens)
                 break
             has_prefill = bool(batch.tokens)
             if round_up(remaining - host_hit, page) >= input_budget and has_prefill:
+                if bypass:
+                    continue
                 break
             new_pins = {
                 block.block_id for block in device if block.ref_cnt == 0 and block.block_id not in batch.protected
             }
             pinned = len(new_pins) * page
-            if remaining + output >= available - pinned:
+            room = available - pinned
+            if not fits(need, room):
+                if bypass:
+                    continue
                 batch.full = bool(decode or batch.tokens)
                 break
+            if is_safe_backfill:
+                # Keep a sequence slot, pages, and a forward quantum for the
+                # reservation. Do not use the copy stream for backfill.
+                if round_up(remaining + output, page) >= room - safe_reserve or host_hit:
+                    continue
+                if not chunking and round_up(remaining, page) >= min(input_budget, budget):
+                    continue
             if host_hit and not self._can_plan_host_restore(batch, device, host, new_pins):
                 host_hit = 0
             extend = remaining - host_hit
             padded = round_up(extend, page)
             if padded >= input_budget and has_prefill:
+                if bypass:
+                    continue
                 break
             if chunking:
-                allocated = padded if padded <= budget else budget // page * page
+                cap = min(input_budget, budget) - page if is_safe_backfill else budget
+                allocated = min(padded, cap // page * page)
             else:
                 # With no chunk cap SGLang admits a whole extend. vLLM's
                 # forward still has a hard budget for actual input tokens.
                 if extend > budget:
+                    if bypass:
+                        continue
                     break
                 allocated = padded
             if allocated <= 0:
@@ -303,6 +358,8 @@ class MoriScheduler(Scheduler):
                     # last chunk-budget constraint, even for this waiter.
                     tree.prefetch(request, device, host)
                 break
+            if safe_holder is not None:
+                batch.waiting_order.append(request)
             if request in holding:
                 batch.holding.append(request)
             else:
@@ -517,10 +574,22 @@ class MoriScheduler(Scheduler):
                                 chunked, selected.remaining(batch.tokens), token_caps=batch.token_caps
                             )
                             if self.pause_state == PauseState.UNPAUSED:
-                                remaining = selected.waiting(
-                                    self.kv_holding_waiting, batch.holding, remaining, batch.token_caps
-                                )
-                                selected.waiting(self.waiting, batch.waiting, remaining, batch.token_caps)
+                                if batch.waiting_order:
+                                    holding_requests = set(batch.holding)
+                                    selected.waiting(
+                                        self.waiting,
+                                        batch.waiting_order,
+                                        remaining,
+                                        batch.token_caps,
+                                        queue_for_request=lambda request: (
+                                            self.kv_holding_waiting if request in holding_requests else self.waiting
+                                        ),
+                                    )
+                                else:
+                                    remaining = selected.waiting(
+                                        self.kv_holding_waiting, batch.holding, remaining, batch.token_caps
+                                    )
+                                    selected.waiting(self.waiting, batch.waiting, remaining, batch.token_caps)
                         finally:
                             tree.prefill_host_sources = frozenset()
                         _, outstanding = self.get_request_counts()

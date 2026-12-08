@@ -333,7 +333,11 @@ def test_transparency_line_omits_user_config_secrets(
 
 @pytest.mark.parametrize("sync", [True, False])
 @pytest.mark.parametrize("use_flag", [False, True])
-def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag):
+@pytest.mark.parametrize(
+    ("options", "policy", "age"),
+    [({}, "safe", None), ({"policy": "mori"}, "mori", None), ({"aging_threshold_s": 60}, "safe", 60)],
+)
+def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch, sync, use_flag, options, policy, age):
     from contextlib import nullcontext
 
     from agentinfer.agentcache.mori.serving import profile as mori_serve
@@ -348,8 +352,15 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
         "--host",
         "0.0.0.0",
         "--additional-config",
-        '{"backend":{"trace":true},"agentcache":{"strategy":"mori","mori":{"interval_seconds":3,'
-        '"sglang_unseeded_chat":true}}}',
+        json.dumps(
+            {
+                "backend": {"trace": True},
+                "agentcache": {
+                    "strategy": "mori",
+                    "mori": {"interval_seconds": 3, "sglang_unseeded_chat": True, **options},
+                },
+            }
+        ),
     ]
     if use_flag:
         argv.extend(["--agentinfer-strategy", "mori"])
@@ -366,7 +377,11 @@ def test_public_mori_serve_uses_single_listener_and_embedded_policy(monkeypatch,
     assert served.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
     assert served.kv_transfer_config.kv_role == "kv_both"
     assert served.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
-    assert served.additional_config["agentcache"]["mori"] == {"interval_seconds": 3}
+    assert served.additional_config["agentcache"]["mori"] == {
+        "interval_seconds": 3,
+        "policy": policy,
+        "aging_threshold_s": age,
+    }
     assert served.additional_config["agentcache"]["mori_joint_flashinfer_sampling"]
     assert served.additional_config["agentcache"]["strategy"] == "mori"
     assert served.additional_config["backend"] == {"trace": True}
@@ -615,7 +630,7 @@ def test_mori_cli_interval_reaches_timer(monkeypatch, settings, interval):
     )
     serve_profile.inject_profile(namespace, explicit)
     agentcache = namespace.additional_config["agentcache"]
-    assert agentcache["mori"] == {"interval_seconds": interval}
+    assert agentcache["mori"] == {"interval_seconds": interval, "policy": "safe", "aging_threshold_s": None}
     cache = types.SimpleNamespace(observe_backend=lambda: BackendObservation(True, 128, 256))
     controller = MoriProgramAdmissionController.from_settings(cache, agentcache, "test")
     deadlines = []
@@ -629,6 +644,9 @@ def test_mori_cli_interval_reaches_timer(monkeypatch, settings, interval):
 @pytest.mark.parametrize(
     ("agentcache", "error"),
     [
+        ({"mori": {"policy": "unknown"}}, "policy must be"),
+        ({"mori": {"aging_threshold_s": -1}}, "finite and non-negative"),
+        ({"mori": {"policy": "mori", "aging_threshold_s": 60}}, "requires policy="),
         ({"mori": {"interval_seconds": 2, "scheduler_interval": 3}}, "must agree"),
         ({"mori": {"interval_seconds": 0}}, "interval_seconds must be positive and finite"),
         ({"mori": {"interval_seconds": 2, "scheduler_interval": True}}, "scheduler_interval must be positive"),

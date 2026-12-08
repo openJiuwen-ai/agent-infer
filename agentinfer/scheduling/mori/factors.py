@@ -54,6 +54,11 @@ class MoriGlobalFactors:
     active: dict[ProgramRef, None] = field(default_factory=dict)
     warm: dict[ProgramRef, int] = field(default_factory=dict)
     waiting: dict[ProgramRef, None] = field(default_factory=dict)
+    queued_since: dict[ProgramRef, float] = field(default_factory=dict)
+    first_step_tokens: dict[ProgramRef, int] = field(default_factory=dict)
+    drain_holder: ProgramRef | None = None
+    holder_dispatched: bool = False
+    atomic_rejections: int = 0
 
 
 MoriFactors = StrategyFactors[MoriGlobalFactors, MoriProgramFactors]

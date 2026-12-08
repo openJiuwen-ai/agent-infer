@@ -22,6 +22,7 @@ from agentinfer.scheduling.backend import BackendInfo, BackendPoolInfo, DpRankIn
 from agentinfer.scheduling.domain import ProgramRef
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping
 from agentinfer.scheduling.mori import MoriConfig, build_mori_strategy
+from agentinfer.scheduling.mori.config import parse_mori_program_config
 from agentinfer.scheduling.runtime import ProgramScheduler
 from agentinfer.scheduling.transitions import ProgramPlacement, TransitionKind, TransitionRequest
 
@@ -50,6 +51,7 @@ class ProgramOperation:
 
     program: ProgramRef
     placement: ProgramPlacement | None
+    force_cold: bool = False
 
 
 class ProgramCacheAdapter(Protocol):
@@ -62,6 +64,10 @@ class ProgramCacheAdapter(Protocol):
     def observe_backend(self) -> BackendObservation: ...
 
     def apply_program_ops(self, operations: tuple[ProgramOperation, ...]) -> None: ...
+
+    def first_step_tokens(self, request: Request) -> int: ...
+
+    def apply_program_ops_atomic(self, operations: tuple[ProgramOperation, ...]) -> None: ...
 
 
 @dataclass
@@ -95,24 +101,21 @@ class MoriProgramAdmissionController:
         self._backend = self._backend_pool()
         components = build_mori_strategy(config)
         self.runtime = ProgramScheduler(
-            components.strategy, components.initial_factors, self._backend, on_transition=self._on_transition
+            components.strategy,
+            components.initial_factors,
+            self._backend,
+            on_transition=self._on_transition,
+            on_atomic_transition=self._on_atomic_transition if config.relief_enabled else None,
         )
 
     @classmethod
     def from_settings(
         cls, cache: ProgramCacheAdapter, settings: JsonMapping, backend_id: str
     ) -> MoriProgramAdmissionController:
-        options = settings.get("mori", {})
-        if not isinstance(options, dict) or set(options) - {"interval_seconds"}:
-            raise ValueError("agentcache.mori accepts only interval_seconds")
-        interval = options.get("interval_seconds", MoriConfig().interval_seconds)
-        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
-            raise ValueError("mori.interval_seconds must be numeric")
-        try:
-            config = MoriConfig(float(interval))
-        except OverflowError as exc:
-            raise ValueError("mori.interval_seconds must be finite") from exc
-        return cls(cache, config, backend_id)
+        strategy = settings.get("strategy", "mori")
+        if strategy != "mori":
+            raise ValueError(f"Unknown MORI bridge Program strategy {strategy!r}")
+        return cls(cache, parse_mori_program_config(settings.get("mori", {})), backend_id)
 
     def _backend_pool(self) -> BackendPoolInfo:
         facts = self.observation
@@ -172,6 +175,9 @@ class MoriProgramAdmissionController:
         group = self._attempts.get(attempt)
         if group is None:
             waiting: dict[str, tuple[Request, Callable[[Request], None]]] = {}
+            estimates = ()
+            if self.config.relief_enabled:
+                estimates = (("mori_safe_first_step_tokens", self.cache.first_step_tokens(request)),)
             admitted = self.runtime.on_request_arrival(
                 attempt,
                 AgentIdentity(program_id),
@@ -181,6 +187,7 @@ class MoriProgramAdmissionController:
                 context_chars=context_chars,
                 prefix_group=prefix_group,
                 frontend_preparation_ns=preparation_ns,
+                admission_fields=estimates,
             )
             ref = self.runtime.registry.current_ref(program_id)
             assert ref is not None
@@ -293,16 +300,54 @@ class MoriProgramAdmissionController:
         for attempt, group in self._attempts.items():
             if group.program == ref and not group.admitted:
                 self._cancel_waiting(attempt, group)
-        self._flush_and_publish()
+        if self.config.relief_enabled:
+            self.tick()
+        else:
+            self._flush_and_publish()
         return True
+
+    def safe_reservation(self) -> tuple[ProgramRef | None, int]:
+        factors = self.runtime.strategy_factors.global_factors
+        holder = factors.drain_holder
+        return (holder, factors.first_step_tokens.get(holder, 0)) if holder is not None else (None, 0)
+
+    def safe_drain_prerequisite(self, ref: ProgramRef | None) -> bool:
+        factors = self.runtime.strategy_factors
+        program = factors.for_program(ref)
+        return program is not None and ref in factors.global_factors.active and program.future_credit is not None
+
+    def native_first_step(self, ref: ProgramRef | None) -> None:
+        if self.config.relief_enabled and ref is not None:
+            self.runtime.strategy.native_first_step(self.runtime.strategy_factors, ref)
+
+    def _on_atomic_transition(self, requests: tuple[TransitionRequest, ...]) -> bool:
+        if self._flush_operations() is None:
+            return False
+        operations = tuple(
+            ProgramOperation(
+                request.program, request.placement, force_cold=request.placement is ProgramPlacement.INACTIVE
+            )
+            for request in requests
+        )
+        try:
+            self.cache.apply_program_ops_atomic(operations)
+        except Exception:
+            logger.warning("MORI safe placement transaction rejected", exc_info=True)
+            return False
+        for operation in operations:
+            self._track_placement(operation.program, operation.placement)
+        return True
+
+    def _track_placement(self, program: ProgramRef, placement: ProgramPlacement | None) -> None:
+        if placement is ProgramPlacement.INACTIVE:
+            self._inactive.add(program)
+        else:
+            self._inactive.discard(program)
 
     def _on_transition(self, transition: TransitionRequest) -> None:
         if transition.placement is not None:
             self._operations.append(ProgramOperation(transition.program, transition.placement))
-            if transition.placement is ProgramPlacement.INACTIVE:
-                self._inactive.add(transition.program)
-            else:
-                self._inactive.discard(transition.program)
+            self._track_placement(transition.program, transition.placement)
         elif transition.kind is TransitionKind.RELEASE and transition.program in self._inactive:
             # Cancellation of the last pending attempt can retire an inactive Program.
             self._inactive.remove(transition.program)

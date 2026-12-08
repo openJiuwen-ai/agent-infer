@@ -58,7 +58,8 @@ def scheduler(request, monkeypatch):
 
     monkeypatch.setattr(MoriScheduler, "__init__", initialize_engine)
     return request.param(
-        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori"}}), SimpleNamespace(num_blocks=9999)
+        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori", "mori": {"policy": "mori"}}}),
+        SimpleNamespace(num_blocks=9999),
     )
 
 

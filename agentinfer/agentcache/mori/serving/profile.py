@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
+from agentinfer.scheduling.mori.config import parse_mori_program_config
+
 _MORI_BRIDGE = "agentinfer.agentcache.mori.runtime.bridge"
 _MORI_CONNECTOR = "MoriCPUOffloadConnector"
 _MORI_CONNECTOR_MODULE = "agentinfer.agentcache.mori.engine.connector"
@@ -116,6 +118,8 @@ def configure_embedded(namespace: Namespace, agentcache: Any, explicit_dests: se
     supported = {
         "interval_seconds",
         "scheduler_interval",
+        "policy",
+        "aging_threshold_s",
         "joint_flashinfer_sampling",
         "sglang_unseeded_chat",
         "sglang_text_chat",
@@ -126,7 +130,15 @@ def configure_embedded(namespace: Namespace, agentcache: Any, explicit_dests: se
     for key in ("sglang_unseeded_chat", "sglang_text_chat"):
         if key in settings and type(settings[key]) is not bool:
             raise MoriServeError(f"agentcache.mori.{key} must be a boolean")
-    interval = _interval_seconds(settings)
+    program_options = {
+        "interval_seconds": _interval_seconds(settings),
+        "policy": settings.get("policy", "safe"),
+        "aging_threshold_s": settings.get("aging_threshold_s"),
+    }
+    try:
+        parse_mori_program_config(program_options)
+    except ValueError as exc:
+        raise MoriServeError(str(exc)) from exc
     agentcache = dict(agentcache)
     for key, kind in (("joint_flashinfer_sampling", bool), ("max_prefill_tokens", int)):
         runtime_key = f"mori_{key}"
@@ -150,9 +162,9 @@ def configure_embedded(namespace: Namespace, agentcache: Any, explicit_dests: se
     namespace.agentinfer_mori_chat_mode = next(
         (key for key in ("sglang_unseeded_chat", "sglang_text_chat") if settings.get(key)), None
     )
-    # The Program scheduler consumes only the scheduling interval.
+    # Forward the validated Program policy settings to EngineCore.
     return {
         **agentcache,
         "strategy": "mori",
-        "mori": {"interval_seconds": interval},
+        "mori": program_options,
     }
