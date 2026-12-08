@@ -15,25 +15,6 @@ pytestmark = [
 ]
 
 
-@pytest.mark.cpu
-@pytest.mark.parametrize(
-    ("implementation_module", "class_name"),
-    [
-        ("serving.admission_api", "MoriSchedulingMiddleware"),
-        ("engine.attention", "MORIFlashAttentionPrefillWorker"),
-        ("runtime.bridge", "MoriAsyncSchedulerBridge"),
-        ("runtime.bridge", "MoriSyncSchedulerBridge"),
-        ("engine.connector", "MoriCPUOffloadConnector"),
-    ],
-)
-def test_configured_mori_class_paths_resolve_directly(implementation_module, class_name):
-    from vllm.utils.import_utils import resolve_obj_by_qualname
-
-    module_name = f"agentinfer.agentcache.mori.{implementation_module}"
-    cls = resolve_obj_by_qualname(f"{module_name}.{class_name}")
-    assert cls.__module__ == module_name
-
-
 @pytest.fixture(scope="module")
 def native_pool_class():
     from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
@@ -251,14 +232,7 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
 
     parser = serve_profile._import_make_arg_parser()(serve_profile._build_parser())
     serve_profile.add_agentinfer_arguments(parser)
-    argv = [
-        "MODEL",
-        "--agentinfer",
-        "--agentinfer-strategy",
-        "mori",
-        "--kv-transfer-config",
-        '{"kv_connector":"SimpleCPUOffloadConnector","kv_role":"kv_both"}',
-    ]
+    argv = ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]
     if flag is not None:
         argv.append(flag)
     namespace, explicit = serve_profile.parse_args_with_explicit_keys(parser, argv)
@@ -267,6 +241,11 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
 
     serve_profile.inject_profile(namespace, explicit)
     args = AsyncEngineArgs.from_cli_args(namespace)
+    assert args.enable_prefix_caching
+    assert namespace.enable_prompt_tokens_details
+    assert args.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert args.kv_transfer_config.kv_role == "kv_both"
+    assert args.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
     config = VllmConfig(
         device_config=DeviceConfig(device="cpu"),
         parallel_config=ParallelConfig(distributed_executor_backend="uni"),

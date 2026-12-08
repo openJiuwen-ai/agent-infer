@@ -29,6 +29,49 @@ Both Bridge classes handle Program admission and inherit MORI request scheduling
 The existing Progress-TTL profile is still selected by `vllm serve "$MODEL" --agentinfer`.
 [Progress-TTL deployment](integrate-vllm.md)
 
+## Configure MORI
+
+Use `--additional-config '{"agentcache":{"mori":{"interval_seconds":2.5}}}'` to change
+the Program scheduling interval. MORI reads these settings from `agentcache.mori`.
+
+| Setting | Values and default | Effect |
+| --- | --- | --- |
+| `interval_seconds` | Positive finite number, default `5` | Seconds between Program scheduling ticks. The legacy `scheduler_interval` key is accepted. Both values must agree if supplied together. |
+| `policy` | `safe` (default) or `mori` | Select safe relief or the original MORI policy. |
+| `aging_threshold_s` | `null` (default) or finite non-negative seconds | Enable an age reservation with the safe policy. |
+| `max_prefill_tokens` | Positive integer, default `16384` | MORI's prefill selection budget. The vLLM step budget still applies. |
+| `sglang_text_chat` | Boolean, default `false` | Use the SGLang-compatible text template. |
+| `sglang_unseeded_chat` | Boolean, default `false` | Use the compatible text template and discard per-request seeds. This mode takes precedence when both template settings are enabled. |
+| `joint_flashinfer_sampling` | Boolean, defaults to `true` in unseeded mode and `false` otherwise | Use FlashInfer joint top-k/top-p filtering. An explicit value takes precedence over the mode default. |
+
+The flat keys `agentcache.mori_max_prefill_tokens` and
+`agentcache.mori_joint_flashinfer_sampling` also work. If the same setting appears
+under both names, the values must agree. Unknown keys under `agentcache.mori` fail at startup.
+
+MORI fills omitted options and rejects explicit conflicts before starting the server.
+Values supplied through vLLM's `--config` file follow the same rules.
+
+- Prefix caching and prompt token details default to enabled.
+  `--no-enable-prefix-caching` and `--no-enable-prompt-tokens-details` are rejected.
+- `--kv-transfer-config` defaults to `MoriCPUOffloadConnector`, `kv_role=kv_both`,
+  and module path `agentinfer.agentcache.mori.engine.connector`. If you explicitly name
+  the connector, vLLM also requires `kv_role=kv_both` in that JSON. If your command
+  names `SimpleCPUOffloadConnector`, change it to `MoriCPUOffloadConnector`.
+  A different connector, role, or module path is rejected.
+- To tune host offload, you can pass only the extras, for example
+  `--kv-transfer-config '{"kv_connector_extra_config":{"cpu_bytes_to_use":1073741824}}'`.
+  The vLLM 0.31.0 default budget is 8 GiB. The extras must use `kv_offload_backend=cpu`
+  and `lazy_offload=false` if set. Use these extras for MORI in place of
+  `--kv-offloading-size` and `--kv-offloading-backend`.
+- AgentInfer selects the scheduler class. An explicit `--scheduler-cls` conflicts
+  with `--agentinfer`. If you list `MoriSchedulingMiddleware` explicitly, list it
+  once as the last middleware. The profile appends it when omitted.
+
+Layerwise H2D is enabled through the connector extra `mori_layerwise_loads`.
+To also select separate prefill and decode attention backends, explicitly pass
+`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker`.
+Update any saved launch command that uses the worker's earlier module path.
+
 ## Send and release a Program
 
 ```bash
@@ -44,16 +87,7 @@ Include the same Program ID across turns. When the service has an API key, inclu
 `Authorization: Bearer …` header on both endpoints. `released: true` acknowledges release for this generation.
 A later Chat using the same ID starts a new generation. `GET /programs` shows live scheduling states,
 `GET /agentinfer/mori/metrics` reports effective capacities, and `GET /agentinfer/mori/cache` shows
-per-generation page ownership. The Program timer defaults to five seconds and is configured through
-`--additional-config '{"agentcache":{"mori":{"interval_seconds":5}}}'`.
-
-For SGLang text-template parity use `agentcache.mori.sglang_text_chat`. Set
-`agentcache.mori.sglang_unseeded_chat` to also discard per-request seeds and select joint sampling.
-Override the FlashInfer filter independently with `agentcache.mori.joint_flashinfer_sampling`.
-Layerwise H2D uses the connector's `mori_layerwise_loads` setting. To also select separate
-prefill and decode attention backends, explicitly pass
-`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker`.
-Update any saved launch command that uses the worker's earlier module path.
+per-generation page ownership.
 
 ## Program admission and release
 
