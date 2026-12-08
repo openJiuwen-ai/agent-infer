@@ -10,12 +10,13 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 
 import httpx
 
 from agentinfer.scheduling.identity import AgentIdentity, encode_agent_identity
 
-from ..request_proxy.observers import _normalize_usage
+from ..request_proxy.observers import FirstOutputTiming, _normalize_usage, anthropic_has_output, openai_has_output
 from ..request_proxy.request_trace import RequestFact, RequestTraceWriter
 from .config import ReplayBenchConfig
 from .observation import ReplayObserver, emit
@@ -137,7 +138,13 @@ class ReplayTransport:
         started_clock = time.monotonic()
         status_code: int | None = None
         error: str | None = None
-        ttft: float | None = None
+        timing = FirstOutputTiming(started_clock, time.monotonic)
+        if prompt.token_ids is not None:
+            has_output = partial(openai_has_output, completion=True)
+        elif self.config.backend.endpoint == "/v1/messages":
+            has_output = anthropic_has_output
+        else:
+            has_output = openai_has_output
         usage: dict[str, int] = {}
         content: list[str] = []
         reasoning: list[str] | None = (
@@ -193,9 +200,11 @@ class ReplayTransport:
                                         saw_token_ids = True
                         reasoning_size = len(reasoning) if reasoning is not None else 0
                         delta = self._observe(payload, usage, reasoning, completion=prompt.token_ids is not None)
-                        if delta or (reasoning is not None and len(reasoning) > reasoning_size) or generated_ids:
-                            if ttft is None:
-                                ttft = time.monotonic() - started_clock
+                        legacy = bool(delta or generated_ids) or (
+                            reasoning is not None and len(reasoning) > reasoning_size
+                        )
+                        any_output = timing.ttft_seconds is None and (bool(generated_ids) or has_output(payload))
+                        timing.observe(legacy, any_output)
                         if delta:
                             content.append(delta)
         except (httpx.HTTPError, ValueError) as exc:
@@ -258,7 +267,8 @@ class ReplayTransport:
                 status="success" if success else "error",
                 status_code=status_code,
                 latency_seconds=finished_clock - started_clock,
-                ttft_seconds=ttft,
+                ttft_content_seconds=timing.ttft_content_seconds,
+                ttft_seconds=timing.ttft_seconds,
                 input_tokens=usage.get("input_tokens"),
                 output_tokens=usage.get("output_tokens"),
                 cache_creation_tokens=usage.get("cache_creation_input_tokens"),

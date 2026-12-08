@@ -8,7 +8,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from pydantic import TypeAdapter
 
@@ -27,7 +27,7 @@ class TraceHealth:
 class RequestFact:
     """Store one immutable request observation from the transparent proxy."""
 
-    schema_version: str
+    schema_version: Literal["1"]
     run_id: str
     request_id: str
     session_id: str | None
@@ -38,7 +38,7 @@ class RequestFact:
     status: str
     status_code: int | None
     latency_seconds: float
-    ttft_seconds: float | None
+    ttft_content_seconds: float | None
     input_tokens: int | None
     output_tokens: int | None
     cache_creation_tokens: int | None
@@ -46,6 +46,7 @@ class RequestFact:
     upstream: str
     error: str | None
     request_purpose: str | None = None
+    ttft_seconds: float | None = None
 
 
 _REQUEST_FACT_ADAPTER = TypeAdapter(RequestFact)

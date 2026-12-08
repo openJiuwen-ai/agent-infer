@@ -6,12 +6,14 @@ import gzip
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
-from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
+from agentinfer.agentbench.benchkit.metrics.request import request_tpot
+from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter, load_request_facts
 from agentinfer.agentbench.request_proxy.server import (
     RequestProxyLaunchConfig,
     RequestProxyServer,
@@ -197,6 +199,7 @@ def test_nonstream_preserves_protocol_and_selects_upstream_authentication(tmp_pa
         trace = (tmp_path / "requests.jsonl").read_text()
         assert "configured-upstream-key" not in trace
         row = json.loads(trace)
+        assert row["ttft_seconds"] is None and row["ttft_content_seconds"] is None
         assert (row["actor_id"], row["actor_role"], row["input_tokens"], row["status_code"]) == (
             "a1",
             "subagent",
@@ -469,41 +472,99 @@ def test_invalid_compressed_payload_remains_transparent(tmp_path: Path):
     asyncio.run(run())
 
 
-def test_ttft_waits_for_content_delta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(
+    ("endpoint", "events", "expected_ttft", "expected_content"),
+    [
+        (
+            "/v1/chat/completions",
+            [
+                (0.10, {"role": "assistant", "content": ""}),
+                (0.18, {"tool_calls": [{"id": "call-1", "type": "function"}]}),
+                (0.24, {"tool_calls": [{"function": {"name": "search"}}]}),
+                (0.31, {"tool_calls": [{"function": {"arguments": '{"query":"abc"}'}}]}),
+            ],
+            0.24,
+            None,
+        ),
+        ("/v1/chat/completions", [(0.15, {"reasoning_content": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
+        ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
+        ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"})], 0.15, None),
+        ("/v1/chat/completions", [(0.25, {"content": "text"})], 0.25, 0.25),
+        ("/v1/chat/completions", [(0.20, {"tool_calls": [{"function": {"arguments": "{"}}]})], 0.20, None),
+        (
+            "/v1/messages",
+            [
+                (0.18, {"type": "content_block_start", "content_block": {"type": "tool_use", "input": {}, "id": "x"}}),
+                (0.24, {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "search"}}),
+                (0.31, {"type": "content_block_delta", "delta": {"partial_json": "{"}}),
+            ],
+            0.24,
+            0.31,
+        ),
+        (
+            "/v1/messages",
+            [
+                (0.10, {"type": "content_block_delta", "delta": {"text": ""}}),
+                (0.30, {"type": "content_block_delta", "delta": {"thinking": "reason"}}),
+            ],
+            0.30,
+            0.10,
+        ),
+    ],
+)
+def test_first_output_and_content_timing(tmp_path, monkeypatch, endpoint, events, expected_ttft, expected_content):
+    now = 0.0
+    monkeypatch.setattr("agentinfer.agentbench.request_proxy.server.time", SimpleNamespace(monotonic=lambda: now))
+
+    class TimedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal now
+            if endpoint == "/v1/messages":
+                now = 0.02
+                yield (
+                    b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n'
+                    b'event: ping\ndata: {"type":"ping"}\n\n'
+                    b"data: not-json\n\n"
+                )
+            for timestamp, event in events:
+                if endpoint == "/v1/chat/completions":
+                    event = {"choices": [{"delta": event}]}
+                frame = f"data: {json.dumps(event)}\n\n".encode()
+                now = timestamp - 0.01
+                yield frame[:-1]
+                now = timestamp
+                yield frame[-1:]
+            now = 1.10
+            if endpoint == "/v1/chat/completions":
+                yield b'data: {"usage":{"prompt_tokens":123,"completion_tokens":11,"completion_tokens_details":{"reasoning_tokens":3}}}\n\n'
+            else:
+                yield b'data: {"type":"message_delta","usage":{"output_tokens":11}}\n\n'
+            now = 1.20
+
     async def run():
-        observed_times = iter((10.0, 10.1))
-        clock = type("Clock", (), {"monotonic": staticmethod(lambda: next(observed_times, 10.2))})()
-        monkeypatch.setattr("agentinfer.agentbench.request_proxy.server.time", clock)
-        chunks = [
-            b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
-            b'event: ping\ndata: {"type":"ping"}\n\n',
-            b"data: not-json\n\n",
-            b'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"text":"x"}}\n\n',
-        ]
-
-        class ChunkStream(httpx.AsyncByteStream):
-            async def __aiter__(self):
-                for chunk in chunks:
-                    yield chunk
-
         writer = RequestTraceWriter(tmp_path / "requests.jsonl")
-        server = RequestProxyServer("http://router", "run", writer, 10, "token", "/v1/messages")
+        server = RequestProxyServer("http://router", "run", writer, 10, "token", endpoint)
+        await server.client.aclose()
         server.client = httpx.AsyncClient(
             transport=httpx.MockTransport(
-                lambda _request: httpx.Response(
-                    200, headers={"content-type": "text/event-stream"}, stream=ChunkStream()
-                )
+                lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=TimedStream())
             )
         )
         await writer.start()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
-            await client.post("/v1/messages", content=b"{}")
+            await client.post(endpoint, json={"messages": [{"role": "tool", "content": "previous search result"}]})
         await server.close()
 
-        row = json.loads((tmp_path / "requests.jsonl").read_text())
-        assert row["ttft_seconds"] == pytest.approx(0.1)
-
     asyncio.run(run())
+    (fact,) = load_request_facts(tmp_path / "requests.jsonl")
+    assert fact.schema_version == "1" and fact.output_tokens == 11
+    assert fact.ttft_seconds == pytest.approx(expected_ttft)
+    assert fact.ttft_content_seconds == expected_content
+    assert request_tpot(fact)[0] == pytest.approx((1.20 - expected_ttft) / 10)
+    if expected_content is None:
+        assert request_tpot(fact, content=True) == (None, "missing_ttft_content")
+    else:
+        assert request_tpot(fact, content=True)[0] == pytest.approx((1.20 - expected_content) / 10)
 
 
 def test_usage_null_does_not_change_upstream_response(tmp_path: Path):
@@ -563,6 +624,7 @@ def test_streaming_bytes_headers_status_and_sse_usage_are_preserved(tmp_path: Pa
             row["cached_tokens"],
         ) == (7, 5, 2, 3)
         assert row["ttft_seconds"] is not None
+        assert row["ttft_content_seconds"] == row["ttft_seconds"]
 
     asyncio.run(run())
 
@@ -760,6 +822,7 @@ def test_stream_read_failure_records_error_and_releases_shutdown(tmp_path: Path)
         class FailingStream(httpx.AsyncByteStream):
             async def __aiter__(self):
                 stream_entered.set()
+                yield b'data: {"type":"content_block_delta","delta":{"text":"partial"}}\n\n'
                 await fail_stream.wait()
                 raise httpx.ReadError("stream exploded")
                 yield b""  # pragma: no cover
@@ -793,6 +856,7 @@ def test_stream_read_failure_records_error_and_releases_shutdown(tmp_path: Path)
         assert row["status"] == "error"
         assert row["status_code"] == 200
         assert row["error"] == "ReadError: stream exploded"
+        assert row["ttft_seconds"] is not None
 
     asyncio.run(run())
 
