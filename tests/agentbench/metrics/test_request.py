@@ -17,7 +17,7 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 
 def _fact(**changes: object) -> RequestFact:
     fact = RequestFact(
-        schema_version="2",
+        schema_version="1",
         run_id="run",
         request_id="r1",
         session_id="session-a",
@@ -58,6 +58,7 @@ def test_aggregate_request_metrics_counts_status_tokens_and_percentiles() -> Non
                 status="error",
                 status_code=500,
                 latency_seconds=2.0,
+                ttft_content_seconds=1.8,
                 input_tokens=100,
                 output_tokens=100,
                 cache_creation_tokens=100,

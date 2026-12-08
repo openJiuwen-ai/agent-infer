@@ -297,13 +297,10 @@ def _aggregate_sample_rows(
     facts = agent.facts if agent else session.facts
     successful = tuple(fact for fact in facts if fact.status == "success")
     latency = latency_stats([fact.latency_seconds for fact in successful])
-    content_ttft = latency_stats(
-        [fact.ttft_content_seconds for fact in successful if fact.ttft_content_seconds is not None]
-    )
     gaps = agent.inter_request_gap_seconds if agent else session.inter_request_gap_seconds
     timing_distributions = (
         ("latency_seconds", latency, "seconds"),
-        ("ttft_content_seconds", content_ttft, "seconds"),
+        ("ttft_content_seconds", metrics.ttft_content_seconds, "seconds"),
         ("tpot_content_seconds", metrics.tpot_content_seconds, "seconds_per_token"),
         ("ttft_seconds", metrics.ttft_seconds, "seconds"),
         ("tpot_seconds", metrics.tpot_seconds, "seconds_per_token"),
@@ -403,7 +400,7 @@ def _sample_row(
     task = session.task if session else None
     available = value is not None
     return {
-        "schema_version": "2",
+        "schema_version": "1",
         "run_id": run_id,
         "level": level,
         "metric": metric,

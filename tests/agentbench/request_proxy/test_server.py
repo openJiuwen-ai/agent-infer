@@ -487,6 +487,8 @@ def test_invalid_compressed_payload_remains_transparent(tmp_path: Path):
             None,
         ),
         ("/v1/chat/completions", [(0.15, {"reasoning_content": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
+        ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
+        ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"})], 0.15, None),
         ("/v1/chat/completions", [(0.25, {"content": "text"})], 0.25, 0.25),
         ("/v1/chat/completions", [(0.20, {"tool_calls": [{"function": {"arguments": "{"}}]})], 0.20, None),
         (
@@ -555,7 +557,7 @@ def test_first_output_and_content_timing(tmp_path, monkeypatch, endpoint, events
 
     asyncio.run(run())
     (fact,) = load_request_facts(tmp_path / "requests.jsonl")
-    assert fact.schema_version == "2" and fact.output_tokens == 11
+    assert fact.schema_version == "1" and fact.output_tokens == 11
     assert fact.ttft_seconds == pytest.approx(expected_ttft)
     assert fact.ttft_content_seconds == expected_content
     assert request_tpot(fact)[0] == pytest.approx((1.20 - expected_ttft) / 10)

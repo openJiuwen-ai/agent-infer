@@ -30,7 +30,7 @@ def _fact(
     cache_creation_tokens: int | None = None,
 ) -> RequestFact:
     return RequestFact(
-        "2",
+        "1",
         run_id,
         request_id,
         session_id,
@@ -217,7 +217,7 @@ def test_main_writes_deterministic_csvs(tmp_path: Path) -> None:
     assert all(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for path in (first / "plots").iterdir())
 
 
-def test_timing_reports_keep_v1_content_and_v2_coverage_distinct(tmp_path: Path) -> None:
+def test_timing_reports_keep_content_and_first_output_coverage_distinct(tmp_path: Path) -> None:
     tool = replace(_fact("tool"), ttft_content_seconds=None, ttft_seconds=0.24, latency_seconds=1.2, output_tokens=11)
     run_dir = _write_run(
         tmp_path,
@@ -225,13 +225,10 @@ def test_timing_reports_keep_v1_content_and_v2_coverage_distinct(tmp_path: Path)
             tool,
             replace(tool, request_id="no-usage", output_tokens=None),
             replace(tool, request_id="single", ttft_content_seconds=0.5, output_tokens=1),
-            replace(tool, request_id="failed", status="error"),
+            replace(tool, request_id="failed", status="error", ttft_content_seconds=1.1),
+            _fact("content-only"),
         ],
     )
-    v1 = asdict(_fact("legacy"))
-    v1.update(schema_version="1", ttft_seconds=v1.pop("ttft_content_seconds"))
-    with (run_dir / "requests.jsonl").open("a") as trace:
-        trace.write(json.dumps(v1) + "\n")
     paths = write_analysis_artifacts([run_dir], tmp_path / "reports", plots=False)
     for level in ("sessions", "agents"):
         with paths[level].open() as f:
@@ -242,18 +239,24 @@ def test_timing_reports_keep_v1_content_and_v2_coverage_distinct(tmp_path: Path)
         assert float(row["tpot_content_seconds_p99"]) == 0.5
         assert float(row["tpot_seconds_p99"]) == pytest.approx(0.096)
     with paths["distribution_samples"].open() as f:
-        samples = {(r["request_id"], r["metric"]): r for r in csv.DictReader(f) if r["level"] == "request"}
+        rows = list(csv.DictReader(f))
+    assert {r["level"]: float(r["value"]) for r in rows if r["metric"] == "request_ttft_content_seconds_mean"} == {
+        "session": 0.5,
+        "agent": 0.5,
+    }
+    samples = {(r["request_id"], r["metric"]): r for r in rows if r["level"] == "request"}
     for key, reason in {
-        ("legacy", "ttft_seconds"): "missing_ttft",
+        ("content-only", "ttft_seconds"): "missing_ttft",
         ("tool", "ttft_content_seconds"): "missing_ttft_content",
         ("failed", "ttft_seconds"): "request_failed",
+        ("failed", "ttft_content_seconds"): "request_failed",
         ("single", "tpot_seconds"): "output_tokens_le_1",
         ("single", "tpot_content_seconds"): "output_tokens_le_1",
         ("no-usage", "tpot_seconds"): "missing_output_tokens",
     }.items():
         row = samples[key]
         assert (row["value"], row["value_status"], row["exclusion_reason"]) == ("null", "unavailable", reason)
-    assert samples["tool", "ttft_seconds"]["schema_version"] == "2"
+    assert samples["tool", "ttft_seconds"]["schema_version"] == "1"
     assert samples["no-usage", "ttft_seconds"]["value_status"] == "valid"
 
 

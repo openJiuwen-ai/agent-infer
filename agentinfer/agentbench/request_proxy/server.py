@@ -298,7 +298,7 @@ class RequestProxyServer:
     ) -> None:
         self.writer.submit(
             RequestFact(
-                schema_version="2",
+                schema_version="1",
                 run_id=self.run_id,
                 request_id=request_id,
                 session_id=identity.session_id,

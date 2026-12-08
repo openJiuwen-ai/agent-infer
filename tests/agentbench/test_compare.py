@@ -125,27 +125,16 @@ def test_compare_finalized_artifacts_and_router_schema(tmp_path: Path) -> None:
     }
 
 
-def test_compare_distinguishes_historical_and_current_timings_in_v1_summaries(tmp_path: Path) -> None:
-    baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
-    for run in (baseline, candidate):
-        write_run(run)
-    path = baseline / "summary.json"
-    historical = json.loads(path.read_bytes())
-    assert historical["schema_version"] == "1"
-    counts = historical["requests"]
-    counts["ttft_seconds"] = counts.pop("ttft_content_seconds")
-    for key in ("tpot_content_seconds", "tpot_seconds", "ttft_valid_requests", "tpot_valid_requests"):
-        del counts[key]
-    path.write_text(json.dumps(historical))
+def test_compare_rejects_ambiguous_content_timing(tmp_path: Path) -> None:
+    run = tmp_path / "baseline"
+    write_run(run)
+    path = run / "summary.json"
+    summary = json.loads(path.read_bytes())
+    del summary["requests"]["ttft_content_seconds"]
+    path.write_text(json.dumps(summary))
 
-    metrics = json.loads(compare(baseline, candidate, as_json=True))["metrics"]
-    assert metrics["ttft_content_mean_seconds"]["baseline"] == metrics["ttft_content_mean_seconds"]["candidate"] == 0.2
-    assert metrics["ttft_mean_seconds"]["baseline"] is None
-    assert metrics["ttft_mean_seconds"]["candidate"] == 0.1
-    assert metrics["tpot_mean_seconds"]["baseline"] is None
-    assert metrics["tpot_mean_seconds"]["candidate"] == 0.3
-    assert metrics["ttft_valid_requests"]["baseline"] is None
-    assert metrics["ttft_valid_requests"]["candidate"] == 2
+    with pytest.raises(ValueError, match="finalized schemas"):
+        load_summary(run)
 
 
 @pytest.mark.parametrize(

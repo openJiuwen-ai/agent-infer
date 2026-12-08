@@ -16,7 +16,7 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 
 def fact(request_id: str = "r1") -> RequestFact:
     return RequestFact(
-        schema_version="2",
+        schema_version="1",
         run_id="run",
         request_id=request_id,
         session_id="session",
@@ -28,6 +28,7 @@ def fact(request_id: str = "r1") -> RequestFact:
         status_code=200,
         latency_seconds=1.0,
         ttft_content_seconds=0.1,
+        ttft_seconds=0.05,
         input_tokens=4,
         output_tokens=2,
         cache_creation_tokens=1,
