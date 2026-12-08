@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 
 from .common import atomic_write_csv
-from .metrics.request import normalize_summary_timings
 
 
 def combine_summaries(run_dirs: list[Path], *, output: Path, figures_dir: Path | None = None) -> None:
@@ -33,11 +32,11 @@ def combine_summaries(run_dirs: list[Path], *, output: Path, figures_dir: Path |
         }
         for metric in metrics
     ]
-    atomic_write_csv(output, rows, ["metric", *run_ids])
     if distribution is not None:
         from .distribution_plot import write_distribution_plots_from_rows
 
         write_distribution_plots_from_rows(distribution, figures_dir)
+    atomic_write_csv(output, rows, ["metric", *run_ids])
 
 
 def _load_distributions(run_dirs: list[Path], run_ids: list[str]) -> list[dict[str, str]]:
@@ -50,7 +49,6 @@ def _load_distributions(run_dirs: list[Path], run_ids: list[str]) -> list[dict[s
             columns = reader.fieldnames
             if not columns or "run_id" not in columns:
                 raise ValueError(f"distribution samples missing run_id column: {path}")
-            columns = [name for name in columns if name != "schema_version"]
             if expected_columns is None:
                 expected_columns = columns
             elif columns != expected_columns:
@@ -66,7 +64,11 @@ def _load_record(run_dir: Path) -> tuple[str, dict[str, object]]:
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     if not isinstance(summary, dict):
         raise ValueError(f"summary must be a JSON object: {summary_path}")
-    normalize_summary_timings(summary)
+    if summary.get("schema_version", "1") != "1":
+        raise ValueError(f"unsupported summary schema_version in {summary_path}")
+    requests = summary.get("requests")
+    if isinstance(requests, dict) and "ttft_seconds" in requests and "ttft_content_seconds" not in requests:
+        raise ValueError(f"missing requests.ttft_content_seconds in {summary_path}")
     return str(run_dir), summary
 
 

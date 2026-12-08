@@ -256,7 +256,7 @@ class ReplayTransport:
             raise RuntimeError("Replay transport cannot record a measured request without a trace writer")
         self.writer.submit(
             RequestFact(
-                schema_version="2",
+                schema_version="1",
                 run_id=self.run_id,
                 request_id=node.runtime_request_id,
                 session_id=task.runtime_session_id,

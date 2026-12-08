@@ -9,7 +9,7 @@ from numpy import quantile
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
-from ...request_proxy.request_trace import RequestFact, upgrade_v1_request_timings
+from ...request_proxy.request_trace import RequestFact
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -39,7 +39,6 @@ class RequestMetrics:
     tpot_content_seconds: LatencyStats = LatencyStats(None, None, None, None)
     ttft_seconds: LatencyStats = LatencyStats(None, None, None, None)
     tpot_seconds: LatencyStats = LatencyStats(None, None, None, None)
-    # Historical summaries did not measure coverage. New runs use requests as the denominator.
     ttft_valid_requests: int | None = None
     tpot_valid_requests: int | None = None
 
@@ -51,19 +50,6 @@ class ObservedTopology:
     session_id: str
     agent_ids: tuple[str, ...]
     agent_roles: dict[str, str]
-
-
-def normalize_summary_timings(summary: dict) -> None:
-    """Disambiguate old and current request metrics within the v1 run summary."""
-    requests = summary.get("requests")
-    if not isinstance(requests, dict):
-        return
-    if "ttft_content_seconds" in requests:
-        # Early builds of the dual-timing collector wrote the same fields as v2.
-        if summary.get("schema_version") == "2":
-            summary["schema_version"] = "1"
-    elif summary.get("schema_version") == "1":
-        upgrade_v1_request_timings(requests)
 
 
 def latency_stats(values: list[float]) -> LatencyStats:
@@ -122,7 +108,7 @@ def aggregate_request_metrics(facts: Iterable[RequestFact]) -> RequestMetrics:
         cached,
         cached / eligible_input if cache_creation is not None and cached is not None and eligible_input else None,
         latency_stats([row.latency_seconds for row in rows]),
-        latency_stats([row.ttft_content_seconds for row in rows if row.ttft_content_seconds is not None]),
+        latency_stats([row.ttft_content_seconds for row in success if row.ttft_content_seconds is not None]),
         tpot_content_seconds=latency_stats(content_tpot),
         ttft_seconds=latency_stats(ttft),
         tpot_seconds=latency_stats(tpot),

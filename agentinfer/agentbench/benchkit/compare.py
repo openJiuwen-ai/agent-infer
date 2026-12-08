@@ -14,7 +14,6 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from .artifacts import RunManifest, RunSummary
-from .metrics.request import normalize_summary_timings
 from .metrics.vllm import parse_prometheus
 
 _T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
@@ -93,7 +92,6 @@ def _load_run(run_dir: Path) -> tuple[dict[str, Any], RunManifest]:
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas") from exc
     if not isinstance(summary_data, dict):
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas")
-    normalize_summary_timings(summary_data)
     if manifest.status == "running":
         raise ValueError(f"run in {run_dir} is still running; compare requires finalized artifacts")
     if manifest.finished_at is None:

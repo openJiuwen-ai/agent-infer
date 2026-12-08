@@ -53,7 +53,7 @@ def openai_has_output(payload: dict, *, completion: bool = False) -> bool:
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
-        if _has_text(delta, "content", "reasoning_content"):
+        if _has_text(delta, "content", "reasoning", "reasoning_content"):
             return True
         calls = delta.get("tool_calls")
         if isinstance(calls, list):

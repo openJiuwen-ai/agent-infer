@@ -15,7 +15,7 @@ import vllm
 from vllm.v1.core.sched import output, scheduler
 from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
 
-from agentinfer.agentcache.mori.vllm_compat import (
+from agentinfer.agentcache.mori.engine.vllm_compat import (
     MoriVllmABIError,
     mori_gpu_constructors,
     require_mori_engine_abi,
@@ -72,8 +72,8 @@ def test_retired_eviction_copy_requires_native_local_fences(monkeypatch, missing
     from vllm.v1.simple_kv_offload.worker import SimpleCPUOffloadWorker
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-    from agentinfer.agentcache.mori.vllm_compat import install_mori_inline_eviction_writeback
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_inline_eviction_writeback
 
     monkeypatch.setattr(EngineCore, "_initialize_effective_attention_block_size", lambda _: None)
     install_mori_inline_eviction_writeback()

@@ -20,8 +20,8 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-from agentinfer.agentcache.mori.scheduler import PrefillBatch
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -202,7 +202,7 @@ def test_lpm_order_persists_when_preselection_admits_nothing(cache, step_without
 def test_full_prefill_batch_retries_after_a_running_request_leaves(
     cache, monkeypatch, step_without_worker, commit_decode
 ):
-    from agentinfer.agentcache.mori.schedule_batch import ScheduleBatch
+    from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
 
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
@@ -301,7 +301,7 @@ def test_prefill_retouches_prefixes_in_ranked_order(cache):
 
 @pytest.mark.parametrize("failed", [False, True])
 def test_waiter_restores_dram_when_prior_chunk_exhausts_prefill_budget(cache, native_load, monkeypatch, failed):
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     offload, host = native_load
     (ancestor,) = insert(cache, (1,))
@@ -564,8 +564,8 @@ def test_decode_advances_only_private_peers_until_native_fence_retires(text_sche
     import torch
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
 
-    from agentinfer.agentcache.mori.hiradix import HiRadix
-    from agentinfer.agentcache.mori.vllm_compat import mori_block_pool_constructor
+    from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_block_pool_constructor
 
     spec = FullAttentionSpec(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
     config = KVCacheConfig(16, [], [KVCacheGroupSpec(["layer"], spec)])

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from httpx._decoders import LineDecoder
 
-from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
+from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddleware
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

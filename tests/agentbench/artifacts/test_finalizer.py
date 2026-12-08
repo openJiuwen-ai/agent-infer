@@ -24,7 +24,7 @@ def _manifest(run_id: str):
 def _facts(session_id: str = "s0") -> list[RequestFact]:
     return [
         RequestFact(
-            "2",
+            "1",
             "run",
             "r0",
             session_id,

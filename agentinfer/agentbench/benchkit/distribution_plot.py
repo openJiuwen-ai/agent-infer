@@ -26,6 +26,7 @@ _TEXT_COLOR = "#263746"
 _GRID_COLOR = "#D7E0E8"
 
 _REQUIRED_COLUMNS = {
+    "schema_version",
     "run_id",
     "level",
     "metric",
@@ -46,7 +47,6 @@ def write_distribution_plots_from_rows(rows: list[dict[str, str]], output_dir: P
     """Render the distribution summary from validated sample rows."""
 
     _validate_samples(rows)
-    rows = [_normalize_sample(row) for row in rows]
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_summary(rows, output_dir / "distribution_summary.png")
     _write_task_request_breakdown(rows, output_dir / "task_request_breakdown.png")
@@ -63,24 +63,13 @@ def _load_samples(path: Path) -> list[dict[str, str]]:
 
 def _validate_samples(rows: list[dict[str, str]]) -> None:
     for row in rows:
+        if row.get("schema_version") != "1":
+            raise ValueError(f"expected distribution sample schema_version '1', got {row.get('schema_version')!r}")
         if row["value_status"] == "valid":
             try:
                 float(row["value"])
             except ValueError as exc:
                 raise ValueError(f"invalid distribution value: {row['value']}") from exc
-
-
-def _normalize_sample(row: dict[str, str]) -> dict[str, str]:
-    version = row.get("schema_version", "1")
-    if version == "2":
-        return row
-    if version != "1":
-        raise ValueError(f"unsupported distribution sample version: {version}")
-    metric = row["metric"]
-    for prefix in ("ttft", "tpot"):
-        metric = metric.replace(f"{prefix}_seconds", f"{prefix}_content_seconds")
-        metric = metric.replace(f"{prefix}_any_output_", f"{prefix}_")
-    return {**row, "metric": metric, "schema_version": "2"}
 
 
 def _values(rows: list[dict[str, str]], level: str, metric: str) -> dict[str, list[float]]:
@@ -403,7 +392,7 @@ def _write_summary(rows: list[dict[str, str]], path: Path) -> None:
         "Per-agent latency P50 by role",
         "seconds",
     )
-    for row, suffix, label in ((1, "", ""), (2, "_content", "content ")):
+    for row, suffix, label in ((1, "", "first-output "), (2, "_content", "legacy content ")):
         _plot_probability_histogram(
             axes[row, 0], _values(rows, "request", f"ttft{suffix}_seconds"), f"Request {label}TTFT", "seconds"
         )
@@ -417,6 +406,12 @@ def _write_summary(rows: list[dict[str, str]], path: Path) -> None:
             "seconds",
         )
     figure.suptitle("AgentInfer distribution summary", fontsize=16, color=_TEXT_COLOR, fontweight="bold")
+    figure.supxlabel(
+        "Legacy content timing depends on the collector. The Anthropic proxy records its first content-block delta, "
+        "which can be empty and precede the first output.",
+        fontsize=10,
+        color=_TEXT_COLOR,
+    )
     _save(figure, path)
 
 

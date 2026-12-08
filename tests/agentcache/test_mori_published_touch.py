@@ -12,7 +12,7 @@ if find_spec("vllm") is None:
     pytest.skip("requires the optional vLLM engine", allow_module_level=True)
 
 
-from agentinfer.agentcache.mori.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
 from agentinfer.scheduling.domain import ProgramRef
 from tests.helpers.marks import test_marks
 
@@ -124,7 +124,7 @@ def test_touch_matches_full_lookup_and_victim_order(for_lpm):
 
 
 def test_lpm_skips_cache_disabled_waiter_and_counts_last_prompt_token():
-    from agentinfer.agentcache.mori.scheduler import MoriScheduler
+    from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler
 
     tree, visits = build_tree(("device", "device", "device"))
     owner = MoriScheduler.__new__(MoriScheduler)
