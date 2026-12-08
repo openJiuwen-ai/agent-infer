@@ -545,3 +545,42 @@ def test_jsonl_status_tracker_handles_lines_split_across_chunks() -> None:
     tracker.finish()
 
     assert tracker.classify(0) is None
+
+
+@pytest.mark.parametrize("profile_name", ["agent.code.normal", "team.code.normal"])
+@pytest.mark.parametrize("context_window", [65536, 262144])
+def test_runner_forwards_context_window_to_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile_name: str, context_window: int
+) -> None:
+    from agentinfer.agentbench.agents.jiuwenswarm import runner
+
+    captured: dict[str, object] = {}
+
+    class StubInstance:
+        gateway_url = "ws://127.0.0.1:21003/tui"
+        environment: dict[str, str] = {}
+
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+    async def fake_exec(*_args: object, **_kwargs: object) -> object:
+        return type("Proc", (), {"returncode": 0})()
+
+    async def fake_comm(*_args: object, **_kwargs: object) -> tuple[bytes, bytes, bool, None]:
+        return _event("chat.final", {"event_type": "chat.final"}), b"", False, None
+
+    monkeypatch.setattr(runner, "JiuwenInstance", StubInstance)
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(runner, "_communicate_with_timeout", fake_comm)
+    monkeypatch.setattr(runner, "export_patch", lambda _ws: "")
+
+    request = replace(_request(tmp_path), profile_name=profile_name, context_window=context_window)
+    result = asyncio.run(runner.run_jiuwenswarm(request))
+    assert result.outcome is AgentRunOutcome.COMPLETED
+    assert captured["context_window"] == context_window

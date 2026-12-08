@@ -11,7 +11,7 @@ from harbor.agents.base import BaseAgent
 from harbor.agents.options import AgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .jiuwenswarm_runtime import OPENJIUWEN_VERSION, REMOTE_RUNTIME, RUNTIME_IMPORT_CHECK, WORKSWARM_VERSION
 
@@ -25,9 +25,17 @@ class JiuwenHarborOptions(AgentOptions):
     host_runtime: str
     timeout_seconds: int = Field(default=28800, ge=1)
     prompt_delivery_timeout_seconds: int = Field(default=30, ge=1)
+    context_window: int | None = Field(default=None, ge=1)
     max_subagents: int = Field(default=1, ge=1)
     max_concurrent_subagents: int = Field(default=1, ge=1)
     version: str = WORKSWARM_VERSION
+
+    @field_validator("context_window", mode="before")
+    @classmethod
+    def _reject_bool_context_window(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("context_window must be a positive integer")
+        return value
 
 
 class JiuwenHarborAgent(BaseAgent):
@@ -57,7 +65,7 @@ class JiuwenHarborAgent(BaseAgent):
         # runtime's dependencies and load the current launch code.
         relative = "agentinfer/agentbench/agents/jiuwenswarm"
         source = Path(__file__).resolve().parents[3] / relative
-        for name in ("runner.py", "terminalbench_entry.py"):
+        for name in ("instance.py", "runner.py", "terminalbench_entry.py"):
             await environment.upload_file(
                 source / name, f"{REMOTE_RUNTIME}/python/lib/python3.12/site-packages/{relative}/{name}"
             )
@@ -90,6 +98,8 @@ class JiuwenHarborAgent(BaseAgent):
             "max_subagents": self.options.max_subagents,
             "max_concurrent_subagents": self.options.max_concurrent_subagents,
         }
+        if self.options.context_window is not None:
+            config["context_window"] = self.options.context_window
         prompt = (
             "Solve this Terminal-Bench task in the provided container environment. "
             "Do not ask the user questions or request interactive approvals. "
