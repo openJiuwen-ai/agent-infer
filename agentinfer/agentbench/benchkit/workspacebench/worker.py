@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Run an official Workspace-Bench case with JiuwenSwarm on the host."""
+"""Run an official Workspace-Bench case with the selected host agent."""
 
 import asyncio
 import json
@@ -20,7 +20,7 @@ from xml.etree import ElementTree
 
 from ...agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
 from ..dataset import Task
-from .trace import jiuwen_trace
+from .trace import dsh_trace, jiuwen_trace
 
 _SINGLE_CELL_DIMENSION = re.compile(rb"""<(?:[\w.-]+:)?dimension\b[^>]*\bref=["'](?P<ref>A1(?::A1)?)["'][^>]*>""")
 _SPREADSHEET_CELL = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c"
@@ -125,7 +125,7 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
     chinese = meta.get("language") == "cn"
     if chinese:
         instructions = (
-            "可直接调用 glob、bash、read_file 和 write_file。先用相对路径找到任务的原始输入并核对数据。"
+            "请使用文件和 shell 工具，先用相对路径找到任务的原始输入并核对数据。"
             f"必须实际生成这些交付文件：{targets}。完成前用工具检查每个文件存在且非空。"
         )
         if word and word_tools:
@@ -136,7 +136,7 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
             )
     else:
         instructions = (
-            "Call glob, bash, read_file, and write_file directly. Locate the original task inputs with relative paths "
+            "Use the file and shell tools. Locate the original task inputs with relative paths "
             f"and check their data. Create these deliverables: {targets}. Before finishing, verify every file exists "
             "and is nonempty."
         )
@@ -161,8 +161,6 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
 def run_case(payload: dict, destination: Path, standard: Path) -> None:
     import agent_runner
 
-    from ...agents.jiuwenswarm.runner import run_jiuwenswarm
-
     options = payload["agent"]
     meta = payload["task"]
     session = payload["session_id"]
@@ -170,11 +168,33 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
     sandbox_python = Path(payload["sandbox_python"])
     spreadsheets = payload.get("input_spreadsheets", [])
 
+    def attempt(request: AgentRunRequest, prompt: str):
+        if request.agent_type == "dsh":
+            from ...agents.dsh.runner import run_dsh
+
+            result = asyncio.run(run_dsh(request, workspace_prompt=prompt, collect_patch=False))
+            _validate_workspace_links(request.workspace)
+            trace = dsh_trace(request.artifact_dir)
+            trace["autoPlanApprovals"] = result.auto_plan_approvals
+        else:
+            from ...agents.jiuwenswarm.runner import run_jiuwenswarm
+
+            result = asyncio.run(
+                run_jiuwenswarm(request, workspace_prompt=prompt, sandbox_python=sandbox_python, collect_patch=False)
+            )
+            _validate_workspace_links(request.workspace)
+            trace = jiuwen_trace(
+                request.artifact_dir / "jiuwenswarm.jsonl",
+                session,
+                allow_truncated_tail=result.termination_reason == TerminationReason.TIMEOUT,
+            )
+        return result, trace
+
     def run_native(*, prompt, work_dir, sandbox_dir, timeout_s, api_provider):
         deadline = time.monotonic() + timeout_s
         raw = Path(sandbox_dir) / "raw"
         request = AgentRunRequest(
-            agent_type="jiuwenswarm",
+            agent_type=options["type"],
             profile_name=options["profile"],
             executable=Path(options["executable"]),
             task=Task(meta["id"], "", "", meta["task"]),
@@ -184,6 +204,7 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
             artifact_dir=raw,
             session_id=session,
             timeout_seconds=int(timeout_s),
+            cleanup_timeout_seconds=payload.get("cleanup_timeout", 10),
             patch_flush_seconds=0,
             prompt_delivery_timeout_seconds=payload["prompt_timeout"],
             tmux_startup_seconds=0,
@@ -196,15 +217,7 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         _validate_workspace_links(request.workspace)
         for spreadsheet in spreadsheets:
             _repair_spreadsheet_dimensions(request.workspace / spreadsheet)
-        result = asyncio.run(
-            run_jiuwenswarm(request, workspace_prompt=prompt, sandbox_python=sandbox_python, collect_patch=False)
-        )
-        _validate_workspace_links(request.workspace)
-        trace = jiuwen_trace(
-            raw / "jiuwenswarm.jsonl",
-            session,
-            allow_truncated_tail=result.termination_reason == TerminationReason.TIMEOUT,
-        )
+        result, trace = attempt(request, prompt)
         if result.outcome == AgentRunOutcome.COMPLETED:
             missing = missing_deliverables(request.workspace / "model_output", meta.get("output_files", []))
             remaining = int(deadline - time.monotonic())
@@ -217,22 +230,11 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
                     else f"The prior delivery check found these files missing or invalid: {names}. "
                     "Use the tools to create and verify the actual files before finishing."
                 )
-                result = asyncio.run(
-                    run_jiuwenswarm(
-                        retry,
-                        workspace_prompt=f"{prompt}\n\n{instruction}",
-                        sandbox_python=sandbox_python,
-                        collect_patch=False,
-                    )
-                )
-                _validate_workspace_links(request.workspace)
-                repaired = jiuwen_trace(
-                    retry.artifact_dir / "jiuwenswarm.jsonl",
-                    session,
-                    allow_truncated_tail=result.termination_reason == TerminationReason.TIMEOUT,
-                )
+                result, repaired = attempt(retry, f"{prompt}\n\n{instruction}")
                 trace["executionTrace"].extend(repaired["executionTrace"])
                 trace["lastText"] = repaired["lastText"]
+                if "autoPlanApprovals" in repaired:
+                    trace["autoPlanApprovals"] += repaired["autoPlanApprovals"]
         status = "ok" if result.outcome == AgentRunOutcome.COMPLETED else "error"
         if result.termination_reason == TerminationReason.TIMEOUT:
             status = "timeout"
@@ -244,6 +246,8 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         "baseUrl": payload["proxy"],
     }
     instructions = _delivery_instructions(meta, payload.get("office_python_packages", []), spreadsheets)
+    if options["type"] == "dsh":
+        instructions += f"\nOffice Python interpreter: {sandbox_python / 'bin/python'}"
     report = agent_runner._run_one_case(
         idx=0,
         meta=meta,
@@ -259,7 +263,7 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         eval_yaml="",
         work_dir_map={role: str(standard)},
         standard_work_dir_map={role: str(standard)},
-        agent_name="jiuwenswarm",
+        agent_name=options["type"],
         model_name=payload["model"],
         isolated_workdir=True,
         task_workdir_cleanup="always",

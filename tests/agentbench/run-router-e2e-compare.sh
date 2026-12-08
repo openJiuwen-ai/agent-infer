@@ -15,7 +15,11 @@ ROUTER_PORT=${ROUTER_PORT:-8400}
 VLLM_TMUX=${VLLM_TMUX:-agentinfer-router-e2e-vllm}
 ROUTER_TMUX=${ROUTER_TMUX:-agentinfer-router-e2e-router}
 LOG_DIR=${LOG_DIR:-$REPO/benchkit-logs}
-BASELINE_CONFIG=${BASELINE_CONFIG:-$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml}
+baseline_agent_args=()
+if [[ -z ${BASELINE_CONFIG:-} ]]; then
+  BASELINE_CONFIG="$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml"
+  baseline_agent_args=(--agent-type claude --agent-profile plan-subagent --endpoint /v1/messages)
+fi
 CANDIDATE_CONFIG=${CANDIDATE_CONFIG:-$REPO/agentinfer/agentbench/configs/swebench_agentinfer.yaml}
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BASELINE_DIR=${BASELINE_DIR:-$REPO/agentinfer/agentbench/results/e2e-baseline-$TIMESTAMP}
@@ -55,7 +59,9 @@ start_router() {
 
 cd "$REPO"
 start_vllm
-vllm bench serve --agentinfer run --config "$BASELINE_CONFIG" --base-url "http://127.0.0.1:$VLLM_PORT" --agent-executable "$CLAUDE_BIN" --task-num "$TASK_NUM" --max-concurrency "$CONCURRENCY" --result-dir "$BASELINE_DIR"
+vllm bench serve --agentinfer run --config "$BASELINE_CONFIG" "${baseline_agent_args[@]}" \
+  --base-url "http://127.0.0.1:$VLLM_PORT" --agent-executable "$CLAUDE_BIN" \
+  --task-num "$TASK_NUM" --max-concurrency "$CONCURRENCY" --result-dir "$BASELINE_DIR"
 tmux kill-session -t "$VLLM_TMUX"
 
 start_vllm

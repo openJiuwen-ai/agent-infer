@@ -33,7 +33,7 @@ for package in PACKAGES:
 if "python-docx" in PACKAGES:
     from docx import Document
 
-    with TemporaryDirectory(dir="/tmp") as directory:
+    with TemporaryDirectory(dir=sys.argv[1] if len(sys.argv) > 1 else "/tmp") as directory:
         path = Path(directory) / "probe.docx"
         document = Document()
         document.add_paragraph("Workspace-Bench")
