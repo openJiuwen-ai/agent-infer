@@ -25,7 +25,7 @@ class FakeRuntime(ContainerRuntime):
     def copy_in(self, source: Path, destination: str) -> None:
         pass
 
-    def copy_out(self, source: str, destination: Path) -> None:
+    def copy_out(self, source: str, destination: Path, *, timeout: float = 600.0) -> None:
         pass
 
     def exec(

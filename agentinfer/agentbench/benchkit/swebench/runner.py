@@ -289,7 +289,10 @@ def _classify_execution(
     if lineage.get("task_id") != (session_id or _stdout_root_session(executed.stdout)):
         return TerminationReason.HARNESS_ERROR, None
     for row in rows:
-        header = headers.get(row.get("session_id"))
+        row_id = row.get("session_id")
+        if not isinstance(row_id, str):
+            return TerminationReason.HARNESS_ERROR, None
+        header = headers.get(row_id)
         if header is None or row.get("parent_program_id") != header.get("parentSession"):
             return TerminationReason.HARNESS_ERROR, None
         if (row.get("agent_role") == "lead") != session_is_root([header]):
