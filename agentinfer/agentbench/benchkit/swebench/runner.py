@@ -174,21 +174,16 @@ def _session_snapshot(
     *,
     allow_partial: bool = True,
     deadline: float | None = None,
-    root_id: str | None = None,
 ) -> tuple[list[dict], dict[str, dict]]:
     """Return the durable root transcript and every persisted session header.
 
-    The container path mirrors the local DSH runner's identity checks: the run
-    must have one root session, a durable log must exist for that root, and no
-    child log may stand in for it. ``root_id`` is the session ID the runner
-    created; stdout, when it names a root, must agree with it.
+    The container path mirrors the local DSH runner's identity checks: stdout
+    must name exactly one root session, a durable log must exist for that root,
+    and no child log may stand in for it. The root session ID is owned by DSH
+    and is distinct from the task ID the runner assigns to the run.
     """
 
-    stdout_root = _stdout_root_session(stdout)
-    if root_id is None:
-        root_id = stdout_root
-    elif stdout_root is not None and stdout_root != root_id:
-        raise ValueError("DSH stdout root differs from the run session")
+    root_id = _stdout_root_session(stdout)
     if root_id is None:
         raise ValueError("DSH stdout does not identify one root session")
     home = _copied_home(artifact_dir)
@@ -270,7 +265,6 @@ def _classify_execution(
             executed.stdout,
             allow_partial=executed.returncode != 0,
             deadline=deadline,
-            root_id=session_id,
         )
     except (OSError, ValueError):
         # Missing or contradictory session evidence is a harness failure, not
@@ -286,7 +280,7 @@ def _classify_execution(
     rows = [row for row in lineage.get("sessions") or [] if isinstance(row, dict)]
     if set(headers) != {row.get("session_id") for row in rows}:
         return TerminationReason.HARNESS_ERROR, None
-    if lineage.get("task_id") != (session_id or _stdout_root_session(executed.stdout)):
+    if session_id is None or lineage.get("task_id") != session_id:
         return TerminationReason.HARNESS_ERROR, None
     for row in rows:
         row_id = row.get("session_id")

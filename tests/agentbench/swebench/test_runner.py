@@ -346,6 +346,36 @@ def test_session_snapshot_rejects_a_child_log_as_root(tmp_path):
         runner._session_snapshot(tmp_path, stdout)
 
 
+def test_dsh_root_session_can_differ_from_the_task_id(tmp_path):
+    root = "session-ff471f70-4c4b-450c-a7c0-fd1aff592c71"
+    session = tmp_path / "dsh-home-container" / "sessions" / "--testbed--" / root
+    session.mkdir(parents=True)
+    (session / "session.jsonl").write_text(
+        json.dumps({"type": "session", "id": root, "delegationDepth": 0}) + "\n" + COMPLETE_EVENT,
+        encoding="utf-8",
+    )
+    stdout = json.dumps({"type": "session", "sessionId": root}) + "\n" + COMPLETE_EVENT
+    lineage = {
+        "task_id": "00c43287-0c2d-4a76-a107-28e0220840b7",
+        "sessions": [{"session_id": root, "agent_role": "lead"}],
+        "auto_plan_approvals": 0,
+    }
+
+    events, headers = runner._session_snapshot(tmp_path, stdout)
+    assert list(headers) == [root]
+    assert runner.is_turn_complete(events)
+
+    reason, failure = runner._classify_execution(
+        ExecResult(0, stdout, ""),
+        lineage,
+        SimpleNamespace(enforce_plan_mode=False),
+        tmp_path,
+        session_id=lineage["task_id"],
+    )
+    assert reason is None
+    assert failure is None
+
+
 def test_plan_mode_without_lineage_is_a_harness_error(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner,
