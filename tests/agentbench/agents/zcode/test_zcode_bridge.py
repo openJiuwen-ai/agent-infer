@@ -5,6 +5,8 @@
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -13,15 +15,37 @@ import httpx
 import pytest
 
 from agentinfer.agentbench.agents.contracts import AgentRunRequest
+from agentinfer.agentbench.agents.zcode import runner, runtime
 from agentinfer.agentbench.agents.zcode.bridge import ZCodeBridge
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
 from agentinfer.agentbench.agents.zcode.runtime import ZCodeRuntime
 from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.workspace import export_patch
 from tests.agentbench.agents.zcode.test_zcode_integration import ZCodeMockServer
 from tests.agentbench.helpers.dsh_mock_server import seed_tasks
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
+
+
+def mock_cli_sandbox(monkeypatch):
+    """Run the scripted unit-test launchers on CPU workers without kernel namespaces."""
+
+    def launcher(executable, workspace, prompt, home):
+        return [str(executable)]
+
+    monkeypatch.setattr(runner, "sandbox_command", launcher)
+    monkeypatch.setattr(runtime, "sandbox_command", launcher)
+    monkeypatch.setattr(
+        runner,
+        "prepare_baseline",
+        lambda workspace, baseline, owner: subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
+        ).strip(),
+    )
+    monkeypatch.setattr(
+        runner, "export_task_patch", lambda workspace, baseline, exclude, owner: export_patch(workspace, owner).encode()
+    )
 
 
 @pytest.fixture
@@ -59,7 +83,7 @@ def hook(kind, name=None, **values):
 def test_plan_requires_completed_exploration_and_approval(request_data):
     bridge = ZCodeBridge(request_data)
     bridge.observe_hook(hook("SessionStart"))
-    assert bridge.observe_hook(hook("PreToolUse", "Write"))["decision"] == "block"
+    assert bridge.observe_hook(hook("PreToolUse", "Write", toolInput={"file_path": "calc.py"}))["decision"] == "block"
     assert (
         bridge.observe_hook(hook("PreToolUse", "Agent", toolInput={"subagent_type": "agentbench-explore-bench-task"}))[
             "hookSpecificOutput"
@@ -69,11 +93,16 @@ def test_plan_requires_completed_exploration_and_approval(request_data):
     plan = {"plan": "Fix the bug"}
     assert bridge.observe_hook(hook("PreToolUse", "ExitPlanMode", toolInput=plan))["decision"] == "block"
     bridge.observe_hook(hook("PostToolUse", "Agent", toolResponse={"status": "completed"}))
-    assert bridge.observe_hook(hook("PreToolUse", "Write"))["decision"] == "block"
+    assert bridge.observe_hook(hook("PreToolUse", "Write", toolInput={"file_path": "calc.py"}))["decision"] == "block"
     decision = bridge.observe_hook(hook("PreToolUse", "ExitPlanMode", toolInput=plan))
     assert decision["hookSpecificOutput"]["permissionDecision"] == "allow"
     bridge.observe_hook(hook("PostToolUse", "ExitPlanMode", toolResponse={"approved": True}))
-    assert bridge.observe_hook(hook("PreToolUse", "Write"))["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert (
+        bridge.observe_hook(hook("PreToolUse", "Write", toolInput={"file_path": "calc.py"}))["hookSpecificOutput"][
+            "permissionDecision"
+        ]
+        == "allow"
+    )
     assert (
         bridge.observe_hook(hook("PreToolUse", "Agent", toolInput={"subagent_type": "agentbench-explore-bench-task"}))[
             "decision"
@@ -92,7 +121,7 @@ def test_child_and_background_tool_calls_are_rejected(request_data):
     advertised = bridge.model_tools(tools, child=True)
     assert {tool["function"]["name"] for tool in advertised} == {"Read", "Glob", "Grep"}
     for tool in advertised:
-        assert bridge.denial(True, tool["function"]["name"], {}) is None
+        assert bridge.denial(True, tool["function"]["name"], {"file_path": "calc.py"}) is None
     for name in ("Write", "Bash", "Agent", "ExitPlanMode", "RespondToCoordinator"):
         response = bridge.observe_hook(hook("PreToolUse", name, sessionId="sess_subagent_agent_child"))
         assert response["decision"] == "block"
@@ -121,6 +150,7 @@ def test_hook_subprocess_and_model_stream_preserve_request(request_data):
                     sys.executable,
                     hook_module.__file__,
                     f"{base_url}/hook",
+                    env={**os.environ, "AGENTBENCH_ZCODE_BRIDGE_TOKEN": bridge.token},
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                 )
@@ -137,7 +167,11 @@ def test_hook_subprocess_and_model_stream_preserve_request(request_data):
                     response = await client.post(
                         f"{base_url}/v1/chat/completions",
                         json=payload,
-                        headers={"x-session-id": "root", "x-zcode-session-type": "main"},
+                        headers={
+                            "x-session-id": "root",
+                            "x-zcode-session-type": "main",
+                            "authorization": f"Bearer {bridge.token}",
+                        },
                     )
                 assert response.status_code == 200
                 assert "data: [DONE]" in response.text and '"prompt_tokens": 100' in response.text
@@ -186,7 +220,11 @@ def test_sse_heartbeat_prevents_body_timeout(request_data, monkeypatch):
                     response = await client.post(
                         f"{base_url}/v1/chat/completions",
                         json={},
-                        headers={"x-session-id": "root", "x-zcode-session-type": "main"},
+                        headers={
+                            "x-session-id": "root",
+                            "x-zcode-session-type": "main",
+                            "authorization": f"Bearer {bridge.token}",
+                        },
                     )
                 assert response.status_code == 200
                 assert b": agentbench keep-alive\n\n" in response.content
@@ -201,7 +239,8 @@ def test_sse_heartbeat_prevents_body_timeout(request_data, monkeypatch):
         asyncio.run(scenario())
 
 
-def test_native_context_error_is_preserved(request_data, tmp_path):
+def test_native_context_error_is_preserved(request_data, tmp_path, monkeypatch):
+    mock_cli_sandbox(monkeypatch)
     seed_tasks(tmp_path / "fixture", 1)
     error = {
         "code": "MODEL_CONTEXT_EXCEEDED",
@@ -227,7 +266,8 @@ def test_native_context_error_is_preserved(request_data, tmp_path):
 
 
 @pytest.mark.parametrize("version", ["0.17.1", "0.17.10", "10.17.1"])
-def test_preflight_requires_exact_version(tmp_path, version):
+def test_preflight_requires_exact_version(tmp_path, version, monkeypatch):
+    mock_cli_sandbox(monkeypatch)
     executable = tmp_path / "zcode"
     executable.write_text(
         f"#!{sys.executable}\nimport sys, os\nfrom pathlib import Path\n"
@@ -248,7 +288,8 @@ def test_preflight_requires_exact_version(tmp_path, version):
             asyncio.run(ZCodeRuntime().preflight(executable))
 
 
-def test_preflight_rejects_launcher_without_prompt_loading(tmp_path):
+def test_preflight_rejects_launcher_without_prompt_loading(tmp_path, monkeypatch):
+    mock_cli_sandbox(monkeypatch)
     executable = tmp_path / "zcode"
     executable.write_text(
         f"#!{sys.executable}\nimport sys\nprint('0.17.1' if '--version' in sys.argv else '--prompt --cwd')\n"
@@ -259,6 +300,7 @@ def test_preflight_rejects_launcher_without_prompt_loading(tmp_path):
 
 
 def test_preflight_isolates_all_cli_probes(tmp_path, monkeypatch):
+    mock_cli_sandbox(monkeypatch)
     original_home = tmp_path / "caller-home"
     original_home.mkdir()
     monkeypatch.chdir(tmp_path)
@@ -277,7 +319,9 @@ def test_preflight_isolates_all_cli_probes(tmp_path, monkeypatch):
         "row = {'args': sys.argv[1:], 'cwd': os.getcwd(), 'paths': paths, "
         "'personal': 'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE' in os.environ, "
         "'credential': 'ANTHROPIC_API_KEY' in os.environ, 'node_options': os.environ.get('NODE_OPTIONS')}\n"
-        f"with open({str(log)!r}, 'a') as f: f.write(json.dumps(row)+'\\n')\n"
+        "log = Path(os.environ['HOME']) / 'probes.jsonl'\n"
+        "with log.open('a') as f: f.write(json.dumps(row)+'\\n')\n"
+        f"if 'doctor' in sys.argv: Path({str(log)!r}).write_bytes(log.read_bytes())\n"
         "(Path(os.environ['HOME'])/'probe-marker').write_text('private')\n"
         "if '--prompt' in sys.argv:\n"
         "    Path(os.environ['AGENTBENCH_ZCODE_PROMPT_RECEIPT']).write_text('loaded')\n"
@@ -290,7 +334,9 @@ def test_preflight_isolates_all_cli_probes(tmp_path, monkeypatch):
     assert {row["args"][0] for row in rows} == {"--help", "--version", "--prompt", "doctor"}
     for row in rows:
         assert Path(row["cwd"]) != tmp_path
-        assert all(Path(value).resolve().is_relative_to(Path(row["cwd"]).resolve()) for value in row["paths"].values())
+        probe_root = Path(row["paths"]["HOME"]).parent
+        assert Path(row["cwd"]) == (probe_root / "workspace" if row["args"][0] == "--prompt" else probe_root)
+        assert all(Path(value).resolve().is_relative_to(probe_root) for value in row["paths"].values())
         assert not row["personal"] and not row["credential"]
         if row["args"][0] != "--prompt":
             assert row["node_options"] is None
@@ -349,7 +395,8 @@ def test_failed_child_consumes_budget_and_prevents_approval(request_data, failur
 
 @pytest.mark.parametrize("profile", ["single", "plan-subagent"])
 @pytest.mark.parametrize("exit_code", [0, 1])
-def test_exit_without_completion_is_failed(request_data, tmp_path, profile, exit_code):
+def test_exit_without_completion_is_failed(request_data, tmp_path, profile, exit_code, monkeypatch):
+    mock_cli_sandbox(monkeypatch)
     seed_tasks(tmp_path / "fixture", 1)
     executable = tmp_path / "incomplete-zcode"
     executable.write_text(f"#!{sys.executable}\nimport sys\nsys.exit({exit_code})\n")
@@ -370,3 +417,124 @@ def test_exit_without_completion_is_failed(request_data, tmp_path, profile, exit
     status = json.loads((tmp_path / "zcode-run-status.json").read_text())
     assert status["exit_code"] == exit_code
     assert status["termination_reason"] == expected
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [
+        ("Read", "file_path"),
+        ("Edit", "file_path"),
+        ("Write", "file_path"),
+        ("Glob", "path"),
+        ("Grep", "path"),
+    ],
+)
+def test_file_tools_are_scoped_to_the_task(request_data, tmp_path, tool, field):
+    workspace = tmp_path / "workspaces/first"
+    sibling = workspace.with_name("second")
+    workspace.mkdir(parents=True)
+    sibling.mkdir()
+    (workspace / "linked").symlink_to(sibling, target_is_directory=True)
+    bridge = ZCodeBridge(replace(request_data, workspace=workspace, profile_name="single"))
+    for child in (False, True) if tool in {"Read", "Glob", "Grep"} else (False,):
+        assert bridge.denial(child, tool, {field: "src"}) is None
+        for target in (str(sibling), "../second", "linked/file"):
+            assert bridge.denial(child, tool, {field: target})
+    assert bridge.denial(False, "Glob", {"pattern": "../*/src"})
+
+
+def test_sandbox_requires_bubblewrap(request_data, monkeypatch):
+    from agentinfer.agentbench.agents.zcode.sandbox import sandbox_command
+
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(RuntimeError, match="requires bubblewrap"):
+        sandbox_command(
+            request_data.executable,
+            request_data.workspace,
+            request_data.artifact_dir / "prompt.txt",
+            request_data.artifact_dir / "zcode-home",
+        )
+
+
+@pytest.mark.parametrize("runtime_root", ["workspaces", "workspaces/second"])
+def test_runtime_paths_cannot_expose_sibling_workspaces(tmp_path, monkeypatch, runtime_root):
+    from agentinfer.agentbench.agents.zcode.sandbox import sandbox_command
+
+    workspace = tmp_path / "workspaces/first"
+    workspace.mkdir(parents=True)
+    workspace.with_name("second").mkdir()
+    home = tmp_path / "tasks/first/zcode-home"
+    home.mkdir(parents=True)
+    prompt = home.parent / "prompt.txt"
+    prompt.touch()
+    monkeypatch.setenv("AGENTBENCH_ZCODE_RUNTIME_PATHS", str(tmp_path / runtime_root))
+    monkeypatch.setattr("shutil.which", lambda name: str(sys.executable))
+    with pytest.raises(ValueError, match="runtime path"):
+        sandbox_command(Path(sys.executable), workspace, prompt, home)
+
+
+def test_bridges_authenticate_each_task_before_processing_requests(request_data):
+    first = ZCodeBridge(replace(request_data, profile_name="single"))
+    second = ZCodeBridge(replace(request_data, profile_name="single", session_id="second"))
+
+    async def scenario():
+        async with (
+            first.serve() as first_url,
+            second.serve() as second_url,
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            for bridge, url, other in ((first, first_url, second), (second, second_url, first)):
+                for path in ("/hook", "/v1/chat/completions"):
+                    for headers in ({}, {"authorization": f"Bearer {other.token}"}):
+                        response = await client.post(url + path, json={}, headers=headers)
+                        assert response.status_code == 401
+                assert not bridge.sessions
+                response = await client.post(
+                    url + "/hook", json=hook("SessionStart"), headers={"authorization": f"Bearer {bridge.token}"}
+                )
+                assert response.status_code == 200 and bridge.sessions
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "tool,field", [("Edit", "file_path"), ("Read", "file_path"), ("Glob", "path"), ("Grep", "path")]
+)
+def test_file_policy_uses_session_working_directory(request_data, tmp_path, tool, field):
+    workspace = tmp_path / "repo"
+    subdir = workspace / "src"
+    subdir.mkdir(parents=True)
+    bridge = ZCodeBridge(replace(request_data, workspace=workspace, profile_name="single"))
+
+    def decision(cwd, target):
+        event = hook("PreToolUse", tool, cwd=str(cwd), toolInput={field: target})
+        return bridge.observe_hook(event)
+
+    assert decision(subdir, "../calc.py")["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert decision(subdir, "../../other")["decision"] == "block"
+    assert decision(tmp_path, str(workspace / "calc.py"))["decision"] == "block"
+
+
+@pytest.mark.parametrize("alias", ["/bin/python3", "uv"])
+def test_sandbox_supports_interpreter_aliases(tmp_path, monkeypatch, alias):
+    from agentinfer.agentbench.agents.zcode.sandbox import sandbox_command
+
+    workspace = tmp_path / "workspaces/first"
+    workspace.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    prompt = tmp_path / "prompt"
+    prompt.touch()
+    interpreter = Path(sys.executable).resolve()
+    prefix = tmp_path / "python-alias"
+    prefix.symlink_to(interpreter.parent.parent, target_is_directory=True)
+    base = prefix / "bin" / interpreter.name if alias == "uv" else Path(alias)
+    if not base.exists():
+        pytest.skip(f"System interpreter alias unavailable: {base}")
+    monkeypatch.setattr(sys, "_base_executable", str(base))
+    monkeypatch.setattr("shutil.which", lambda name: str(interpreter))
+    command = sandbox_command(interpreter, workspace, prompt, home)
+    mounts = {command[i + 2]: command[i + 1] for i, arg in enumerate(command) if arg == "--ro-bind"}
+    assert "/" not in mounts
+    if alias == "uv":
+        assert mounts[str(prefix)] == str(prefix.resolve())

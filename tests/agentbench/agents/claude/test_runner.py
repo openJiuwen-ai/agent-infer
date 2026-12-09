@@ -19,6 +19,12 @@ from tests.helpers.marks import test_marks
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
+@pytest.fixture(autouse=True)
+def mock_cli_launch(monkeypatch):
+    # These tests substitute tmux and never start a Claude process.
+    monkeypatch.setattr(runner, "task_cli_command", lambda exe, *args, **kwargs: [str(exe)])
+
+
 def _request(
     tmp_path: Path,
     *,

@@ -7,11 +7,13 @@ import asyncio
 import json
 import os
 import signal
+import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
+from pathlib import Path
 
-from ...benchkit.workspace import WorkspaceProcessOwner, export_patch
+from ...benchkit.workspace import WorkspaceProcessOwner
 from ..contracts import (
     AgentRunOutcome,
     AgentRunRequest,
@@ -20,10 +22,22 @@ from ..contracts import (
 )
 from .bridge import ZCodeBridge
 from .instance import bootstrap
+from .patch import export_task_patch, prepare_baseline
 from .profiles import explore_name, get_profile
+from .sandbox import sandbox_command
 
 
 async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
+    workspace = request.workspace.resolve()
+    artifacts = request.artifact_dir.resolve()
+    if artifacts.is_relative_to(workspace) or workspace.is_relative_to(artifacts / "zcode-home"):
+        raise ValueError("ZCode workspace and private runtime state must be separate")
+    request.artifact_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=request.artifact_dir, prefix="zcode-baseline-") as directory:
+        return await _run_zcode(request, Path(directory))
+
+
+async def _run_zcode(request: AgentRunRequest, baseline: Path) -> AgentRunResult:
     started = time.monotonic()
     result = AgentRunResult(
         agent_type="zcode",
@@ -32,7 +46,6 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
         session_id=request.session_id,
         started_at=datetime.now(timezone.utc).isoformat(),
     )
-    request.artifact_dir.mkdir(parents=True, exist_ok=True)
     profile = get_profile(request.profile_name)
     prompt = profile.build_prompt(
         request.task,
@@ -49,11 +62,23 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     return_code = None
     native_error = None
     process = None
+    patch_base_commit = None
     try:
+        bridge.plan_exclude.write_text("")
+        setup = WorkspaceProcessOwner(started + request.timeout_seconds)
+        try:
+            patch_base_commit = await asyncio.to_thread(prepare_baseline, request.workspace, baseline, setup)
+        finally:
+            setup.terminate_all()
         async with bridge.serve() as url:
-            environment = bootstrap(request, url)
+            environment = bootstrap(request, url, bridge.token)
             command = [
-                str(request.executable),
+                *sandbox_command(
+                    request.executable,
+                    request.workspace,
+                    prompt_path,
+                    request.artifact_dir / "zcode-home",
+                ),
                 "--prompt",
                 str(prompt_path),
                 "--cwd",
@@ -113,7 +138,7 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     except asyncio.CancelledError as exc:
         cancellation = exc
         result.termination_reason = TerminationReason.CANCELLED
-    except asyncio.TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):
         result.termination_reason = TerminationReason.TIMEOUT
     except (FileNotFoundError, PermissionError):
         result.termination_reason = TerminationReason.AGENT_STARTUP_FAILED
@@ -124,11 +149,14 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     result.auto_plan_approvals = int(bridge.approved)
     owner = WorkspaceProcessOwner(time.monotonic() + request.cleanup_timeout_seconds)
     try:
-        patch = await asyncio.to_thread(export_patch, request.workspace, owner)
-        if patch:
-            (request.artifact_dir / "model.patch").write_text(patch)
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode())
+        if patch_base_commit:
+            patch = await asyncio.to_thread(export_task_patch, request.workspace, baseline, bridge.plan_exclude, owner)
+            if patch:
+                staged_patch = baseline / "model.patch"
+                staged_patch.write_bytes(patch)
+                staged_patch.replace(request.artifact_dir / "model.patch")
+                result.has_patch = True
+                result.patch_bytes = len(patch)
     except Exception:
         (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
         if result.outcome is AgentRunOutcome.COMPLETED:
@@ -153,6 +181,7 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
                 "termination_reason": result.termination_reason,
                 "outcome": result.outcome,
                 "native_error": native_error,
+                "patch_base_commit": patch_base_commit,
                 "prompt_loaded": (request.artifact_dir / "zcode-home/prompt.loaded").exists(),
                 "execution_phase": "agent" if bridge.sessions else "startup",
                 **model_errors,

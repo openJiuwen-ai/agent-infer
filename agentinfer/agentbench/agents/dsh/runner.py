@@ -16,7 +16,7 @@ import yaml
 
 from ...benchkit.workspace import WorkspaceProcessOwner, export_patch
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
-from .instance import DshInstance
+from .instance import DshInstance, dsh_command
 from .profiles import get_profile
 from .transcript import (
     DshStuckDetector,
@@ -67,6 +67,8 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     try:
         prompt = profile.build_prompt(request.task)
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+        instance.home_dir.mkdir(parents=True, exist_ok=True)
+        (request.artifact_dir / "dsh-lineage.json").touch()
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
         status["phase"] = "configuration"
@@ -231,8 +233,10 @@ async def _execute(
     prompt: str | None = None,
 ) -> int:
     _remaining(deadline)
+    lineage = request.artifact_dir / "dsh-lineage.json"
+    launch = [*dsh_command(Path(command[0]), request.workspace, instance.home_dir, writable=(lineage,)), *command[1:]]
     process = await asyncio.create_subprocess_exec(
-        *command,
+        *launch,
         cwd=request.workspace,
         env=instance.environment(),
         stdin=asyncio.subprocess.PIPE if prompt is not None else asyncio.subprocess.DEVNULL,
@@ -251,7 +255,7 @@ async def _execute(
     try:
         with (request.artifact_dir / "dsh-processes.jsonl").open("a") as handle:
             handle.write(
-                json.dumps({"pid": process.pid, "pgid": process.pid if os.name != "nt" else None, "command": command})
+                json.dumps({"pid": process.pid, "pgid": process.pid if os.name != "nt" else None, "command": launch})
                 + "\n"
             )
         await asyncio.wait_for(group, _remaining(deadline))

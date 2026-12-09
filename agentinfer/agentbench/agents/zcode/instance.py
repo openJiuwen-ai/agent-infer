@@ -22,9 +22,10 @@ def prompt_environment(path: Path) -> dict[str, str]:
     }
 
 
-def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
+def bootstrap(request: AgentRunRequest, bridge_url: str, token: str) -> dict[str, str]:
     profile = get_profile(request.profile_name)
     home = request.artifact_dir / "zcode-home"
+    home.mkdir(mode=0o700, exist_ok=True)
     storage = home / ".zcode" / "cli"
     storage.mkdir(parents=True, exist_ok=True)
     if profile.planning:
@@ -37,6 +38,7 @@ def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
             f"You have at most {EXPLORE_TOOL_ROUNDS} tool rounds; finish with the findings collected so far. "
             "Do not edit files, run commands, or delegate.\n"
         )
+    access = {"type": "api-key", "apiKey": token}
     provider = {
         "schemaVersion": 1,
         "config": {
@@ -47,7 +49,7 @@ def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
                         "providerName": "AgentBench",
                         "config": {
                             "group": "standard-personal",
-                            "access": {"type": "api-key", "apiKey": "agentbench"},
+                            "access": access,
                             "api": {"type": "openai-chat-completions", "baseUrl": f"{bridge_url}/v1"},
                             "personalModelIds": [request.model],
                         },
@@ -107,10 +109,13 @@ def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
             },
         },
     }
+    hook_args = [str(Path(__file__).with_name("hook.py")), f"{bridge_url}/hook"]
+    if profile.planning:
+        hook_args.append(str(request.workspace.resolve()))
     hook = {
         "type": "process",
         "command": sys.executable,
-        "args": [str(Path(__file__).with_name("hook.py")), f"{bridge_url}/hook"],
+        "args": hook_args,
         "timeoutMs": 15000,
         "onError": "deny",
     }
@@ -123,6 +128,7 @@ def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
     }
     provider_path = home / "provider_config.json"
     provider_path.write_text(json.dumps(provider, indent=2) + "\n")
+    access["apiKey"] = "<redacted>"  # Public run evidence omits the task credential.
     builtin_path = home / "builtin_config.json"
     builtin_path.write_text(json.dumps(builtin, indent=2) + "\n")
     (storage / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -139,6 +145,7 @@ def bootstrap(request: AgentRunRequest, bridge_url: str) -> dict[str, str]:
     return {
         **environment,
         **prompt_environment(request.artifact_dir / "prompt.txt"),
+        "AGENTBENCH_ZCODE_BRIDGE_TOKEN": token,
         "HOME": str(home),
         "USERPROFILE": str(home),
         "TMPDIR": str(temporary),

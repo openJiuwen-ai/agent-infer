@@ -54,6 +54,8 @@ def _completed_turn_events() -> list[dict]:
 
 @pytest.fixture
 def request_factory(tmp_path, monkeypatch):
+    # Scripted lifecycle probes report host PIDs and write instrumentation beside DSH_HOME.
+    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.dsh_command", lambda exe, *a, **kw: [str(exe)])
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "calc.py").write_text("old\n")

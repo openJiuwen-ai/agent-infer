@@ -222,3 +222,108 @@ def test_explore_returns_report_after_tool_budget(tmp_path, zcode_executable):
     children = [r for r in server.requests if r["identity"]["agent_role"] == "subagent"]
     assert len(children) == 9
     assert children[-1]["body"]["tool_choice"] == "none"
+
+
+def test_serial_tasks_isolate_workspaces_and_patches(tmp_path, zcode_executable):
+    """Both sibling checkouts exist throughout the run, including the first task's export."""
+    from agentinfer.agentbench.agents.zcode.patch import export_task_patch, prepare_baseline
+    from agentinfer.agentbench.agents.zcode.runtime import ZCodeRuntime
+    from agentinfer.agentbench.benchkit.workspace import WorkspaceProcessOwner, prepare_workspace
+
+    report = asyncio.run(ZCodeRuntime().preflight(Path(zcode_executable)))
+    assert report.capabilities["sandbox"] == "bubblewrap"
+    dataset = seed_tasks(tmp_path, 2)
+    tasks = [Task(**row) for row in map(json.loads, Path(dataset["index_path"]).read_text().splitlines())]
+    workspaces = tmp_path / "run/workspaces"
+    owner = WorkspaceProcessOwner()
+    baselines = {}
+    for task in tasks:
+        workspace = prepare_workspace(task, Path(dataset["cache_dir"]), workspaces / task.instance_id)
+        with (workspace / ".git/info/exclude").open("a") as handle:
+            handle.write("\n/local-test.log\n")
+        baseline = tmp_path / "baselines" / task.instance_id
+        baseline.mkdir(parents=True)
+        baselines[task.instance_id] = prepare_baseline(workspace, baseline, owner)
+
+    class WorkspaceModel(ZCodeMockServer):
+        def __init__(self, instance_id, sibling):
+            super().__init__("plan-subagent")
+            self.instance_id = instance_id
+            self.sibling = sibling
+            self.read_from_subdir = False
+
+        def respond(self, body):
+            identity = json.loads(body["vllm_xargs"]["agentic_context"])
+            if self.read_from_subdir:
+                self.read_from_subdir = False
+                self.requests.append({"identity": identity, "body": body})
+                return "Read", {"file_path": "../calc.py"}
+            tool, args = super().respond(body)
+            if tool == "Read" and identity["agent_role"] == "lead":
+                self.read_from_subdir = True
+                return "Bash", {"command": "mkdir -p src && cd src", "description": "Enter the source directory"}
+            if tool == "Write" and args.get("file_path") == "calc.py":
+                return "Edit", {
+                    "file_path": "../calc.py",
+                    "old_string": "return a - b",
+                    "new_string": f"return a + b  # {self.instance_id}",
+                }
+            if tool == "Bash" and args["description"] == "Run existing tests":
+                return "Bash", {
+                    "command": (
+                        'cd .. && test "$(ls -A ..)" = "$(basename "$PWD")" && '
+                        f"test ! -r ../{self.sibling}/calc.py && test ! -w ../{self.sibling}/calc.py && "
+                        "python3 -m unittest -v 2>local-test.log && git config diff.noprefix true && git add -- calc.py && "
+                        "git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fix && "
+                        """awk 'BEGIN {print "verified"}' > bash-result.txt"""
+                    ),
+                    "description": "Check the visible checkout and run its unit tests",
+                }
+            return tool, args
+
+    for task, sibling in zip(tasks, reversed(tasks), strict=False):
+        artifacts = tmp_path / "run/tasks" / task.instance_id
+        with WorkspaceModel(task.instance_id, sibling.instance_id) as server:
+            request = AgentRunRequest(
+                agent_type="zcode",
+                task=task,
+                profile_name="plan-subagent",
+                executable=Path(zcode_executable),
+                model="dsh-test",
+                api_base_url=server.base_url,
+                workspace=workspaces / task.instance_id,
+                artifact_dir=artifacts,
+                session_id=task.instance_id,
+                timeout_seconds=60,
+                patch_flush_seconds=0,
+                prompt_delivery_timeout_seconds=10,
+                tmux_startup_seconds=0,
+                terminal_capture_interval_seconds=1,
+            )
+            result = asyncio.run(run_zcode(request))
+        assert result.outcome.value == "completed" and result.has_patch
+        status = json.loads((artifacts / "zcode-run-status.json").read_text())
+        assert status["patch_base_commit"] == baselines[task.instance_id]
+        plan = (artifacts / "zcode-plan-exclude").read_text().strip().lstrip("/")
+        subprocess.run(["git", "check-ignore", "--", plan], cwd=request.workspace, check=True, capture_output=True)
+        hooks = [json.loads(line)["event"] for line in (artifacts / "zcode-hooks.jsonl").read_text().splitlines()]
+        assert {"Read", "Edit"} <= {
+            event.get("toolName")
+            for event in hooks
+            if event["hookEventName"] == "PostToolUse" and event["cwd"] == str(request.workspace / "src")
+        }
+        assert (request.workspace / "bash-result.txt").read_text() == "verified\n"
+
+    for task in tasks:
+        workspace = workspaces / task.instance_id
+        artifacts = tmp_path / "run/tasks" / task.instance_id
+        patch = artifacts / "model.patch"
+        baseline = tmp_path / "baselines" / task.instance_id
+        assert patch.read_bytes() == export_task_patch(workspace, baseline, artifacts / "zcode-plan-exclude", owner)
+        assert (workspace / "calc.py").read_text().endswith(f"return a + b  # {task.instance_id}\n")
+        assert f"+    return a + b  # {task.instance_id}\n" in patch.read_text()
+        assert {line for line in patch.read_text().splitlines() if line.startswith("+++ ")} == {
+            "+++ b/calc.py",
+            "+++ b/bash-result.txt",
+        }
+        subprocess.run(["git", "apply", "--check", "--reverse", str(patch)], cwd=workspace, check=True)
