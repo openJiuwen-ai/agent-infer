@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.agentbench.helpers import check_task_patch, record_marker_command, workspace_pair
 from tests.helpers.marks import test_marks
 
 pytestmark = [
@@ -67,6 +68,7 @@ def backend():
         file_checks = False
         member_step = 0
         canary = ""
+        read_actions = []
         nested = False
         nested_step = 0
         list_result = ""
@@ -131,21 +133,20 @@ def backend():
                     finish_reason = "tool_calls"
                 requests.step += 1
             elif requests.file_checks and (not requests.team or identity["agent_role"] == "subagent"):
-                paths = ["member-result.txt", requests.canary, "escape-link"]
-                if requests.member_step < len(paths):
+                actions = requests.read_actions or [
+                    ("write_file", {"file_path": path, "content": "NATIVE_TEAM_OK\n"})
+                    for path in ("member-result.txt", requests.canary, "escape-link")
+                ]
+                if requests.member_step < len(actions):
+                    name, arguments = actions[requests.member_step]
                     message = {
                         "role": "assistant",
                         "tool_calls": [
                             {
                                 "index": 0,
-                                "id": f"write-{requests.member_step}",
+                                "id": f"file-{requests.member_step}",
                                 "type": "function",
-                                "function": {
-                                    "name": "write_file",
-                                    "arguments": json.dumps(
-                                        {"file_path": paths[requests.member_step], "content": "NATIVE_TEAM_OK\n"}
-                                    ),
-                                },
+                                "function": {"name": name, "arguments": json.dumps(arguments)},
                             }
                         ],
                     }
@@ -610,6 +611,57 @@ def test_real_cli_jsonl_round(native, backend, profile, tmp_path):
     assert "member-result.txt" in (request.artifact_dir / "model.patch").read_text()
     assert not (tmp_path / "outside-workspace.txt").exists()
     assert not (tmp_path / "symlink-escape.txt").exists()
+
+
+@pytest.mark.parametrize("profile", ["agent.code.normal", "team.code.normal"])
+def test_serial_cli_tasks_isolate_reads_and_patches(native, backend, tmp_path, profile):
+    from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
+    from agentinfer.agentbench.agents.jiuwenswarm.runner import run_jiuwenswarm
+    from agentinfer.agentbench.benchkit.dataset import Task
+
+    first, second = workspace_pair(tmp_path)
+    calls = backend[1]
+    calls.file_checks = True
+    calls.team = profile == "team.code.normal"
+    for workspace, sibling in ((first, second), (second, first)):
+        calls.clear()
+        calls.member_step = 0
+        calls.step = 0
+        calls.read_actions = [
+            ("read_file", {"file_path": str(workspace / "marker.txt")}),
+            ("read_file", {"file_path": str(sibling / "marker.txt")}),
+            ("bash", {"command": record_marker_command(workspace, sibling)}),
+        ]
+        request = AgentRunRequest(
+            agent_type="jiuwenswarm",
+            task=Task(workspace.name, "local/tiny", "HEAD", "Record the current marker."),
+            profile_name=profile,
+            executable=Path(sys.executable).with_name("jiuwenswarm"),
+            model="test",
+            api_base_url=backend[0].removesuffix("/v1"),
+            workspace=workspace,
+            artifact_dir=tmp_path / "tasks" / workspace.name,
+            session_id=workspace.name,
+            timeout_seconds=90,
+            patch_flush_seconds=0,
+            prompt_delivery_timeout_seconds=10,
+            tmux_startup_seconds=0,
+            terminal_capture_interval_seconds=1,
+        )
+        result = asyncio.run(run_jiuwenswarm(request))
+        assert result.outcome == AgentRunOutcome.COMPLETED, (result, request.artifact_dir)
+        results = {
+            m["tool_call_id"]: json.dumps(m["content"])
+            for call in calls
+            for m in call["messages"]
+            if m["role"] == "tool"
+        }
+        marker = (workspace / "marker.txt").read_text().strip()
+        assert marker in results["file-0"]
+        assert (sibling / "marker.txt").read_text().strip() not in results["file-1"]
+        assert "404" in results["file-1"]
+        assert marker in results["file-2"]
+        check_task_patch(workspace, request.artifact_dir / "model.patch", "result.txt")
 
 
 def test_child_session_overrides_inherited_parent_context(native):

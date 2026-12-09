@@ -158,7 +158,11 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
         profile = case.benchmark_params.get("agent-profile", "plan-subagent")
         if profile == "plan-subagent" and not user:
             raise pytest.UsageError("--correctness-ci requires --benchmark-run-as-user for plan-subagent")
-        probe_prefix = sudo if resolve_benchmark_run_as_user(agent_profile=profile, benchmark_run_as_user=user) else []
+        probe_prefix = (
+            sudo
+            if resolve_benchmark_run_as_user(agent_profile=profile, benchmark_run_as_user=user, agent_type=agent)
+            else []
+        )
         logs = _artifact_root(pytestconfig) / agent
         logs.mkdir(parents=True, exist_ok=True)
         if agent not in agents:

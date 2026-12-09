@@ -5,16 +5,20 @@
 
 import asyncio
 import json
+import os
+import secrets
 import socket
 from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
 from ..contracts import AgentRunRequest, TerminationReason
+from .hook import session_plan
 from .profiles import EXPLORE_TOOL_ROUNDS, explore_name, get_profile
 from .stream import with_heartbeats
 
@@ -29,6 +33,8 @@ def wire_session(session_id: str) -> str:
 class ZCodeBridge:
     def __init__(self, request: AgentRunRequest):
         self.request = request
+        self.token = secrets.token_urlsafe(32)
+        self.plan_exclude = request.artifact_dir / "zcode-plan-exclude"
         self.planning = get_profile(request.profile_name).planning
         self.sessions: dict[str, dict] = {}
         self.pending: set[str] = set()
@@ -64,15 +70,14 @@ class ZCodeBridge:
         name = event.get("toolName")
         args = event.get("toolInput", {})
         response: dict[str, object] = {}
-        if kind == "SessionStart" and not child and self.planning:
-            # Ignore only this session's generated plan, not the project's .zcode files.
-            plan = f".zcode/plans/plan-{event['sessionId']}.md"
-            with (self.request.workspace / ".git/info/exclude").open("a") as handle:
-                handle.write(f"\n/{plan}\n")
+        if self.planning and (plan := session_plan(event)):
+            # The exporter uses its own ignore file outside the writable checkout.
+            with self.plan_exclude.open("a") as handle:
+                handle.write(f"{plan}\n")
         if kind == "PreToolUse":
             name = event["toolName"]
             repeated = not child and name in AGENT_TOOLS and event["toolCallId"] in self.pending
-            reason = None if repeated else self.denial(child, name, args)
+            reason = None if repeated else self.denial(child, name, args, cwd=event.get("cwd"))
             if reason:
                 response = {"decision": "block", "reason": reason}
             else:
@@ -112,7 +117,30 @@ class ZCodeBridge:
         self.save()
         return response
 
-    def denial(self, child: bool, name: str, args: dict) -> str | None:
+    def file_denial(self, name: str, args: dict, cwd: str | None) -> str | None:
+        workspace = self.request.workspace.resolve()
+        target = args.get("path", ".") if name in {"Glob", "Grep"} else args.get("file_path")
+        if not isinstance(target, str) or not target.strip() or target.startswith("~"):
+            return "Provide a path inside this task's workspace."
+        try:
+            directory = workspace if cwd is None else Path(cwd)
+            if not directory.is_absolute() or not directory.resolve().is_relative_to(workspace):
+                return "Tool working directory must be inside this task's workspace."
+            # ZCode normalizes dot segments before accessing the filesystem.
+            resolved = Path(os.path.normpath(directory / target)).resolve()
+            if name == "Glob" and resolved.is_relative_to(workspace):
+                resolved = (resolved / args.get("pattern", "")).resolve()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return "Cannot resolve this path inside the task workspace."
+        if not resolved.is_relative_to(workspace):
+            return "File tools are restricted to this task's workspace."
+        return None
+
+    def denial(self, child: bool, name: str, args: dict, *, cwd: str | None = None) -> str | None:
+        if name in READ_TOOLS | {"Edit", "Write"}:
+            reason = self.file_denial(name, args, cwd)
+            if reason:
+                return reason
         if child:
             return None if name in READ_TOOLS else "Explore is read-only; use only Read, Glob and Grep."
         if name == "AskUserQuestion" or args.get("run_in_background"):
@@ -194,7 +222,12 @@ class ZCodeBridge:
 
     @asynccontextmanager
     async def serve(self):
-        app = FastAPI()
+        async def authenticate(request: Request) -> None:
+            supplied = request.headers.get("authorization", "").encode()
+            if not secrets.compare_digest(supplied, f"Bearer {self.token}".encode()):
+                raise HTTPException(status_code=401, detail="Invalid task credential")
+
+        app = FastAPI(dependencies=[Depends(authenticate)])
         async with httpx.AsyncClient(timeout=self.request.timeout_seconds, trust_env=False) as client:
 
             @app.post("/hook")

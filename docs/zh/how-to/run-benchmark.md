@@ -279,6 +279,11 @@ N 统计整个任务累计成功启动的子执行实例，包含团队成员和
 登记团队成员时先预留启动名额，启动失败则释放名额。配额耗尽会返回给调用工具，便于 Agent 调整剩余工作安排。
 子 Agent 构造模型请求时会记录父 Agent 是否正在等待且没有其他工作，也会标记队员和异步子 Agent 能否继续接收工作。
 
+在 Linux 上运行 SWE-bench 时，Claude Code 和 DSH 每个任务使用独立的 bubblewrap 沙箱。
+请安装 `bwrap`，并为运行测评的用户启用非特权用户命名空间。文件工具、Bash 和子 Agent 共享当前任务的代码、
+私有状态和独立的 `/tmp`。其他任务的工作区和产物目录位于沙箱外。Claude 需要由支持嵌套用户命名空间的普通用户运行。
+请将 CLI 和运行时安装在测评输出目录之外。
+
 DSH live run 固定支持 **0.2.1-rc.2**，Node 要求为 `^22.19.0 || >=24`。
 先将受支持的 Node 加入 `PATH`；激活 Python 虚拟环境不会自动切换 Node。
 即使 `--agent-executable` 使用绝对路径，DSH 和运行时预检仍会通过 `PATH` 查找 `node`。
@@ -458,7 +463,12 @@ vllm bench serve --agentinfer run \
 
 `single` 禁止委派；`plan-subagent` 默认委派一次只读 Explore，批准计划后由主 Agent
 修改代码。Explore 只展示并允许 Read、Glob、Grep，以最终文本返回报告；主 Agent 的工具检查与审批由任务 Hook 处理。两种模式均关闭后台任务。
-权限模式不提供操作系统隔离，正式评测须使用外部沙箱或容器。
+运行 ZCode 需要 Linux bubblewrap（`bwrap`），并允许评测用户创建用户命名空间。
+每个 ZCode 任务及其 Bash、Explore 子进程只能看到本任务的工作区、运行状态、私有临时目录和只读运行时依赖。
+若自定义启动器的 Node 和 CLI 安装在非系统目录，可将所需绝对路径用冒号分隔后写入
+`AGENTBENCH_ZCODE_RUNTIME_PATHS`。请将评测输出放在这些运行时目录之外。
+文件工具按当前 ZCode 工作目录解析相对路径，Bash 切换目录后同样适用。
+每个任务使用独立凭据向自己的回环 Bridge 发送 Hook 和模型请求。
 
 可在 YAML 的 `agent` 下设置两个正整数上限，或使用 CLI 的 `--max-subagents` 和
 `--max-concurrent-subagents` 覆盖。例如：
@@ -479,8 +489,10 @@ agent:
 `zcode-lineage.json` 记录限额、累计启动数、峰值并发及各次委派状态；超时或取消时保留未完成委派记录。
 
 任务目录包含原始 `transcript.jsonl`、`zcode.stderr.log`、`zcode-hooks.jsonl`、`zcode-lineage.json`、
-`zcode-config.json` 和 `zcode-run-status.json`。代码修改仍导出为 `model.patch`；当前会话自动生成的计划文件
-不会混入补丁。`completed` 表示执行完成，代码是否正确仍需独立评分。
+`zcode-config.json` 和 `zcode-run-status.json`。代码修改导出为 `model.patch`，其中会排除当前会话自动生成的计划文件。
+运行器在启动 ZCode 前将工作区的初始提交保存到私有 Git 仓库，再通过独立沙箱对照该提交导出最终工作区，
+包含任务中已经提交的修改。基线提交 SHA 记录在 `zcode-run-status.json` 的 `patch_base_commit` 字段。
+`completed` 表示执行完成，代码正确性由评测器独立评分。
 
 ZCode 的原生 `turn.failed` 错误保存在 `zcode-run-status.json` 的 `native_error` 字段；
 上下文压缩或容量错误分类为 `model_context_exceeded`。模型工具列表随规划阶段变化，

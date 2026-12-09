@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -90,7 +91,25 @@ def test_agent_smoke(
         blockers.append("git executable is unavailable on PATH")
     if blockers:
         pytest.fail("; ".join(blockers))
-    asyncio.run(check_agent_preflight(agent_type, config.agent_executable))
+    user = config.effective_benchmark_run_as_user()
+    if user and os.name == "posix" and os.geteuid() == 0:
+        # Probe with the same credentials and kernel namespace permissions as the benchmark.
+        probe = [
+            sys.executable,
+            "-c",
+            "import asyncio, sys; from pathlib import Path; "
+            "from agentinfer.agentbench.agents.preflight import check_agent_preflight; "
+            "asyncio.run(check_agent_preflight(sys.argv[1], Path(sys.argv[2])))",
+            agent_type,
+            str(config.agent_executable),
+        ]
+        subprocess.run(
+            ["sudo", "-H", "-E", "-u", user, "env", f"PATH={os.environ['PATH']}", *probe],
+            cwd=config.repo_root,
+            check=True,
+        )
+    else:
+        asyncio.run(check_agent_preflight(agent_type, config.agent_executable))
 
     config = create_smoke_task(config)
     config = agentbench_server(config)

@@ -22,7 +22,6 @@ from .case_loader import (
     ensure_directory,
     grant_benchmark_user_dataset_access,
     prepare_runs_as_root,
-    resolve_benchmark_run_as_user,
 )
 from .server import managed_vllm
 
@@ -136,14 +135,7 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
             f"  vllm bench serve --agentinfer prepare {config.prepare_dataset} "
             f"--output-dir {output_dir}"
         )
-    directory_owner = (
-        None
-        if prepare_runs_as_root(config)
-        else resolve_benchmark_run_as_user(
-            agent_profile=config.agent_profile,
-            benchmark_run_as_user=config.benchmark_run_as_user,
-        )
-    )
+    directory_owner = None if prepare_runs_as_root(config) else config.effective_benchmark_run_as_user()
     ensure_directory(output_dir.parent, run_as_user=directory_owner)
     prefix = f"[benchmark:{config.scenario.value}] "
     if prepare_runs_as_root(config):

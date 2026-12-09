@@ -199,9 +199,13 @@ class E2EConfig:
         return self.case.deploy
 
     def effective_benchmark_run_as_user(self) -> str | None:
+        agent_type = self.case.benchmark_params.get("agent-type")
+        if self.benchmark_run_as_user and self.agent_profile == "single" and agent_type is None:
+            from agentinfer.agentbench.benchkit.config import load_config
+
+            agent_type = load_config(self.bench_config).agent.type
         return resolve_benchmark_run_as_user(
-            agent_profile=self.agent_profile,
-            benchmark_run_as_user=self.benchmark_run_as_user,
+            agent_profile=self.agent_profile, benchmark_run_as_user=self.benchmark_run_as_user, agent_type=agent_type
         )
 
     def make_result_dir(self, *, hardware_slug: str) -> Path:
@@ -671,10 +675,7 @@ def prepare_runs_as_root(config: E2EConfig, *, effective_uid: int | None = None)
 
     if os.name == "nt":
         return False
-    run_as_user = resolve_benchmark_run_as_user(
-        agent_profile=config.agent_profile,
-        benchmark_run_as_user=config.benchmark_run_as_user,
-    )
+    run_as_user = config.effective_benchmark_run_as_user()
     if not run_as_user:
         return False
     uid = os.geteuid() if effective_uid is None else effective_uid
@@ -688,10 +689,7 @@ def grant_benchmark_user_dataset_access(
 ) -> None:
     """Hand off root-prepared dataset inputs to the sudo-wrapped benchmark user."""
 
-    run_as_user = resolve_benchmark_run_as_user(
-        agent_profile=config.agent_profile,
-        benchmark_run_as_user=config.benchmark_run_as_user,
-    )
+    run_as_user = config.effective_benchmark_run_as_user()
     if not prepare_runs_as_root(config) or not run_as_user:
         return
     paths = {config.dataset_output_dir}
@@ -725,14 +723,13 @@ def ensure_directory(
     _chown_for_user(target, run_as_user)
 
 
-def resolve_benchmark_run_as_user(*, agent_profile: str, benchmark_run_as_user: str | None) -> str | None:
-    """Return the OS user for sudo wrapping; single profile never wraps."""
-
-    if agent_profile == "single":
-        return None
-    if agent_profile != PLAN_SUBAGENT_PROFILE:
-        return None
-    return benchmark_run_as_user
+def resolve_benchmark_run_as_user(
+    *, agent_profile: str, benchmark_run_as_user: str | None, agent_type: str | None = None
+) -> str | None:
+    """Use the selected account for plan-subagent and for Claude's nested Bash sandbox."""
+    if agent_profile == PLAN_SUBAGENT_PROFILE or (agent_profile == "single" and agent_type == "claude"):
+        return benchmark_run_as_user
+    return None
 
 
 def wrap_argv_for_user(
@@ -763,30 +760,6 @@ def wrap_argv_for_user(
         "-c",
         f"cd {shlex.quote(str(cwd))} && exec {command}",
     ]
-
-
-def maybe_wrap_argv(
-    argv: Sequence[str],
-    *,
-    agent_profile: str,
-    benchmark_run_as_user: str | None,
-    cwd: Path,
-    effective_uid: int | None = None,
-) -> list[str]:
-    """Apply sudo wrapping for plan-subagent when configured and running as root."""
-
-    run_as_user = resolve_benchmark_run_as_user(
-        agent_profile=agent_profile,
-        benchmark_run_as_user=benchmark_run_as_user,
-    )
-    if not run_as_user:
-        return list(argv)
-    return wrap_argv_for_user(
-        argv,
-        run_as_user=run_as_user,
-        cwd=cwd,
-        effective_uid=effective_uid,
-    )
 
 
 def _scenario_serve_args(config: E2EConfig) -> dict[str, Any]:
@@ -834,12 +807,8 @@ def build_benchmark_argv(config: E2EConfig, result_dir: Path) -> list[str]:
     params["host"] = config.host
     params["port"] = config.port
     argv = benchmark_params_to_run_args(params, result_dir, _repo_root())
-    return maybe_wrap_argv(
-        argv,
-        agent_profile=config.agent_profile,
-        benchmark_run_as_user=config.benchmark_run_as_user,
-        cwd=_repo_root(),
-    )
+    user = config.effective_benchmark_run_as_user()
+    return wrap_argv_for_user(argv, run_as_user=user, cwd=config.repo_root) if user else argv
 
 
 def build_prepare_argv(config: E2EConfig) -> list[str]:

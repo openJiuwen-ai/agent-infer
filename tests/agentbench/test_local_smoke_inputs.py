@@ -168,6 +168,15 @@ def test_non_planning_or_non_root_smoke_does_not_require_user(index, uid) -> Non
     validate_benchmark_user(config, effective_uid=uid)
 
 
+@pytest.mark.parametrize(("index", "expected"), [(0, "test-user"), (2, None)])
+def test_single_profile_uses_configured_account_for_claude_only(index, expected):
+    config = replace(
+        E2EConfig.from_case(load_case_file(SMOKE_CASE, benchmark_index=index)),
+        benchmark_run_as_user="test-user",
+    )
+    assert config.effective_benchmark_run_as_user() == expected
+
+
 @pytest.mark.parametrize("index", [1, 3, 7])
 def test_root_plan_smoke_requires_explicit_benchmark_user(index) -> None:
     """Every planning agent requires the same explicit CLI user when pytest is root."""
