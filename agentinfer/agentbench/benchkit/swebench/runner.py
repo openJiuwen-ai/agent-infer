@@ -60,13 +60,26 @@ def _run_id(output_dir: Path) -> str:
     return hashlib.sha256(str(output_dir.resolve()).encode()).hexdigest()[:12]
 
 
-def _ensure_plans(context, plans: list[SwebenchImagePlan]) -> list[SwebenchImagePlan]:
+def _ensure_plans(
+    context,
+    plans: list[SwebenchImagePlan],
+    stop_event: threading.Event | None = None,
+) -> list[SwebenchImagePlan]:
     """Prepare every image, downgrading one task's failure to unavailable."""
 
     container = context.config.agent.container
     node_arch = _node_arch(context)
     resolved = []
     for plan in plans:
+        if stop_event is not None and stop_event.is_set():
+            resolved.append(
+                replace(
+                    plan,
+                    available=False,
+                    reason="run cancelled during image preparation",
+                )
+            )
+            continue
         if plan.arch != node_arch:
             resolved.append(
                 replace(
@@ -82,6 +95,7 @@ def _ensure_plans(context, plans: list[SwebenchImagePlan]) -> list[SwebenchImage
                 mirrors=list(container.registry.mirrors),
                 username_env=container.registry.username_env,
                 password_env=container.registry.password_env,
+                stop_event=stop_event,
             )
         except Exception as exc:
             detail = " ".join(str(exc).split())[-300:] or type(exc).__name__
@@ -154,6 +168,60 @@ def _session_events(artifact_dir: Path, stdout: str, *, allow_partial: bool = Tr
     return _parse_events(stdout)
 
 
+def _session_snapshot(
+    artifact_dir: Path,
+    stdout: str,
+    *,
+    allow_partial: bool = True,
+    deadline: float | None = None,
+    root_id: str | None = None,
+) -> tuple[list[dict], dict[str, dict]]:
+    """Return the durable root transcript and every persisted session header.
+
+    The container path mirrors the local DSH runner's identity checks: the run
+    must have one root session, a durable log must exist for that root, and no
+    child log may stand in for it. ``root_id`` is the session ID the runner
+    created; stdout, when it names a root, must agree with it.
+    """
+
+    stdout_root = _stdout_root_session(stdout)
+    if root_id is None:
+        root_id = stdout_root
+    elif stdout_root is not None and stdout_root != root_id:
+        raise ValueError("DSH stdout root differs from the run session")
+    if root_id is None:
+        raise ValueError("DSH stdout does not identify one root session")
+    home = _copied_home(artifact_dir)
+    if home is None:
+        raise ValueError("DSH produced no durable session directory")
+    logs = find_session_logs(home)
+    if not logs:
+        raise ValueError("DSH produced no durable root session log")
+    headers: dict[str, dict] = {}
+    root_events = None
+    for path in logs:
+        events = load_session_log(
+            path,
+            allow_partial=allow_partial,
+            deadline=deadline,
+        )
+        if not events or events[0].get("type") != "session":
+            raise ValueError(f"Missing DSH session header: {path}")
+        session_id = events[0].get("id")
+        if not isinstance(session_id, str):
+            raise ValueError(f"Invalid DSH session identity: {path}")
+        if session_id in headers:
+            raise ValueError(f"Duplicate DSH session identity: {session_id}")
+        headers[session_id] = events[0]
+        if session_id == root_id:
+            if not session_is_root(events):
+                raise ValueError("DSH stdout root is a child session")
+            root_events = events
+    if root_events is None:
+        raise ValueError(f"Missing root DSH log: {root_id}")
+    return root_events, headers
+
+
 def _explicit_reason(events: list[dict]) -> TerminationReason | None:
     for event in reversed(events):
         event_type = event.get("type")
@@ -190,17 +258,42 @@ def _classify_execution(
     lineage: dict | None,
     profile,
     artifact_dir: Path,
+    *,
+    deadline: float | None = None,
+    session_id: str | None = None,
 ) -> tuple[TerminationReason | None, dict | None]:
     """Classify a finished DSH process, preferring its bridge lineage."""
 
-    events = _session_events(
-        artifact_dir,
-        executed.stdout,
-        allow_partial=executed.returncode != 0,
-    )
+    try:
+        events, headers = _session_snapshot(
+            artifact_dir,
+            executed.stdout,
+            allow_partial=executed.returncode != 0,
+            deadline=deadline,
+            root_id=session_id,
+        )
+    except (OSError, ValueError):
+        # Missing or contradictory session evidence is a harness failure, not
+        # a completed task. The exported patch is still retained.
+        return TerminationReason.HARNESS_ERROR, None
     reason = _classify_exit(executed.returncode, executed.stderr.encode(), events)
     if lineage is None:
+        if profile.enforce_plan_mode:
+            # Plan approval and subagent outcomes cannot be verified without
+            # the bridge lineage, so the run must not be counted as complete.
+            return TerminationReason.HARNESS_ERROR, None
         return reason, None
+    rows = [row for row in lineage.get("sessions") or [] if isinstance(row, dict)]
+    if set(headers) != {row.get("session_id") for row in rows}:
+        return TerminationReason.HARNESS_ERROR, None
+    if lineage.get("task_id") != (session_id or _stdout_root_session(executed.stdout)):
+        return TerminationReason.HARNESS_ERROR, None
+    for row in rows:
+        header = headers.get(row.get("session_id"))
+        if header is None or row.get("parent_program_id") != header.get("parentSession"):
+            return TerminationReason.HARNESS_ERROR, None
+        if (row.get("agent_role") == "lead") != session_is_root([header]):
+            return TerminationReason.HARNESS_ERROR, None
     failure = lineage.get("failure")
     if isinstance(failure, dict) and isinstance(failure.get("reason"), str):
         try:
@@ -322,14 +415,42 @@ def _run_task(
             # before the finally block removes it, matching the local DSH
             # runner's timeout behavior.
             timed_out = True
-        collected = patch.capture(runtime, base=base_commit, workdir=config.agent.container.workdir)
+        finally:
+            # One cleanup deadline covers transcript copy, decoding and patch
+            # export once the agent process has ended.
+            cleanup_deadline = time.monotonic() + config.experiment.cleanup_timeout_seconds
+            dsh.copy_home(
+                runtime,
+                output_dir,
+                timeout=cleanup_deadline - time.monotonic(),
+            )
+        if executed is not None and executed.returncode in (
+            dsh.TIMEOUT_EXIT_CODE,
+            dsh.KILLED_EXIT_CODE,
+        ):
+            # The in-container deadline stopped DSH and its children, so the
+            # exported patch is the state at the deadline.
+            timed_out = True
+        collected = patch.capture(
+            runtime,
+            base=base_commit,
+            workdir=config.agent.container.workdir,
+            timeout=max(0.1, cleanup_deadline - time.monotonic()),
+        )
         (output_dir / "model.patch").write_bytes(collected.data)
         lineage = dsh.read_lineage(output_dir)
         if timed_out:
             reason = TerminationReason.TIMEOUT
             failure = None
         else:
-            reason, failure = _classify_execution(executed, lineage, profile, output_dir)
+            reason, failure = _classify_execution(
+                executed,
+                lineage,
+                profile,
+                output_dir,
+                deadline=cleanup_deadline,
+                session_id=session_id,
+            )
         if reason is None:
             result = AgentRunResult(
                 agent_type=config.agent.type,
@@ -440,13 +561,20 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
 
     config = context.config
     run_id = _run_id(context.output_dir)
+    stop_event = threading.Event()
     plans = await asyncio.to_thread(
         plan_images,
         context.tasks,
         arch=config.agent.container.arch,
         inspect=False,
     )
-    plans = await asyncio.to_thread(_ensure_plans, context, plans)
+    try:
+        plans = await asyncio.to_thread(_ensure_plans, context, plans, stop_event)
+    except asyncio.CancelledError:
+        # Stop starting new pulls and terminate the Docker client that is
+        # already waiting, so cancellation does not keep downloading images.
+        stop_event.set()
+        raise
     atomic_write_json(
         context.output_dir / "evidence" / "swebench-images.json",
         {
@@ -467,7 +595,6 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
             ],
         },
     )
-    stop_event = threading.Event()
     start_lock = threading.Lock()
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=config.experiment.max_concurrency)
     futures = [

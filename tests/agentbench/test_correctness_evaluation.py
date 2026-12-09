@@ -762,6 +762,32 @@ def test_image_identity_capture_batches_verified_scale_and_deduplicates_aliases(
     assert result["task-0"] == result["same-image"]
 
 
+def test_local_generation_identity_ignores_new_container_fields():
+    from agentinfer.agentbench.benchkit.evaluation.compare import _normalized_generation
+
+    old = {"generation": {"agent": {"type": "dsh"}}}
+    new = {"generation": {"agent": {"type": "dsh", "sandbox": "local", "container": {"arch": None}}}}
+
+    assert _normalized_generation(old) == _normalized_generation(new)
+
+
+def test_container_generation_identity_stays_distinct():
+    from agentinfer.agentbench.benchkit.evaluation.compare import _normalized_generation
+
+    local = {"generation": {"agent": {"type": "dsh", "sandbox": "local"}}}
+    container = {
+        "generation": {
+            "agent": {
+                "type": "dsh",
+                "sandbox": "container",
+                "container": {"arch": "x86_64"},
+            }
+        }
+    }
+
+    assert _normalized_generation(local) != _normalized_generation(container)
+
+
 def test_image_identity_capture_keeps_partial_results_without_position_assumptions(monkeypatch):
     def inspect(command, **kwargs):
         return subprocess.CompletedProcess(

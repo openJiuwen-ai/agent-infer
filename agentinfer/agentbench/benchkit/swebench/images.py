@@ -10,11 +10,15 @@ binary copied into the container must match it.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
+import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,9 +112,14 @@ def plan_images(
     plans = []
     for task in tasks:
         image = image_key(task, requested)
-        available = local_image(image)
-        if not available and inspect:
-            available = remote_image(image)
+        if inspect:
+            available = local_image(image) or remote_image(image)
+            reason = None if available else "image is neither local nor reachable"
+        else:
+            # Availability and pulls are resolved per task by the caller so
+            # one slow Docker inspect cannot abort the whole batch.
+            available = False
+            reason = "image is not local; pull required"
         plans.append(
             SwebenchImagePlan(
                 task=task,
@@ -120,12 +129,40 @@ def plan_images(
                 image=image,
                 emulated=requested != host_arch(),
                 available=available,
-                reason=None
-                if available
-                else ("image is not local; pull required" if not inspect else "image is neither local nor reachable"),
+                reason=reason,
             )
         )
     return plans
+
+
+def _seed_docker_engine(config_dir: Path) -> None:
+    """Keep the caller's active Docker engine when isolating registry login.
+
+    A throwaway ``DOCKER_CONFIG`` would otherwise fall back to the default
+    engine, so inspect, pull, tag, and container start could target different
+    daemons. Copy the context metadata and the current context name, but not
+    credentials.
+    """
+
+    source = Path(os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")))
+    target = Path(config_dir)
+    contexts = source / "contexts"
+    if contexts.is_dir():
+        shutil.copytree(contexts, target / "contexts", dirs_exist_ok=True)
+    seeded: dict = {}
+    config_path = source / "config.json"
+    if config_path.is_file():
+        try:
+            seeded = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seeded = {}
+    for key in ("auths", "credsStore", "credHelpers"):
+        seeded.pop(key, None)
+    current = _run(["docker", "context", "show"], timeout=10).stdout.strip()
+    if current:
+        seeded["currentContext"] = current
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "config.json").write_text(json.dumps(seeded, indent=2) + "\n", encoding="utf-8")
 
 
 def registry_login(
@@ -163,6 +200,42 @@ def registry_login(
         raise RuntimeError(f"docker login to {registry} failed: {detail[-300:]}")
 
 
+def _run_cancellable(
+    arguments: list[str],
+    *,
+    timeout: float,
+    environment: dict[str, str] | None = None,
+    stop_event: threading.Event | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run one Docker client call and terminate it when the batch is cancelled."""
+
+    process = subprocess.Popen(
+        arguments,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment,
+    )
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stdout, stderr = process.communicate(timeout=0.5)
+            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            if stop_event is not None and stop_event.is_set():
+                process.terminate()
+                try:
+                    process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                raise RuntimeError(f"image pull cancelled: {' '.join(arguments)}") from None
+            if time.monotonic() >= deadline:
+                process.kill()
+                process.communicate()
+                raise
+
+
 def ensure_image(
     plan: SwebenchImagePlan,
     *,
@@ -170,33 +243,43 @@ def ensure_image(
     username_env: str | None = None,
     password_env: str | None = None,
     timeout: float = 5400.0,
+    stop_event: threading.Event | None = None,
 ) -> None:
     """Pull and tag one image if it is not already local.
 
     Credentials are used from a throwaway Docker config so a login never mutates
-    the caller's persistent Docker configuration.
+    the caller's persistent Docker configuration. A cancelled batch terminates
+    the waiting Docker client before starting another mirror.
     """
 
     if local_image(plan.image):
         return
+    if stop_event is not None and stop_event.is_set():
+        raise RuntimeError(f"image preparation cancelled: {plan.image}")
     with tempfile.TemporaryDirectory(prefix="agentbench-docker-") as config_dir:
         environment = None
         if username_env or password_env:
+            _seed_docker_engine(Path(config_dir))
             registry_login(username_env, password_env, docker_config=Path(config_dir))
             environment = {**os.environ, "DOCKER_CONFIG": config_dir}
         sources = [*mirrors, None] if mirrors else [None]
         errors = []
         for mirror in sources:
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError(f"image preparation cancelled: {plan.image}")
             reference = f"{mirror}/{plan.image}" if mirror else plan.image
             logger.info("pulling %s (%s)", reference, plan.platform)
             try:
-                result = _run(
+                result = _run_cancellable(
                     ["docker", "pull", "--platform", plan.platform, reference],
                     timeout=timeout,
                     environment=environment,
+                    stop_event=stop_event,
                 )
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
                 errors.append(f"{reference}: {type(exc).__name__}: {exc}")
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError(f"image preparation cancelled: {plan.image}") from exc
                 continue
             if result.returncode != 0:
                 errors.append(f"{reference}: {(result.stderr or result.stdout).strip()[-300:]}")

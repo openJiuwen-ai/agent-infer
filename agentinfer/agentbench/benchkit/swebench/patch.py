@@ -38,7 +38,7 @@ def head(
 ) -> str:
     """Return the workspace HEAD before the agent starts."""
 
-    result = runtime.exec(f"git -C {workdir} rev-parse HEAD", timeout=timeout)
+    result = runtime.exec("git rev-parse HEAD", workdir=workdir, timeout=timeout)
     commit = result.stdout.strip()
     if result.returncode != 0 or not _COMMIT_RE.fullmatch(commit):
         raise RuntimeError(f"git rev-parse HEAD failed: {result.stderr or result.stdout}")
@@ -62,12 +62,13 @@ def capture(
 
     if base is not None and not _COMMIT_RE.fullmatch(base):
         raise ValueError(f"invalid git base commit: {base!r}")
-    staged = runtime.exec(f"git -C {workdir} add -A", timeout=timeout)
+    staged = runtime.exec("git add -A", workdir=workdir, timeout=timeout)
     if staged.returncode != 0:
         raise RuntimeError(f"git add failed: {staged.stderr or staged.stdout}")
     revision = base or "--cached"
     code, stdout, stderr = runtime.exec_bytes(
-        f"git -C {workdir} diff {revision} --binary --no-color --full-index",
+        f"git diff {revision} --binary --no-color --full-index",
+        workdir=workdir,
         timeout=timeout,
     )
     if code != 0:
@@ -75,7 +76,8 @@ def capture(
     if len(stdout) > max_bytes:
         raise RuntimeError(f"model patch is too large: {len(stdout)} bytes > {max_bytes}")
     names = runtime.exec(
-        f"git -C {workdir} diff {revision} --name-only",
+        f"git diff {revision} --name-only",
+        workdir=workdir,
         timeout=timeout,
     )
     files = tuple(line for line in names.stdout.splitlines() if line.strip())

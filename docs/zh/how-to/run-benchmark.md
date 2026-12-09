@@ -73,7 +73,8 @@ PYTHONPATH=. vllm bench serve --agentinfer run \
 - Docker 必须能获取 `swebench/sweb.eval.<arch>.<instance>:latest`。可用
   `agent.container.registry.mirrors`、`username_env`、`password_env` 配置 mirror 或 Docker Hub 凭据；
   凭据只写入临时 Docker config。
-- 必须使用 `network: host`，DSH 才能访问宿主 loopback 上的 Request Proxy。
+- 必须使用 `network: host`，DSH 才能访问宿主 loopback 上的 Request Proxy。启用 host 网络后，
+  任务内代码也能访问宿主机 loopback 上监听的其他服务；请仅在可接受该网络边界的场景启用容器模式。
 - 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
   x86_64 Node。不做自动架构回退。
 - 官方评分时 evaluation YAML 中的 `arch` 可省略；容器模式下未设置时会继承 `container.arch`

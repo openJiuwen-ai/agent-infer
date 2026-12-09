@@ -90,6 +90,32 @@ def load_evaluation(path: Path) -> tuple[EvaluationSummary, dict, dict[str, dict
     return summary, manifest, {r["instance_id"]: r for r in results}
 
 
+def _normalized_generation(manifest: dict) -> dict:
+    """Normalize the agent identity of a local run across manifest versions.
+
+    Older manifests omit ``sandbox`` and the container block, which never took
+    part in a local run. Treating a missing sandbox as local keeps those
+    baselines comparable while container runs stay distinct.
+    """
+
+    generation = manifest.get("generation") or {}
+    if not isinstance(generation, dict):
+        return generation
+    agent = generation.get("agent")
+    if not isinstance(agent, dict):
+        return generation
+    normalized = dict(agent)
+    sandbox = normalized.get("sandbox")
+    if sandbox is None:
+        normalized["sandbox"] = "local"
+        sandbox = "local"
+    if sandbox == "local":
+        normalized.pop("container", None)
+    result = dict(generation)
+    result["agent"] = normalized
+    return result
+
+
 def compare_correctness(baseline: Path, candidate: Path) -> dict:
     report: dict[str, Any] = {"status": "insufficient_evidence", "reasons": []}
     try:
@@ -102,7 +128,13 @@ def compare_correctness(baseline: Path, candidate: Path) -> dict:
     if set(bt) != set(ct):
         report["reasons"].append("completed task sets differ")
     for key in ("dataset_sha256", "generation", "harness", "adapter_version"):
-        if not bm.get(key) or not cm.get(key) or bm[key] != cm[key]:
+        if key == "generation":
+            left = _normalized_generation(bm)
+            right = _normalized_generation(cm)
+        else:
+            left = bm.get(key)
+            right = cm.get(key)
+        if not left or not right or left != right:
             report["reasons"].append(f"incompatible or missing {key}")
     for key in _COMPARISON_CONFIG_KEYS:
         if bm["config"].get(key) != cm["config"].get(key):

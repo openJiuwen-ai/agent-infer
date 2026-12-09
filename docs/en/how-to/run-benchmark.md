@@ -76,7 +76,9 @@ Notes:
 - Docker must be able to see `swebench/sweb.eval.<arch>.<instance>:latest`. Configure
   `agent.container.registry.mirrors`, `username_env`, and `password_env` to use a mirror or Docker Hub
   credentials; credentials are used from a throwaway Docker config.
-- `network: host` is required because DSH reaches the loopback Request Proxy.
+- `network: host` is required because DSH reaches the loopback Request Proxy. With host networking,
+  code in the task can also reach any other service the host exposes on a loopback address; enable
+  container mode only where that boundary is acceptable.
 - The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
   and provide a matching x86_64 Node. There is no automatic architecture fallback.
 - For official scoring, `arch` in the evaluation YAML is optional; when unset, a container-mode run

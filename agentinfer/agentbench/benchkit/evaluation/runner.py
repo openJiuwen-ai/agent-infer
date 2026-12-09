@@ -52,6 +52,52 @@ def _resolve_arch(config: EvaluationConfig) -> str:
     return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
 
 
+def _recorded_arch(run: Path, prepared: dict) -> str | None:
+    """Return the architecture the generation run actually used, if recorded."""
+
+    generation = prepared.get("generation") or {}
+    agent = generation.get("agent") if isinstance(generation, dict) else None
+    if not isinstance(agent, dict) or agent.get("sandbox") != "container":
+        # A local run carries no instance image and keeps the historical host
+        # default.
+        return None
+    container = agent.get("container")
+    if isinstance(container, dict):
+        arch = container.get("arch")
+        if arch in ("arm64", "x86_64"):
+            return arch
+    evidence = run / "evidence" / "swebench-images.json"
+    try:
+        document = json.loads(evidence.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        document = {}
+    for plan in document.get("plans") or []:
+        if not isinstance(plan, dict):
+            continue
+        arch = plan.get("arch") or plan.get("requested_arch")
+        if arch in ("arm64", "x86_64"):
+            return arch
+    for task_dir in sorted((run / "tasks").glob("*")):
+        try:
+            arch = json.loads((task_dir / "container.json").read_text(encoding="utf-8")).get("arch")
+        except (OSError, ValueError):
+            continue
+        if arch in ("arm64", "x86_64"):
+            return arch
+    return None
+
+
+def _effective_arch(run: Path, config: EvaluationConfig, prepared: dict) -> str:
+    """Resolve the grading arch once for image probing and harness launch."""
+
+    if config.arch:
+        return config.arch
+    recorded = _recorded_arch(run, prepared)
+    if recorded is not None:
+        return recorded
+    return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
+
+
 def harness_identity(config: EvaluationConfig, dataset: Path, timeout: float) -> dict:
     result = subprocess.run(
         [
@@ -151,7 +197,11 @@ def cleanup_containers(run_id: str, timeout: int) -> list[str]:
 
 
 def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None) -> tuple[Path, int]:
-    prepared = prepare_inputs(run.resolve())
+    run = run.resolve()
+    prepared = prepare_inputs(run)
+    # A standalone evaluate must grade with the architecture the run was
+    # generated on; only an explicit evaluation config overrides it.
+    config = config.model_copy(update={"arch": _effective_arch(run, config, prepared)})
     evaluation_id = "eval-" + uuid.uuid4().hex
     output = (output_dir or run / "evaluations" / evaluation_id).absolute()
     output.mkdir(parents=True, exist_ok=False)

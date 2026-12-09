@@ -154,9 +154,9 @@ class ContainerRuntime:
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
 
-    def copy_out(self, source: str, destination: Path) -> None:
+    def copy_out(self, source: str, destination: Path, *, timeout: float = 600.0) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        result = _run(["docker", "cp", f"{self.name}:{source}", str(destination)], timeout=600)
+        result = _run(["docker", "cp", f"{self.name}:{source}", str(destination)], timeout=timeout)
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
 

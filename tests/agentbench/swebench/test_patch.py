@@ -39,11 +39,24 @@ class LocalGitRuntime(ContainerRuntime):
         super().__init__("local-git")
 
     def exec(self, command: str, **kwargs) -> ExecResult:
-        result = subprocess.run(command, shell=True, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=kwargs.get("workdir"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         return ExecResult(result.returncode, result.stdout, result.stderr)
 
     def exec_bytes(self, command: str, **kwargs):
-        result = subprocess.run(command, shell=True, capture_output=True, check=False)
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=kwargs.get("workdir"),
+            capture_output=True,
+            check=False,
+        )
         return result.returncode, result.stdout, result.stderr
 
 

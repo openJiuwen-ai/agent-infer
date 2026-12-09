@@ -62,6 +62,17 @@ def test_plan_without_inspection_keeps_requested_arch_even_if_x86_is_local(monke
     assert plans[0].reason == "image is not local; pull required"
 
 
+def test_plan_without_inspection_does_not_inspect_docker(monkeypatch):
+    def fail(image):
+        raise AssertionError("inspect must be resolved per task")
+
+    monkeypatch.setattr(images, "local_image", fail)
+
+    plans = images.plan_images([task()], arch="arm64", inspect=False)
+
+    assert plans[0].available is False
+
+
 def test_plan_reports_unavailable_image(monkeypatch):
     monkeypatch.setattr(images, "host_arch", lambda: "arm64")
     monkeypatch.setattr(images, "local_image", lambda image: False)
@@ -192,12 +203,16 @@ def test_ensure_image_pulls_with_throwaway_docker_config(monkeypatch):
         captured["config"] = docker_config
 
     def fake_run(arguments, *, timeout=30.0, environment=None):
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def fake_pull(arguments, *, timeout, environment=None, stop_event=None):
         captured.setdefault("environments", []).append(environment)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(images, "local_image", lambda image: False)
     monkeypatch.setattr(images, "registry_login", fake_login)
     monkeypatch.setattr(images, "_run", fake_run)
+    monkeypatch.setattr(images, "_run_cancellable", fake_pull)
 
     images.ensure_image(plan, username_env="USER_ENV", password_env="PASSWORD_ENV")
 

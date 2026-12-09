@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +25,7 @@ from ...agents.dsh.instance import build_dsh_settings
 from ...agents.dsh.profiles import DshProfile, get_profile
 from ...agents.dsh.runtime import DSH_VERSION
 from ..dataset import Task
-from .container import ContainerRuntime, ExecResult
+from .container import ContainerRuntime, ContainerTimeout, ExecResult
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,28 @@ REMOTE_LINEAGE = f"{REMOTE_HOME}/dsh-lineage.json"
 REMOTE_PROMPT = f"{REMOTE_HOME}/prompt.txt"
 
 _TITLE_PATCH = "- id: session-title-llm\n  disabled: true\n"
+
+# GNU timeout exits 124 (or 137 after SIGKILL) when its deadline expires.
+TIMEOUT_EXIT_CODE = 124
+KILLED_EXIT_CODE = 137
+# Extra time the in-container deadline needs to terminate DSH and its children.
+KILL_GRACE_SECONDS = 10
+
+
+def _stop_dsh(runtime: ContainerRuntime) -> None:
+    """Terminate the in-container DSH process group after a host timeout."""
+
+    for signal in ("TERM", "KILL"):
+        try:
+            runtime.exec(
+                f"pkill -{signal} -f 'dsh --profile headless' || true",
+                timeout=15,
+            )
+        except Exception as exc:  # the container may already be gone
+            logger.warning("unable to stop DSH in %s: %s", runtime.name, exc)
+            return
+        time.sleep(1)
+
 
 # The disposable container is the isolation boundary. DSH's confined bash
 # backend requires bubblewrap or Landlock, which official images may not have,
@@ -231,20 +255,37 @@ def run(
         "PAGER": "cat",
         "GIT_PAGER": "cat",
     }
+    seconds = max(1, math.ceil(timeout))
+    command = (
+        "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
+        f"timeout --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds}s "
+        f"dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT}"
+    )
     try:
         result = runtime.exec(
-            "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
-            f"dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT}",
-            timeout=timeout,
+            command,
+            timeout=timeout + KILL_GRACE_SECONDS + 30,
             environment=environment,
             workdir=workdir,
         )
-    finally:
-        # Copy even after a timeout so lineage can classify the partial run.
-        try:
-            runtime.copy_out(REMOTE_HOME, artifact_dir / "dsh-home-container")
-        except Exception as exc:  # transcripts are evidence, never a task failure
-            logger.warning("unable to copy DSH home from %s: %s", runtime.name, exc)
+    except ContainerTimeout:
+        # The host-side client gave up before the in-container deadline. Stop
+        # DSH and its children so the patch cannot advance while it is exported.
+        _stop_dsh(runtime)
+        raise
     (artifact_dir / "dsh.stdout.log").write_text(result.stdout, encoding="utf-8", errors="replace")
     (artifact_dir / "dsh.stderr.log").write_text(result.stderr, encoding="utf-8", errors="replace")
     return result
+
+
+def copy_home(runtime: ContainerRuntime, artifact_dir: Path, *, timeout: float) -> None:
+    """Copy the DSH home after the process has stopped, within the cleanup budget."""
+
+    try:
+        runtime.copy_out(
+            REMOTE_HOME,
+            artifact_dir / "dsh-home-container",
+            timeout=max(0.1, timeout),
+        )
+    except Exception as exc:  # transcripts are evidence, never a task failure
+        logger.warning("unable to copy DSH home from %s: %s", runtime.name, exc)

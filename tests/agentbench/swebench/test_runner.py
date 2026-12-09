@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, TerminationReason
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import runner
@@ -44,7 +46,11 @@ def context(arch: str, *, output_dir: Path, tasks: tuple[Task, ...] = ()):
                 ),
             ),
             backend=SimpleNamespace(model="model"),
-            experiment=SimpleNamespace(task_timeout_seconds=1, max_concurrency=2),
+            experiment=SimpleNamespace(
+                task_timeout_seconds=1,
+                max_concurrency=2,
+                cleanup_timeout_seconds=10,
+            ),
         ),
         output_dir=output_dir,
         preflight=SimpleNamespace(capabilities={"arch": arch}),
@@ -176,7 +182,9 @@ def test_timeout_uses_failed_outcome_and_keeps_patch(tmp_path, monkeypatch):
         "patch": "exported",
         "termination_reason": "timeout",
     }
-    assert captured == [{"base": BASE_COMMIT, "workdir": "/testbed"}]
+    assert captured[0]["base"] == BASE_COMMIT
+    assert captured[0]["workdir"] == "/testbed"
+    assert captured[0]["timeout"] > 0
     assert runtime.stopped is True
 
 
@@ -191,11 +199,22 @@ def test_lineage_failure_classifies_plan_subagent(tmp_path, monkeypatch):
         lambda *args, **kwargs: (SimpleNamespace(name="plan-subagent", enforce_plan_mode=True), "prompt"),
     )
     monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(runner.uuid, "uuid4", lambda: "root")
     failure = {"reason": "plan_not_approved", "session_id": "root", "message": "plan was not approved"}
     monkeypatch.setattr(
         runner.dsh,
         "read_lineage",
-        lambda *args, **kwargs: {"failure": failure, "sessions": [], "auto_plan_approvals": 0},
+        lambda *args, **kwargs: {
+            "task_id": "root",
+            "failure": failure,
+            "sessions": [],
+            "auto_plan_approvals": 0,
+        },
+    )
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
     )
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
     monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
@@ -286,6 +305,11 @@ def test_second_image_failure_keeps_both_task_results(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
     monkeypatch.setattr(runner.dsh, "read_lineage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
+    )
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
     monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
     cleaned = []
@@ -307,3 +331,78 @@ def test_second_image_failure_keeps_both_task_results(tmp_path, monkeypatch):
     assert by_id[first.instance_id].outcome == AgentRunOutcome.COMPLETED
     assert by_id[second.instance_id].outcome == AgentRunOutcome.FAILED
     assert cleaned == [runner._run_id(ctx.output_dir)]
+
+
+def test_session_snapshot_rejects_a_child_log_as_root(tmp_path):
+    session = tmp_path / "dsh-home-container" / "sessions" / "child"
+    session.mkdir(parents=True)
+    (session / "session.jsonl").write_text(
+        json.dumps({"type": "session", "id": "child", "parentSession": "root"}) + "\n",
+        encoding="utf-8",
+    )
+    stdout = json.dumps({"type": "session", "sessionId": "child"}) + "\n"
+
+    with pytest.raises(ValueError):
+        runner._session_snapshot(tmp_path, stdout)
+
+
+def test_plan_mode_without_lineage_is_a_harness_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
+    )
+
+    reason, failure = runner._classify_execution(
+        ExecResult(0, COMPLETE_EVENT, ""),
+        None,
+        SimpleNamespace(enforce_plan_mode=True),
+        tmp_path,
+    )
+
+    assert reason is TerminationReason.HARNESS_ERROR
+    assert failure is None
+
+
+def test_cancelled_image_preparation_skips_remaining_tasks(monkeypatch):
+    stop_event = threading.Event()
+    stop_event.set()
+    calls = []
+
+    def ensure(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(runner, "ensure_image", ensure)
+
+    resolved = runner._ensure_plans(
+        context("arm64", output_dir=Path(".")),
+        [plan(), plan()],
+        stop_event,
+    )
+
+    assert calls == []
+    assert all(not item.available for item in resolved)
+    assert all("cancelled" in (item.reason or "") for item in resolved)
+
+
+def test_container_deadline_wraps_dsh(tmp_path):
+    captured = {}
+
+    class FakeRuntime:
+        name = "fake"
+
+        def exec(self, command, **kwargs):
+            captured["command"] = command
+            return ExecResult(runner.dsh.TIMEOUT_EXIT_CODE, "", "")
+
+    result = runner.dsh.run(
+        FakeRuntime(),
+        artifact_dir=tmp_path,
+        profile=SimpleNamespace(name="single"),
+        session_id="session",
+        timeout=5,
+        workdir="/testbed",
+    )
+
+    assert "timeout --signal=TERM --kill-after=" in captured["command"]
+    assert result.returncode == runner.dsh.TIMEOUT_EXIT_CODE
