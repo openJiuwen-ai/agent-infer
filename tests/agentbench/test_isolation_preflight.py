@@ -49,6 +49,10 @@ def test_claude_preflight_passes_with_isolation_deps(
         lambda name: f"/usr/bin/{name}",
     )
 
+    monkeypatch.setattr(
+        "agentinfer.agentbench.agents.claude.runtime.task_cli_command",
+        lambda executable, workspace, state: ["bwrap", "--", str(executable)],
+    )
     asyncio.run(ClaudeRuntime().preflight(Path("claude")))
 
 

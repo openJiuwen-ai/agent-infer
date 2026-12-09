@@ -13,6 +13,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ...benchkit.sandbox import task_cli_command
 from ...benchkit.workspace import export_patch, workspace_has_changes
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from .interaction import InteractionContext, InteractionController, InteractionState, handler_types_for_profile
@@ -263,22 +264,6 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
         request.api_base_url,
         request.model,
     )
-    command = [
-        str(request.executable),
-        "--session-id",
-        session_id,
-        "--settings",
-        str(settings_path),
-        "--permission-mode",
-        profile.permission_mode,
-        "--model",
-        request.model,
-        "--disable-slash-commands",
-        "--disallowedTools",
-        ",".join(profile.tool_policy.disallowed_tools),
-    ]
-    await _write_text_async(artifact_dir / "claude-launch-command.txt", shlex.join(command) + "\n")
-
     state = InteractionState()
     controller = InteractionController(
         handler_types_for_profile(profile.interaction_profile),
@@ -290,6 +275,27 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
 
     try:
         _remaining_seconds(task_deadline)
+        command = [
+            *task_cli_command(
+                request.executable,
+                request.workspace,
+                claude_state_dir,
+                runtime_paths=[Path(__file__).with_name("fence.py")],
+                readonly=(settings_path,),
+            ),
+            "--session-id",
+            session_id,
+            "--settings",
+            str(settings_path),
+            "--permission-mode",
+            profile.permission_mode,
+            "--model",
+            request.model,
+            "--disable-slash-commands",
+            "--disallowedTools",
+            ",".join(profile.tool_policy.disallowed_tools),
+        ]
+        await _write_text_async(artifact_dir / "claude-launch-command.txt", shlex.join(command) + "\n")
         tmux_owned = True
         launch_task = asyncio.create_task(
             asyncio.to_thread(

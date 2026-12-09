@@ -62,6 +62,18 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+          - >-
+            sudo -H -u test-user env ZCODE_TEST_EXECUTABLE=/usr/local/bin/zcode-launcher
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache-zcode
+            tests/agentbench/agents/zcode/test_zcode_integration.py::test_serial_tasks_isolate_workspaces_and_patches
+          # The real CLI tests require user namespaces supplied by this service.
+          - |
+            sudo -H -u test-user env CLAUDE_TEST_EXECUTABLE=/usr/local/bin/claude DSH_TEST_EXECUTABLE=/usr/local/bin/dsh bash -eu <<'PYTEST'
+            python3 -m pytest -q -m "cpu and ready" -o cache_dir=/tmp/pytest-cache-workspace \
+              tests/agentbench/agents/claude/test_workspace_isolation.py \
+              tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py \
+              tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py
+            PYTEST
           # Reuse the upstream runtime checks with a simulated model before loading vLLM.
           - |
             mkdir -p test-results/function/agentbench
@@ -194,7 +206,11 @@ steps:
       - label: "ut"
         key: unit-tests
         commands:
-          - pytest tests -sv -m "cpu and ready"
+          - >-
+            pytest tests -sv -m "cpu and ready"
+            --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py
+            --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
+            --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py
         timeout_in_minutes: 20
         mirror_hardwares: cpu_small
       - label: "Terminal-Bench adapters"

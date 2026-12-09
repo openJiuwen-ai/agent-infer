@@ -298,6 +298,12 @@ vllm bench serve --agentinfer run \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
+On Linux, SWE-bench runs Claude Code and DSH in a per-task bubblewrap sandbox. Install `bwrap`
+and enable unprivileged user namespaces for the benchmark user. File tools, Bash and subagents share
+the current checkout, task-local state and a private `/tmp`. Sibling checkouts and their artifacts
+are outside the sandbox. Run Claude as an unprivileged user with nested user namespaces enabled.
+Install the CLI and its runtime outside the task output tree.
+
 DSH live runs require **0.2.1-rc.2** and Node `^22.19.0 || >=24`.
 Put a supported Node on `PATH` first; activating a Python virtual environment does not switch Node.
 DSH and runtime preflight look up `node` through `PATH` even when `--agent-executable` is an absolute path.
@@ -448,8 +454,13 @@ synchronous Hook decisions, using the official CLI without patching ZCode.
 `single` disables delegation. `plan-subagent` defaults to one read-only Explore delegation before plan approval
 and lead implementation. Explore exposes and permits only Read, Glob and Grep, returning its report
 as final text; task Hooks handle the lead's tool policy and approvals. Background work is disabled.
-Permission modes are not OS sandboxes; use an
-external sandbox or container for production benchmarks.
+Install Linux bubblewrap (`bwrap`) and enable unprivileged user namespaces for the benchmark user.
+Each ZCode process, including Bash and Explore, sees only its own checkout, task-local state,
+private temporary files and read-only runtime dependencies. For a launcher with dependencies
+outside the system installation, set `AGENTBENCH_ZCODE_RUNTIME_PATHS` to the colon-separated
+absolute paths of its Node installation and CLI bundle. Keep benchmark outputs outside those directories.
+File tools resolve relative paths from the current ZCode working directory, including after Bash changes
+directory. Each task authenticates its Hook and model requests to its own loopback bridge.
 
 Set positive limits under `agent` in YAML, or override them with `--max-subagents` and
 `--max-concurrent-subagents`:
@@ -473,7 +484,10 @@ count, peak concurrency and delegation statuses, retaining unfinished calls on t
 
 Task artifacts include raw `transcript.jsonl`, `zcode.stderr.log`, `zcode-hooks.jsonl`, `zcode-lineage.json`,
 `zcode-config.json` and `zcode-run-status.json`. Patches use the existing `model.patch` format and exclude
-only the current session's generated plan file. Execution completion is separate from independent scoring.
+the session's generated plan file. Before launching ZCode, the runner saves the initial checkout commit
+in a private Git repository. A separate sandbox exports the final worktree against that commit, including
+edits committed during the task. The baseline SHA is recorded as `patch_base_commit` in `zcode-run-status.json`.
+Execution completion is separate from independent scoring.
 
 Native ZCode `turn.failed` details are preserved as `native_error` in `zcode-run-status.json`;
 context capacity/compaction failures use `model_context_exceeded`. The advertised tools follow the

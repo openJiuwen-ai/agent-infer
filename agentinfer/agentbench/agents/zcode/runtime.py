@@ -17,6 +17,7 @@ from ..preflight import check_executable_output
 from .instance import prompt_environment
 from .profiles import ZCodeProfile, get_profile
 from .runner import run_zcode
+from .sandbox import sandbox_command
 
 ZCODE_VERSION = "0.17.1"
 
@@ -34,7 +35,8 @@ class ZCodeRuntime:
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             home = cwd / "zcode-home"
-            home.mkdir()
+            temporary = home / "tmp"
+            temporary.mkdir(parents=True)
             environment = {
                 key: value
                 for key, value in os.environ.items()
@@ -44,7 +46,7 @@ class ZCodeRuntime:
                 {
                     "HOME": str(home),
                     "USERPROFILE": str(home),
-                    "TMPDIR": directory,
+                    "TMPDIR": str(temporary),
                     "ZCODE_DATA_BASE_DIR": str(home),
                     "ZCODE_STORAGE_DIR": str(home / ".zcode/cli"),
                     "ZCODE_LOG_DIR": str(home / "logs"),
@@ -60,12 +62,12 @@ class ZCodeRuntime:
                 env=environment,
             )
 
-            async def probe(args, env=environment):
+            async def probe(command, env=environment, *, working_directory=cwd):
                 try:
                     return await asyncio.to_thread(
                         subprocess.run,
-                        [str(path), *args],
-                        cwd=cwd,
+                        command,
+                        cwd=working_directory,
                         env=env,
                         capture_output=True,
                         text=True,
@@ -80,23 +82,26 @@ class ZCodeRuntime:
                         f"ZCode preflight failed: expected={ZCODE_VERSION}, path={path}\n{detail}"
                     ) from exc
 
-            version = await probe(["--version"])
+            version = await probe([str(path), "--version"])
             if version.stdout.strip() != ZCODE_VERSION:
                 raise RuntimeError(f"Expected ZCode CLI {ZCODE_VERSION}, got {version.stdout.strip()}")
             prompt = cwd / "prompt.txt"
             prompt.write_text("AgentBench prompt transport probe")
+            workspace = cwd / "workspace"
+            workspace.mkdir()
             await probe(
-                ["--prompt", str(prompt), "--help"],
+                [*sandbox_command(path, workspace, prompt, home), "--prompt", str(prompt), "--help"],
                 env={**environment, **prompt_environment(prompt)},
+                working_directory=workspace,
             )
             if not (home / "prompt.loaded").exists():
                 raise RuntimeError("ZCode launcher must preserve NODE_OPTIONS for prompt file loading")
-            doctor = await probe(["doctor", "--json"])
+            doctor = await probe([str(path), "doctor", "--json"])
         return AgentPreflightReport(
             runtime="zcode",
             executable=str(path),
             versions={"zcode": version.stdout.strip()},
-            capabilities={"headless": True, "hooks": True, "prompt_file": True, "sandbox": "external"},
+            capabilities={"headless": True, "hooks": True, "prompt_file": True, "sandbox": "bubblewrap"},
             installation={
                 "launcher_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "doctor": json.loads(doctor.stdout),
