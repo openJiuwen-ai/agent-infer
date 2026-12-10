@@ -249,6 +249,45 @@ def test_inconsistent_source_rejected(source, change):
         prepare_inputs(source)
 
 
+def _container_run(source: Path) -> None:
+    update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
+    for iid in ("astropy__astropy-0", "astropy__astropy-1"):
+        atomic_write_json(
+            source / "tasks" / iid / "container.json",
+            {"task_base_commit": "abc", "base_commit_verified": True, "arch": "x86_64"},
+        )
+
+
+def test_container_base_evidence_is_required(source):
+    update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
+
+    with pytest.raises(ValueError, match="container evidence is missing"):
+        prepare_inputs(source)
+
+
+@pytest.mark.parametrize("change", ["missing_base", "mismatch", "unverified"])
+def test_container_base_evidence_must_be_verified(source, change):
+    _container_run(source)
+    path = source / "tasks" / "astropy__astropy-0" / "container.json"
+    if change == "missing_base":
+        update(path, lambda d: d.pop("task_base_commit"))
+    elif change == "mismatch":
+        update(path, lambda d: d.update(task_base_commit="def"))
+    else:
+        update(path, lambda d: d.update(base_commit_verified=False))
+
+    with pytest.raises(ValueError, match="container base commit"):
+        prepare_inputs(source)
+
+
+def test_container_base_evidence_is_recorded_in_source_hashes(source):
+    _container_run(source)
+
+    prepared = prepare_inputs(source)
+
+    assert "tasks/astropy__astropy-0/container.json" in prepared["source_hashes"]
+
+
 @pytest.mark.parametrize("fault", ["missing", "invalid_utf8"])
 def test_invalid_patch_is_error_and_does_not_shrink_total(source, fake_harness, fault):
     task = source / "tasks/astropy__astropy-0"

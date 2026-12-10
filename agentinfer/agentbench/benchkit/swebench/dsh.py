@@ -104,7 +104,24 @@ def resolve_package_layout(value: Path) -> DshPackageLayout:
     raise ValueError(f"DSH package has no lib/bin.js: {value}")
 
 
-def setup(runtime: ContainerRuntime, *, node_executable: Path, dsh_package: Path) -> DshSetup:
+def _remaining(deadline: float | None, fallback: float) -> float:
+    """Return the time left for one setup step, capped by its own limit."""
+
+    if deadline is None:
+        return fallback
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ContainerTimeout("task deadline expired while preparing the container")
+    return min(fallback, remaining)
+
+
+def setup(
+    runtime: ContainerRuntime,
+    *,
+    node_executable: Path,
+    dsh_package: Path,
+    deadline: float | None = None,
+) -> DshSetup:
     """Copy Node and DSH into the container and verify both versions."""
 
     layout = resolve_package_layout(dsh_package)
@@ -115,23 +132,27 @@ def setup(runtime: ContainerRuntime, *, node_executable: Path, dsh_package: Path
     npm_root = layout.bin_relative.startswith("node_modules/")
     if npm_root:
         targets += f" {REMOTE_PACKAGE}/node_modules"
-    prepared = runtime.exec(f"mkdir -p {targets}", timeout=30)
+    prepared = runtime.exec(f"mkdir -p {targets}", timeout=_remaining(deadline, 30))
     if prepared.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {prepared.stderr or prepared.stdout}")
     bin_path = f"{REMOTE_PACKAGE}/{layout.bin_relative}"
-    runtime.copy_in(node, REMOTE_NODE)
+    runtime.copy_in(node, REMOTE_NODE, timeout=_remaining(deadline, 600))
     if npm_root:
         # An npm install root can also be a project checkout. Upload only the
         # dependency tree that DSH needs, never .npmrc, .git, or other files.
-        runtime.copy_dir_contents(layout.source / "node_modules", f"{REMOTE_PACKAGE}/node_modules")
+        runtime.copy_dir_contents(
+            layout.source / "node_modules",
+            f"{REMOTE_PACKAGE}/node_modules",
+            timeout=_remaining(deadline, 600),
+        )
     else:
-        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE)
+        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE, timeout=_remaining(deadline, 600))
     linked = runtime.exec(
         f"chmod 755 {REMOTE_NODE} {bin_path} && "
         f"ln -sfn {REMOTE_NODE} /usr/local/bin/node && "
         f"ln -sfn {bin_path} /usr/local/bin/dsh && "
         "node --version && dsh --version",
-        timeout=60,
+        timeout=_remaining(deadline, 60),
     )
     if linked.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {linked.stderr or linked.stdout}")
@@ -163,6 +184,7 @@ def prepare_home(
     session_id: str,
     context_window: int,
     max_tokens: int,
+    deadline: float | None = None,
 ) -> tuple[DshProfile, str]:
     """Write DSH settings, bridge, policy patch, and prompt into the container."""
 
@@ -215,8 +237,8 @@ def prepare_home(
     )
 
     for name in ("cordis.patch.yml", "agentbench.patch.yml", "agentbench-bridge.mjs"):
-        runtime.copy_in(home / name, f"{REMOTE_HOME}/{name}")
-    runtime.copy_in(artifact_dir / "prompt.txt", REMOTE_PROMPT)
+        runtime.copy_in(home / name, f"{REMOTE_HOME}/{name}", timeout=_remaining(deadline, 600))
+    runtime.copy_in(artifact_dir / "prompt.txt", REMOTE_PROMPT, timeout=_remaining(deadline, 600))
     return profile, prompt
 
 

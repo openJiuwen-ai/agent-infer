@@ -384,6 +384,7 @@ def _run_task(
             mirrors=list(config.agent.container.registry.mirrors),
             username_env=config.agent.container.registry.username_env,
             password_env=config.agent.container.registry.password_env,
+            timeout=max(0.1, task_deadline - time.monotonic()),
             stop_event=stop_event,
         )
         check_deadline("during image check")
@@ -410,17 +411,20 @@ def _run_task(
         if stop_event.is_set():
             raise RuntimeError("run cancelled after container start")
         check_deadline("before workspace check")
-        base_commit = patch.head(runtime, workdir=config.agent.container.workdir)
+        workspace_timeout = min(30.0, max(0.1, task_deadline - time.monotonic()))
+        base_commit = patch.head(runtime, workdir=config.agent.container.workdir, timeout=workspace_timeout)
         patch.validate_base(
             runtime,
             head=base_commit,
             expected=task.base_commit,
             workdir=config.agent.container.workdir,
+            timeout=workspace_timeout,
         )
         setup = dsh.setup(
             runtime,
             node_executable=config.agent.container.node_executable,
             dsh_package=config.agent.container.dsh_package,
+            deadline=task_deadline,
         )
         check_deadline("during container setup")
         profile, _prompt = dsh.prepare_home(
@@ -433,6 +437,7 @@ def _run_task(
             session_id=session_id,
             context_window=config.agent.context_window,
             max_tokens=config.agent.max_tokens,
+            deadline=task_deadline,
         )
         check_deadline("before DSH started")
         remaining = task_deadline - time.monotonic()
@@ -569,6 +574,11 @@ def _run_task(
             reason = TerminationReason.TIMEOUT
         elif isinstance(exc, (CleanupTimeout, TimeoutError)):
             reason = TerminationReason.CLEANUP_TIMEOUT
+        elif isinstance(exc, ContainerTimeout) and time.monotonic() >= task_deadline:
+            # Startup and injection steps use only the remaining task budget, so
+            # their timeout is the task deadline rather than a harness failure.
+            timed_out = True
+            reason = TerminationReason.TIMEOUT
         elif stop_event.is_set():
             reason = TerminationReason.CANCELLED
         elif isinstance(failure, dict) and isinstance(failure.get("reason"), str):

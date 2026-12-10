@@ -167,13 +167,13 @@ class ContainerRuntime:
         arguments += [self.name, "sh", "-lc", command]
         return _run_bounded(arguments, timeout=timeout, max_bytes=max_bytes)
 
-    def copy_in(self, source: Path, destination: str) -> None:
-        result = _run(["docker", "cp", str(source), f"{self.name}:{destination}"], timeout=600)
+    def copy_in(self, source: Path, destination: str, *, timeout: float = 600.0) -> None:
+        result = _run(["docker", "cp", str(source), f"{self.name}:{destination}"], timeout=timeout)
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
 
-    def copy_dir_contents(self, source: Path, destination: str) -> None:
-        result = _run(["docker", "cp", f"{source}/.", f"{self.name}:{destination}"], timeout=600)
+    def copy_dir_contents(self, source: Path, destination: str, *, timeout: float = 600.0) -> None:
+        result = _run(["docker", "cp", f"{source}/.", f"{self.name}:{destination}"], timeout=timeout)
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
 

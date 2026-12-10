@@ -90,6 +90,7 @@ def _preflight(
     network: str = "host",
     monkeypatch,
     node_arch: str,
+    node_arch_returncode: int = 0,
     node_version: str = "v24.0.0",
 ):
     node = tmp_path / "node"
@@ -114,7 +115,7 @@ def _preflight(
         if arguments[0] == str(node) and arguments[1] == "--version":
             return SimpleNamespace(returncode=0, stdout=f"{node_version}\n", stderr="")
         if arguments[0] == str(node) and arguments[1] == "-p":
-            return SimpleNamespace(returncode=0, stdout=f"{node_arch}\n", stderr="")
+            return SimpleNamespace(returncode=node_arch_returncode, stdout=f"{node_arch}\n", stderr="")
         raise AssertionError(arguments)
 
     monkeypatch.setattr(images, "_run", fake_run)
@@ -149,6 +150,13 @@ def test_preflight_rejects_an_unsupported_node_version(tmp_path: Path, monkeypat
 
 def test_preflight_rejects_an_unknown_node_arch(tmp_path: Path, monkeypatch):
     config = _preflight(tmp_path, monkeypatch=monkeypatch, node_arch="ppc64")
+
+    with pytest.raises(ValueError, match="unable to determine Node architecture"):
+        images.check_container_preflight(config)
+
+
+def test_preflight_rejects_a_failed_node_arch_probe(tmp_path: Path, monkeypatch):
+    config = _preflight(tmp_path, monkeypatch=monkeypatch, node_arch="", node_arch_returncode=1)
 
     with pytest.raises(ValueError, match="unable to determine Node architecture"):
         images.check_container_preflight(config)

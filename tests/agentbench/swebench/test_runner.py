@@ -709,7 +709,7 @@ def test_task_timeout_covers_setup(tmp_path, monkeypatch):
 
     def monotonic() -> float:
         ticks.append(1)
-        return 0.0 if len(ticks) <= 5 else 10.0
+        return 0.0 if len(ticks) <= 7 else 10.0
 
     monkeypatch.setattr(runner.time, "monotonic", monotonic)
 
@@ -889,3 +889,14 @@ def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
     assert all(item.has_patch for item in results)
     evidence = json.loads((tmp_path / "evidence" / "swebench-cleanup.json").read_text())
     assert any(first.instance_id in error and "ContainerTimeout" in error for error in evidence["errors"])
+
+
+def test_cleanup_run_reports_an_empty_failed_docker_ps(monkeypatch):
+    from agentinfer.agentbench.benchkit.swebench import container
+
+    def failed(arguments, *, timeout):
+        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(container, "_run", failed)
+
+    assert container.cleanup_run("run") == ["docker ps exited with 1"]

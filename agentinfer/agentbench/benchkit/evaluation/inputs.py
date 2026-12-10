@@ -62,6 +62,7 @@ def prepare_inputs(run: Path) -> dict:
         raise ValueError("completed task count differs from summary")
     if not selected:
         raise ValueError("no_completed_tasks")
+    container_mode = (config.get("agent") or {}).get("sandbox") == "container"
     dataset_path = Path(config["dataset"]["index_path"])
     if not dataset_path.is_absolute():
         raise ValueError("source dataset index_path must be absolute for reproducible evaluation")
@@ -102,12 +103,16 @@ def prepare_inputs(run: Path) -> dict:
         source_hashes[f"tasks/{iid}/result.json"] = digest(result_bytes)
         source_hashes[f"tasks/{iid}/prompt.txt"] = digest(prompt)
         container_path = task_dir / "container.json"
+        if container_mode and not container_path.is_file():
+            raise ValueError(f"container evidence is missing: {iid}")
         if container_path.is_file():
             container = read_object(container_path)
             recorded_base = container.get("task_base_commit")
+            if container_mode and not recorded_base:
+                raise ValueError(f"container base commit evidence is missing: {iid}")
             if recorded_base and recorded_base != dataset[iid]["base_commit"]:
                 raise ValueError(f"container base commit differs from dataset: {iid}")
-            if container.get("base_commit_verified") is False:
+            if container_mode and container.get("base_commit_verified") is not True:
                 raise ValueError(f"container base commit is not verified: {iid}")
             source_hashes[f"tasks/{iid}/container.json"] = digest(container_path.read_bytes())
         text = prompt.decode("utf-8")

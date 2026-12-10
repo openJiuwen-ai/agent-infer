@@ -81,6 +81,10 @@ Notes:
   container mode only where that boundary is acceptable.
 - The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
   and provide a matching x86_64 Node. There is no automatic architecture fallback.
+- `experiment.task_timeout_seconds` bounds the whole task: image check, container start, Node/DSH
+  injection, and DSH execution share the same budget. When it expires, DSH is not started (or is
+  stopped), the patch collected so far is still exported, and the task is recorded as `timeout`;
+  container removal uses `experiment.cleanup_timeout_seconds`.
 - For official scoring, `arch` in the evaluation YAML is optional; when unset, a container-mode run
   inherits `container.arch` (or the host architecture). SWE-bench 4.1.0 has no `--arch` flag, so
   AgentBench patches the harness entrypoint to keep generation and scoring on the same architecture.

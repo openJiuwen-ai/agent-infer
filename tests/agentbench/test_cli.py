@@ -759,6 +759,24 @@ def test_run_config_merges_cli_overrides_before_cross_field_validation(tmp_path:
     assert effective.agent.container.dsh_package == package.resolve()
 
 
+def test_run_config_keeps_yaml_and_cli_path_bases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = config_dir / "bench.yaml"
+    config_path.write_text("experiment:\n  result_dir: yaml-results\n", encoding="utf-8")
+    invocation = tmp_path / "invocation"
+    invocation.mkdir()
+    monkeypatch.chdir(invocation)
+
+    from_yaml = cli._load_config_with_overrides(_parser().parse_args(["run", "--config", str(config_path)]))
+    assert from_yaml.experiment.result_dir == (config_dir / "yaml-results").resolve()
+
+    from_cli = cli._load_config_with_overrides(
+        _parser().parse_args(["run", "--config", str(config_path), "--result-dir", "cli-results"])
+    )
+    assert from_cli.experiment.result_dir == (invocation / "cli-results").resolve()
+
+
 def test_terminalbench_example_config_matches_prepare_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[2]
     config = load_config(root / "agentinfer/agentbench/configs/terminalbench_vllm.yaml")

@@ -77,6 +77,9 @@ PYTHONPATH=. vllm bench serve --agentinfer run \
   任务内代码也能访问宿主机 loopback 上监听的其他服务；请仅在可接受该网络边界的场景启用容器模式。
 - 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
   x86_64 Node。不做自动架构回退。
+- `experiment.task_timeout_seconds` 是单任务总预算：镜像检查、容器启动、Node/DSH 注入和 DSH
+  执行共用同一预算。预算耗尽后不会继续启动 DSH（或将其停止），已收集的补丁仍会导出，任务记为
+  `timeout`；容器清理使用 `experiment.cleanup_timeout_seconds`。
 - 官方评分时 evaluation YAML 中的 `arch` 可省略；容器模式下未设置时会继承 `container.arch`
   （或宿主架构）。SWE-bench 4.1.0 没有 `--arch` 参数，AgentBench 会包装其入口，保证生成与评分
   使用同一架构。

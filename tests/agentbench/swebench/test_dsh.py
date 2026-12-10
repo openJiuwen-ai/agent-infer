@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ import pytest
 
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import dsh
-from agentinfer.agentbench.benchkit.swebench.container import ContainerRuntime, ExecResult
+from agentinfer.agentbench.benchkit.swebench.container import ContainerRuntime, ContainerTimeout, ExecResult
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -28,7 +29,7 @@ class FakeRuntime(ContainerRuntime):
         self.outer = outer
         self.child = child
 
-    def copy_in(self, source: Path, destination: str) -> None:
+    def copy_in(self, source: Path, destination: str, **kwargs) -> None:
         pass
 
     def copy_out(self, source: str, destination: Path, *, timeout: float = 600.0) -> None:
@@ -57,7 +58,7 @@ class SetupRuntime(FakeRuntime):
         super().__init__()
         self.copied: list[tuple[Path, str]] = []
 
-    def copy_dir_contents(self, source: Path, destination: str) -> None:
+    def copy_dir_contents(self, source: Path, destination: str, **kwargs) -> None:
         self.copied.append((Path(source), destination))
 
     def exec(
@@ -187,8 +188,24 @@ def test_setup_copies_the_resolved_node_path(tmp_path: Path, monkeypatch: pytest
     (package / "lib" / "bin.js").write_text("", encoding="utf-8")
     runtime = SetupRuntime()
     copied = []
-    monkeypatch.setattr(runtime, "copy_in", lambda source, destination: copied.append(Path(source)))
+    monkeypatch.setattr(runtime, "copy_in", lambda source, destination, **kwargs: copied.append(Path(source)))
 
     dsh.setup(runtime, node_executable=link, dsh_package=package)
 
     assert copied == [real.resolve()]
+
+
+def test_setup_rejects_an_exhausted_task_deadline(tmp_path: Path):
+    node = tmp_path / "node"
+    node.write_text("", encoding="utf-8")
+    package = tmp_path / "pkg"
+    (package / "lib").mkdir(parents=True)
+    (package / "lib" / "bin.js").write_text("", encoding="utf-8")
+
+    with pytest.raises(ContainerTimeout, match="task deadline expired"):
+        dsh.setup(
+            SetupRuntime(),
+            node_executable=node,
+            dsh_package=package,
+            deadline=time.monotonic() - 1,
+        )
