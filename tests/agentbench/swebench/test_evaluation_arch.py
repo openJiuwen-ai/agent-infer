@@ -70,8 +70,8 @@ def test_standalone_evaluate_inherits_the_generation_arch(tmp_path, monkeypatch)
     assert evaluation_runner._effective_arch(tmp_path, EvaluationConfig(), prepared) == "x86_64"
 
 
-def test_standalone_evaluate_keeps_local_host_default(tmp_path, monkeypatch):
+def test_standalone_evaluate_uses_the_official_x86_64_default_for_local_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(evaluation_runner.platform, "machine", lambda: "aarch64")
     prepared = {"generation": {"agent": {"sandbox": "local", "container": {"arch": "x86_64"}}}}
 
-    assert evaluation_runner._effective_arch(tmp_path, EvaluationConfig(), prepared) == "arm64"
+    assert evaluation_runner._effective_arch(tmp_path, EvaluationConfig(), prepared) == "x86_64"

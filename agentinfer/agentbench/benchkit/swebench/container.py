@@ -27,6 +27,10 @@ class ContainerTimeout(ContainerError):
     """A Docker operation exceeded its timeout."""
 
 
+class CleanupTimeout(ContainerError):
+    """The post-run cleanup budget expired before evidence collection finished."""
+
+
 @dataclass(frozen=True)
 class ContainerSpec:
     image: str

@@ -97,6 +97,12 @@ def test_setup_copies_a_package_directory(tmp_path: Path):
     assert runtime.copied == [(package, "/opt/agentbench-dsh")]
 
 
+def test_deadline_triggered_requires_timeout_evidence():
+    assert dsh.deadline_triggered(ExecResult(124, "", "")) is True
+    assert dsh.deadline_triggered(ExecResult(137, "", "")) is False
+    assert dsh.deadline_triggered(ExecResult(137, "", "timeout: sending signal KILL to command 'dsh'")) is True
+
+
 def test_container_dsh_runs_unconfined_and_reads_prompt_from_stdin(tmp_path: Path):
     runtime = FakeRuntime()
     task = Task("django__django-11066", "django/django", "base", "problem")

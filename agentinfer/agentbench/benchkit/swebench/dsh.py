@@ -250,6 +250,7 @@ def run(
         "DSH_PERMISSION_MODE": CONTAINER_PERMISSION_MODE,
         "AGENTBENCH_DSH_API_KEY": "agentbench",
         "AGENTBENCH_ROOT_SESSION_ID": session_id,
+        "LC_ALL": "C",
         "NO_COLOR": "1",
         "TERM": "dumb",
         "PAGER": "cat",
@@ -258,7 +259,7 @@ def run(
     seconds = max(1, math.ceil(timeout))
     command = (
         "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
-        f"timeout --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds}s "
+        f"timeout --verbose --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds}s "
         f"dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT}"
     )
     try:
@@ -276,6 +277,18 @@ def run(
     (artifact_dir / "dsh.stdout.log").write_text(result.stdout, encoding="utf-8", errors="replace")
     (artifact_dir / "dsh.stderr.log").write_text(result.stderr, encoding="utf-8", errors="replace")
     return result
+
+
+def deadline_triggered(result: ExecResult) -> bool:
+    """Return whether GNU timeout reported that it hit the task deadline.
+
+    GNU timeout exits 124 when the deadline fires, but it also forwards a
+    child's own exit code (including 137), so a bare 137 does not prove the
+    deadline. ``--verbose`` prints a locale-pinned message only when timeout
+    itself sends a signal.
+    """
+
+    return result.returncode == TIMEOUT_EXIT_CODE or "timeout: sending signal" in result.stderr
 
 
 def copy_home(runtime: ContainerRuntime, artifact_dir: Path, *, timeout: float) -> None:

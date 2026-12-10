@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -111,3 +112,35 @@ def test_capture_marks_empty_patch():
 def test_capture_rejects_oversized_patch():
     with pytest.raises(RuntimeError, match="too large"):
         patch.capture(FakeRuntime(b"x" * 10), max_bytes=5)
+
+
+def test_capture_rejects_an_expired_cleanup_deadline():
+    with pytest.raises(patch.CleanupTimeout):
+        patch.capture(FakeRuntime(), deadline=time.monotonic() - 1)
+
+
+def test_capture_recomputes_the_cleanup_budget_before_each_git_step():
+    seen = []
+
+    class RecordingRuntime(FakeRuntime):
+        def exec(self, command, **kwargs):
+            seen.append(kwargs["timeout"])
+            return super().exec(command, **kwargs)
+
+        def exec_bytes(self, command, **kwargs):
+            seen.append(kwargs["timeout"])
+            return super().exec_bytes(command, **kwargs)
+
+    patch.capture(RecordingRuntime(), deadline=time.monotonic() + 30)
+
+    assert len(seen) == 3
+    assert all(0 < value <= 30 for value in seen)
+
+
+def test_capture_maps_a_docker_timeout_to_cleanup_timeout():
+    class TimeoutRuntime(FakeRuntime):
+        def exec(self, command, **kwargs):
+            raise patch.ContainerTimeout("timed out")
+
+    with pytest.raises(patch.CleanupTimeout):
+        patch.capture(TimeoutRuntime(), deadline=time.monotonic() + 30)

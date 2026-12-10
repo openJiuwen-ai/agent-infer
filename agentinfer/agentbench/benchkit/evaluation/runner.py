@@ -95,7 +95,10 @@ def _effective_arch(run: Path, config: EvaluationConfig, prepared: dict) -> str:
     recorded = _recorded_arch(run, prepared)
     if recorded is not None:
         return recorded
-    return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
+    # Historical local manifests carry no generation arch. The official
+    # SWE-bench 4.1.0 harness defaults to x86_64 when --arch is omitted, so a
+    # re-evaluation must keep that default even on an arm64 host.
+    return "x86_64"
 
 
 def harness_identity(config: EvaluationConfig, dataset: Path, timeout: float) -> dict:

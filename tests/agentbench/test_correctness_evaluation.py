@@ -680,6 +680,23 @@ def test_cli_evaluation_without_config_uses_current_python(source, fake_harness,
     assert seen[0].max_workers == 2
 
 
+def test_cli_historical_local_evaluation_uses_x86_64_on_arm64(source, fake_harness, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(runner.platform, "machine", lambda: "aarch64")
+    seen = []
+    probe = runner.harness_identity
+
+    def capture(config, *args):
+        seen.append(config)
+        return probe(config, *args)
+
+    monkeypatch.setattr(runner, "harness_identity", capture)
+    output = tmp_path / "historical-local"
+
+    assert main(["evaluate", "--result-path", str(source), "--output-dir", str(output)]) == 0
+    assert seen[0].arch == "x86_64"
+    assert runner._resolve_arch(seen[0]) == "x86_64"
+
+
 @pytest.mark.parametrize("outcome", ["unresolved", "report_error", "no_completed"])
 def test_run_with_correctness_preserves_source_and_completed_scope(
     source, fake_harness, monkeypatch, capsys, caplog, outcome

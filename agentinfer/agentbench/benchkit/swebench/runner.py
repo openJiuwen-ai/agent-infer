@@ -31,6 +31,7 @@ from ..common import atomic_write_json, utc_now
 from ..dataset import Task
 from . import dsh, patch
 from .container import (
+    CleanupTimeout,
     ContainerRuntime,
     ContainerSpec,
     ContainerTimeout,
@@ -266,17 +267,21 @@ def _classify_execution(
             allow_partial=executed.returncode != 0,
             deadline=deadline,
         )
+    except TimeoutError:
+        # The cleanup budget expired while decoding transcripts. The patch may
+        # already be exported, so report a cleanup failure rather than a
+        # generic harness failure.
+        return TerminationReason.CLEANUP_TIMEOUT, None
     except (OSError, ValueError):
         # Missing or contradictory session evidence is a harness failure, not
         # a completed task. The exported patch is still retained.
         return TerminationReason.HARNESS_ERROR, None
     reason = _classify_exit(executed.returncode, executed.stderr.encode(), events)
     if lineage is None:
-        if profile.enforce_plan_mode:
-            # Plan approval and subagent outcomes cannot be verified without
-            # the bridge lineage, so the run must not be counted as complete.
-            return TerminationReason.HARNESS_ERROR, None
-        return reason, None
+        # Both single and plan-subagent runs need the bridge lineage: without
+        # it the task ID, session set and plan approval evidence cannot be
+        # verified, so the run must not be counted as complete.
+        return TerminationReason.HARNESS_ERROR, None
     rows = [row for row in lineage.get("sessions") or [] if isinstance(row, dict)]
     if set(headers) != {row.get("session_id") for row in rows}:
         return TerminationReason.HARNESS_ERROR, None
@@ -306,7 +311,12 @@ def _classify_execution(
             if isinstance(item, dict) and item.get("agent_role") == "subagent" and "session_id" in item
         }
         outcomes = lineage.get("subagent_outcomes") or {}
-        if not children or lineage.get("auto_plan_approvals") == 0:
+        approvals = lineage.get("auto_plan_approvals")
+        if type(approvals) is not int or approvals < 0:
+            # A missing, boolean or malformed approval count cannot prove that
+            # the plan was approved, so it is a harness failure.
+            return TerminationReason.HARNESS_ERROR, None
+        if not children or approvals == 0:
             reason = TerminationReason.PLAN_NOT_APPROVED
         elif set(outcomes) != children or any(value != "completed" for value in outcomes.values()):
             reason = TerminationReason.SUBAGENT_FAILED
@@ -357,11 +367,14 @@ def _run_task(
     try:
         if not plan.available:
             raise RuntimeError(plan.reason or "SWE-bench image is unavailable")
+        if stop_event.is_set():
+            raise RuntimeError("run cancelled before image check")
         ensure_image(
             plan,
             mirrors=list(config.agent.container.registry.mirrors),
             username_env=config.agent.container.registry.username_env,
             password_env=config.agent.container.registry.password_env,
+            stop_event=stop_event,
         )
         spec = ContainerSpec(
             image=plan.image,
@@ -421,18 +434,15 @@ def _run_task(
                 output_dir,
                 timeout=cleanup_deadline - time.monotonic(),
             )
-        if executed is not None and executed.returncode in (
-            dsh.TIMEOUT_EXIT_CODE,
-            dsh.KILLED_EXIT_CODE,
-        ):
-            # The in-container deadline stopped DSH and its children, so the
-            # exported patch is the state at the deadline.
+        if executed is not None and dsh.deadline_triggered(executed):
+            # The in-container supervisor reports the deadline explicitly;
+            # exit code 137 alone is also produced by an early SIGKILL.
             timed_out = True
         collected = patch.capture(
             runtime,
             base=base_commit,
             workdir=config.agent.container.workdir,
-            timeout=max(0.1, cleanup_deadline - time.monotonic()),
+            deadline=cleanup_deadline,
         )
         (output_dir / "model.patch").write_bytes(collected.data)
         lineage = dsh.read_lineage(output_dir)
@@ -472,7 +482,7 @@ def _run_task(
                 has_patch=not collected.empty,
             )
         status = {
-            "exit_code": None if timed_out or executed is None else executed.returncode,
+            "exit_code": None if executed is None else executed.returncode,
             "timed_out": timed_out,
             "patch": "exported" if not collected.empty else "no_changes",
             "termination_reason": None if reason is None else reason.value,
@@ -509,6 +519,8 @@ def _run_task(
         failure = lineage.get("failure") if isinstance(lineage, dict) else None
         if timed_out:
             reason = TerminationReason.TIMEOUT
+        elif isinstance(exc, (CleanupTimeout, TimeoutError)):
+            reason = TerminationReason.CLEANUP_TIMEOUT
         elif stop_event.is_set():
             reason = TerminationReason.CANCELLED
         elif isinstance(failure, dict) and isinstance(failure.get("reason"), str):
@@ -527,7 +539,9 @@ def _run_task(
             started_at,
         )
         status = {
-            "patch": "harness_error",
+            "exit_code": None if executed is None else executed.returncode,
+            "timed_out": timed_out,
+            "patch": ("not_collected" if isinstance(exc, (CleanupTimeout, TimeoutError)) else "harness_error"),
             "termination_reason": reason.value,
             "error": error,
         }
