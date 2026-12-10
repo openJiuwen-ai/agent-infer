@@ -147,21 +147,6 @@ class ContainerRuntime:
             result.stderr.decode(errors="replace"),
         )
 
-    def exec_bytes(
-        self,
-        command: str,
-        *,
-        timeout: float,
-        workdir: str | None = None,
-        user: str = "root",
-    ) -> tuple[int, bytes, bytes]:
-        arguments = ["docker", "exec", "-u", user]
-        if workdir:
-            arguments += ["-w", workdir]
-        arguments += [self.name, "sh", "-lc", command]
-        result = _run(arguments, timeout=timeout)
-        return result.returncode, result.stdout, result.stderr
-
     def exec_bytes_bounded(
         self,
         command: str,
@@ -206,10 +191,6 @@ class ContainerRuntime:
         except ValueError:
             return {}
         return rows[0] if isinstance(rows, list) and rows else {}
-
-    def logs(self) -> str:
-        result = _run(["docker", "logs", self.name], timeout=60)
-        return (result.stdout + result.stderr).decode(errors="replace")
 
     def stop(self, *, timeout: float = 20.0) -> None:
         result = _run(["docker", "rm", "-f", self.name], timeout=timeout)

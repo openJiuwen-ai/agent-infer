@@ -95,51 +95,25 @@ def local_image(image: str, *, timeout: float = 30.0, stop_event: threading.Even
     return inspected.returncode == 0
 
 
-def remote_image(image: str, *, timeout: float = 30.0) -> bool:
-    """Return whether a registry manifest is reachable (best effort)."""
-
-    try:
-        result = _run(["docker", "manifest", "inspect", image], timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
-
-
-def plan_images(
-    tasks: tuple[Task, ...] | list[Task],
-    *,
-    arch: str | None = None,
-    inspect: bool = True,
-) -> list[SwebenchImagePlan]:
-    """Resolve one image per task for the explicitly requested architecture."""
+def plan_images(tasks: tuple[Task, ...] | list[Task], *, arch: str | None = None) -> list[SwebenchImagePlan]:
+    """Resolve one image reference per task; pulls happen per task later."""
 
     requested = arch or host_arch()
     if requested not in ARCHES:
         raise ValueError(f"unsupported SWE-bench image architecture: {requested!r}")
-    plans = []
-    for task in tasks:
-        image = image_key(task, requested)
-        if inspect:
-            available = local_image(image) or remote_image(image)
-            reason = None if available else "image is neither local nor reachable"
-        else:
-            # Availability and pulls are resolved per task by the caller so
-            # one slow Docker inspect cannot abort the whole batch.
-            available = False
-            reason = "image is not local; pull required"
-        plans.append(
-            SwebenchImagePlan(
-                task=task,
-                requested_arch=requested,
-                arch=requested,
-                platform=PLATFORMS[requested],
-                image=image,
-                emulated=requested != host_arch(),
-                available=available,
-                reason=reason,
-            )
+    return [
+        SwebenchImagePlan(
+            task=task,
+            requested_arch=requested,
+            arch=requested,
+            platform=PLATFORMS[requested],
+            image=image_key(task, requested),
+            emulated=requested != host_arch(),
+            available=False,
+            reason="image is not local; pull required",
         )
-    return plans
+        for task in tasks
+    ]
 
 
 def _seed_docker_engine(config_dir: Path, *, deadline: float | None = None) -> None:

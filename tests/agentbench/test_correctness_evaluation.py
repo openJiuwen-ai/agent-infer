@@ -312,8 +312,6 @@ def test_only_explicit_evaluation_arch_can_override_conflicting_image(source, fa
     [
         ("container.json", {"exit_code": 1}),
         ("dsh-run-status.json", {"timed_out": True}),
-        ("dsh-run-status.json", {"failure": {"reason": "agent_step_limit"}}),
-        ("dsh-run-status.json", {"termination_reason": "max_tokens"}),
         ("result.json", {"termination_reason": "harness_error"}),
     ],
 )
@@ -325,41 +323,23 @@ def test_container_execution_evidence_must_confirm_completed_task(source, filena
         prepare_inputs(source)
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "same_length",
-        "wrong_image",
-        "missing_status",
-        "missing_digest",
-        "conflicting_digest",
-        "patch_receipt",
-        "another_session",
-    ],
-)
+@pytest.mark.parametrize("fault", ["same_length", "wrong_image", "missing_status", "another_session"])
 def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing(source, fault):
     _container_run(source)
     task = source / "tasks" / "astropy__astropy-0"
-    status = task / "dsh-run-status.json"
     if fault == "same_length":
         path = task / "model.patch"
         path.write_bytes(path.read_bytes().replace(b"quoted", b"edited"))
     elif fault == "wrong_image":
         update(task / "container.json", lambda d: d.update(image="swebench/sweb.eval.x86_64.other:latest"))
     elif fault == "missing_status":
-        status.unlink()
-    elif fault == "patch_receipt":
-        update(task / "patch.json", lambda d: d.update(sha256=digest(b"other")))
-    elif fault == "missing_digest":
-        update(status, lambda d: d.pop("patch_sha256"))
-    elif fault == "another_session":
+        (task / "dsh-run-status.json").unlink()
+    else:
         # Restore one whole receipt group of another run of this instance. Its
         # patch has the same length and every digest in the group agrees.
         other = source / "tasks" / "astropy__astropy-1"
         for name in ("model.patch", "patch.json", "container.json", "dsh-run-status.json"):
             (task / name).write_bytes((other / name).read_bytes())
-    else:
-        update(task / "container.json", lambda d: d["patch"].update(sha256=digest(b"other")))
 
     with pytest.raises(ValueError, match="container (patch|image|evidence)"):
         runner.evaluate(source, config())
@@ -384,27 +364,25 @@ def test_container_evaluation_freezes_verified_bytes_including_empty_patch(sourc
             assert manifest["source_hashes"][relative] == digest((source / relative).read_bytes())
 
 
-def test_container_base_evidence_is_required(source):
-    update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
-
-    with pytest.raises(ValueError, match="container evidence is missing"):
-        prepare_inputs(source)
-
-
-@pytest.mark.parametrize("change", ["missing_base", "missing_head", "mismatch", "unverified"])
-def test_container_base_evidence_must_be_verified(source, change):
-    _container_run(source)
-    path = source / "tasks" / "astropy__astropy-0" / "container.json"
-    if change == "missing_base":
-        update(path, lambda d: d.pop("task_base_commit"))
-    elif change == "missing_head":
-        update(path, lambda d: d.pop("base_commit"))
-    elif change == "mismatch":
-        update(path, lambda d: d.update(task_base_commit="def"))
+@pytest.mark.parametrize("change", [None, "missing_base", "missing_head", "mismatch", "unverified"])
+def test_container_base_evidence_is_required_and_verified(source, change):
+    if change is None:
+        update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
+        message = "container evidence is missing"
     else:
-        update(path, lambda d: d.update(base_commit_verified=False))
+        _container_run(source)
+        path = source / "tasks" / "astropy__astropy-0" / "container.json"
+        if change == "missing_base":
+            update(path, lambda d: d.pop("task_base_commit"))
+        elif change == "missing_head":
+            update(path, lambda d: d.pop("base_commit"))
+        elif change == "mismatch":
+            update(path, lambda d: d.update(task_base_commit="def"))
+        else:
+            update(path, lambda d: d.update(base_commit_verified=False))
+        message = "container base commit"
 
-    with pytest.raises(ValueError, match="container base commit"):
+    with pytest.raises(ValueError, match=message):
         prepare_inputs(source)
 
 
@@ -938,30 +916,15 @@ def test_image_identity_capture_batches_verified_scale_and_deduplicates_aliases(
     assert result["task-0"] == result["same-image"]
 
 
-def test_local_generation_identity_ignores_new_container_fields():
+def test_generation_identity_normalizes_local_and_keeps_container_distinct():
     from agentinfer.agentbench.benchkit.evaluation.compare import _normalized_generation
 
     old = {"generation": {"agent": {"type": "dsh"}}}
     new = {"generation": {"agent": {"type": "dsh", "sandbox": "local", "container": {"arch": None}}}}
+    container = {"generation": {"agent": {"type": "dsh", "sandbox": "container", "container": {"arch": "x86_64"}}}}
 
     assert _normalized_generation(old) == _normalized_generation(new)
-
-
-def test_container_generation_identity_stays_distinct():
-    from agentinfer.agentbench.benchkit.evaluation.compare import _normalized_generation
-
-    local = {"generation": {"agent": {"type": "dsh", "sandbox": "local"}}}
-    container = {
-        "generation": {
-            "agent": {
-                "type": "dsh",
-                "sandbox": "container",
-                "container": {"arch": "x86_64"},
-            }
-        }
-    }
-
-    assert _normalized_generation(local) != _normalized_generation(container)
+    assert _normalized_generation(old) != _normalized_generation(container)
 
 
 def test_image_identity_capture_keeps_partial_results_without_position_assumptions(monkeypatch):

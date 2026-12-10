@@ -137,33 +137,6 @@ def _copied_home(artifact_dir: Path) -> Path | None:
     return None
 
 
-def _session_events(artifact_dir: Path, stdout: str, *, allow_partial: bool = True) -> list[dict]:
-    """Prefer the durable root session log copied from the container."""
-
-    home = _copied_home(artifact_dir)
-    if home is not None:
-        try:
-            logs = find_session_logs(home)
-        except (OSError, ValueError):
-            logs = []
-        parsed = []
-        for path in logs:
-            try:
-                parsed.append(load_session_log(path, allow_partial=allow_partial))
-            except (OSError, ValueError):
-                continue
-        root_id = _stdout_root_session(stdout)
-        for events in parsed:
-            if root_id is not None and events and events[0].get("id") == root_id:
-                return list(events)
-        for events in parsed:
-            if session_is_root(events):
-                return list(events)
-        if parsed:
-            return list(parsed[0])
-    return _parse_events(stdout)
-
-
 def _session_snapshot(
     artifact_dir: Path,
     stdout: str,
@@ -694,7 +667,6 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
         plan_images,
         context.tasks,
         arch=config.agent.container.arch,
-        inspect=False,
     )
     try:
         plans = await asyncio.to_thread(_ensure_plans, context, plans, stop_event)

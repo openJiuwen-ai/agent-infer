@@ -75,16 +75,6 @@ class DshSetup:
     dsh_version: str
 
 
-def resolve_package_dir(value: Path) -> Path:
-    """Accept either the DSH package directory or its npm install root."""
-
-    candidates = (value, value / "node_modules" / "@deepseek-ai" / "dsh")
-    for candidate in candidates:
-        if (candidate / "lib" / "bin.js").is_file():
-            return candidate
-    raise ValueError(f"DSH package has no lib/bin.js: {value}")
-
-
 @dataclass(frozen=True)
 class DshPackageLayout:
     """Directory to copy and the bin entry relative to it."""

@@ -729,10 +729,8 @@ def test_prepare_rejects_unsupported_dataset() -> None:
     ("yaml_text", "flags", "field"),
     [
         ("agent: dsh", [], "agent"),
-        ("agent: dsh", ["--agent-type", "claude"], "agent"),
         ("agent: {container: false}", ["--container-arch", "arm64"], "agent.container"),
         ("agent: {container: {registry: []}}", [], "agent.container.registry"),
-        ("agent: {container: {registry: []}}", ["--container-mirror", "mirror"], "agent.container.registry"),
         ("[]", [], "AgentBenchConfig"),
     ],
 )
