@@ -46,6 +46,7 @@ class RequestFact:
     upstream: str
     error: str | None
     request_purpose: str | None = None
+    response_headers: dict[str, str] | None = None
 
 
 _REQUEST_FACT_ADAPTER = TypeAdapter(RequestFact)
@@ -106,7 +107,10 @@ class RequestTraceWriter:
 
     def _append(self, fact: RequestFact) -> None:
         assert self._handle is not None
-        self._handle.write(json.dumps(asdict(fact), ensure_ascii=False) + "\n")
+        row = asdict(fact)
+        if not fact.response_headers:
+            del row["response_headers"]
+        self._handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         self._handle.flush()
 
     def _close_handle(self) -> None:

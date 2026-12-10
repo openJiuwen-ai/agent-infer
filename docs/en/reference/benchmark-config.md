@@ -109,6 +109,12 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 | `request_timeout_seconds` | `3600` | Forwarded request timeout; must be `>= 1`. |
 | `startup_timeout_seconds` | `120.0` | Proxy startup timeout; must be `>= 0`. |
 | `shutdown_timeout_seconds` | `30.0` | Bounded in-flight shutdown wait; must be `> 0`. |
+| `record_routing_headers` | `false` | Save routing attribution from upstream responses in `requests.jsonl`. |
+
+Enable `request_proxy.record_routing_headers` to join a request to a vLLM Semantic Router replay.
+The optional `response_headers` object contains only the returned `x-vsr-replay-id`, `x-vsr-config-version`,
+`x-vsr-selected-model`, and `x-vsr-returned-model` fields. The proxy omits the object when capture is disabled
+or none of these headers are present. This setting applies to streaming and buffered responses.
 
 ## Path Resolution
 
