@@ -96,7 +96,7 @@ steps:
                 - AGENTINFER_CI_ARTIFACT_PATHS
                 - BUILDKITE_AGENT_ENDPOINT
                 - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
-        timeout_in_minutes: 30
+        timeout_in_minutes: 20
         concurrency: 1
         concurrency_group: agentinfer/nightly-accuracy-l20
         env:
