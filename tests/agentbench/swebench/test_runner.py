@@ -726,6 +726,36 @@ def test_task_timeout_covers_setup(tmp_path, monkeypatch):
     assert status["timed_out"] is True
 
 
+def test_setup_timeout_at_the_task_deadline_is_a_timeout(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "validate_base", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        runner.dsh,
+        "setup",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ContainerTimeout("docker cp timed out")),
+    )
+    ticks = []
+
+    def monotonic() -> float:
+        ticks.append(1)
+        return 0.0 if len(ticks) <= 6 else 10.0
+
+    monkeypatch.setattr(runner.time, "monotonic", monotonic)
+
+    ctx = context("arm64", output_dir=tmp_path)
+    ctx.config.experiment.task_timeout_seconds = 5
+    image_plan = plan(available=True)
+
+    result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
+
+    assert result.termination_reason == TerminationReason.TIMEOUT
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["timed_out"] is True
+
+
 def test_container_base_mismatch_stops_before_dsh(tmp_path, monkeypatch):
     def inspect_failed():
         raise ContainerTimeout("docker inspect timed out")
