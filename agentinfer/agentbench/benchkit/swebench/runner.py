@@ -56,12 +56,6 @@ def _node_arch(context) -> str:
     return container.arch or host_arch()
 
 
-def _run_id(output_dir: Path) -> str:
-    """Return a stable ownership ID unique to one resolved result directory."""
-
-    return hashlib.sha256(str(output_dir.resolve()).encode()).hexdigest()[:12]
-
-
 def _ensure_plans(
     context,
     plans: list[SwebenchImagePlan],
@@ -331,21 +325,22 @@ def _run_task(
     task_position: int,
     api_base_url: str,
     *,
-    run_id: str | None = None,
-    stop_event: threading.Event | None = None,
-    start_lock: threading.Lock | None = None,
-    cleanup_errors: list[str] | None = None,
+    run_id: str,
+    stop_event: threading.Event,
+    start_lock: threading.Lock,
+    cleanup_errors: list[str],
 ):
-    """Blocking single-task execution; called from a worker thread."""
+    """Blocking single-task execution; called from a worker thread.
+
+    ``run_id`` is the random ownership ID of the whole batch. It labels this
+    task's container so a cleanup sweep can only reach containers of its own run.
+    """
 
     from ..artifacts import build_task_result
     from ..metrics.request import derive_session_topology
     from ..runner import _exception_evidence, _failed_result, _task_path
 
     config = context.config
-    run_id = run_id or _run_id(context.output_dir)
-    stop_event = stop_event or threading.Event()
-    start_lock = start_lock or threading.Lock()
     output_dir = _task_path(context.output_dir / "tasks", task.instance_id)
     output_dir.mkdir(parents=True, exist_ok=True)
     session_id = str(uuid.uuid4())
@@ -523,6 +518,10 @@ def _run_task(
                 has_patch=not collected.empty,
             )
         status: dict[str, object] = {
+            # Both generation receipts name the task session. Scoring compares
+            # them with result.json so a receipt group restored from another run
+            # of the same instance cannot vouch for this task's patch.
+            "session_id": session_id,
             "exit_code": None if executed is None else executed.returncode,
             "timed_out": timed_out,
             "patch": "exported" if not collected.empty else "no_changes",
@@ -547,6 +546,8 @@ def _run_task(
         atomic_write_json(
             output_dir / "container.json",
             {
+                "session_id": session_id,
+                "run_id": run_id,
                 "image": plan.image,
                 "requested_arch": plan.requested_arch,
                 "arch": plan.arch,
@@ -636,8 +637,7 @@ def _run_task(
                 # A failed container removal must not erase the task result or
                 # escape into the batch gather.
                 message = f"{task.instance_id}: {type(exc).__name__}: {exc}"
-                if cleanup_errors is not None:
-                    cleanup_errors.append(message)
+                cleanup_errors.append(message)
                 logger.warning("container cleanup failed for %s: %s", task.instance_id, exc)
         result.duration_seconds = result.duration_seconds or time.monotonic() - started
         if not result.finished_at:
@@ -655,11 +655,40 @@ def _run_task(
     return result
 
 
+def _index_conflicts(results: list[AgentRunResult], output_dir: Path) -> dict[str, str]:
+    """Find task result files whose status contradicts the worker result behind the summary.
+
+    The run summary is built from the worker results and the task index from the
+    ``result.json`` files. A file that is valid JSON but describes another
+    outcome would make the summary and the index disagree.
+    """
+
+    conflicts = {}
+    for result in results:
+        path = output_dir / "tasks" / result.instance_id / "result.json"
+        saved = json.loads(path.read_bytes())
+        reason = result.termination_reason.value if result.termination_reason else None
+        recorded = (
+            saved.get("outcome"),
+            saved.get("termination_reason"),
+            saved.get("has_patch"),
+            saved.get("patch_bytes"),
+        )
+        expected = (result.outcome.value, reason, result.has_patch, result.patch_bytes)
+        if recorded != expected:
+            conflicts[result.instance_id] = f"result.json records {recorded}, worker returned {expected}"
+    return conflicts
+
+
 async def run_swebench_container_tasks(context, api_base_url: str, results: list[AgentRunResult]) -> None:
     """Plan images, run each task in its own container, and retain results."""
 
     config = context.config
-    run_id = _run_id(context.output_dir)
+    # A random ownership ID per batch: two CI jobs can share one Docker engine
+    # while using the same result directory path on separate filesystems, so a
+    # path-derived ID would make one job's cleanup sweep remove the other's
+    # containers.
+    run_id = uuid.uuid4().hex
     stop_event = threading.Event()
     plans = await asyncio.to_thread(
         plan_images,
@@ -736,11 +765,13 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
                 worker_errors[task.instance_id] = f"{type(exc).__name__}: {exc}"
             else:
                 results.append(result)
+        for instance_id, conflict in _index_conflicts(results, context.output_dir).items():
+            worker_errors[instance_id] = conflict
         for cleanup_error in cleanup_errors:
             logger.warning("container cleanup failed: %s", cleanup_error)
         atomic_write_json(
             context.output_dir / "evidence" / "swebench-cleanup.json",
-            {"errors": cleanup_errors, "worker_errors": worker_errors},
+            {"run_id": run_id, "errors": cleanup_errors, "worker_errors": worker_errors},
         )
 
     try:

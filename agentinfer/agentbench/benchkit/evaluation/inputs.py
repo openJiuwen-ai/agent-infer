@@ -75,6 +75,12 @@ def _container_patch(task_dir: Path, base_commit: str, source_hashes: dict[str, 
             or receipt.get("error") is not None
         ):
             raise ValueError(f"container execution evidence conflicts with completed task: {iid}")
+    # Both receipts are written with the task session. A receipt group that is
+    # internally consistent but was restored from another run of the same
+    # instance cannot vouch for this result, even when the patch has equal length.
+    session_id = json.loads((task_dir / "result.json").read_bytes()).get("session_id")
+    if any(receipt.get("session_id") != session_id for receipt in (container, status)):
+        raise ValueError(f"container evidence is not bound to the task session: {iid}; regenerate the task")
 
     patch = (task_dir / "model.patch").read_bytes()
     sha256 = digest(patch)

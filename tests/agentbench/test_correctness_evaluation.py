@@ -254,9 +254,12 @@ def _container_run(source: Path) -> None:
     for iid in ("astropy__astropy-0", "astropy__astropy-1"):
         task = source / "tasks" / iid
         patch = (task / "model.patch").read_bytes()
+        # Scoring requires both receipts to name the session recorded in result.json.
+        session_id = json.loads((task / "result.json").read_bytes())["session_id"]
         atomic_write_json(
             task / "container.json",
             {
+                "session_id": session_id,
                 "task_base_commit": "abc",
                 "base_commit": "e" * 40,
                 "exit_code": 0,
@@ -270,6 +273,7 @@ def _container_run(source: Path) -> None:
         atomic_write_json(
             task / "dsh-run-status.json",
             {
+                "session_id": session_id,
                 "exit_code": 0,
                 "timed_out": False,
                 "patch": "exported" if patch else "no_changes",
@@ -322,7 +326,16 @@ def test_container_execution_evidence_must_confirm_completed_task(source, filena
 
 
 @pytest.mark.parametrize(
-    "fault", ["same_length", "wrong_image", "missing_status", "missing_digest", "conflicting_digest", "patch_receipt"]
+    "fault",
+    [
+        "same_length",
+        "wrong_image",
+        "missing_status",
+        "missing_digest",
+        "conflicting_digest",
+        "patch_receipt",
+        "another_session",
+    ],
 )
 def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing(source, fault):
     _container_run(source)
@@ -339,6 +352,12 @@ def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing
         update(task / "patch.json", lambda d: d.update(sha256=digest(b"other")))
     elif fault == "missing_digest":
         update(status, lambda d: d.pop("patch_sha256"))
+    elif fault == "another_session":
+        # Restore one whole receipt group of another run of this instance. Its
+        # patch has the same length and every digest in the group agrees.
+        other = source / "tasks" / "astropy__astropy-1"
+        for name in ("model.patch", "patch.json", "container.json", "dsh-run-status.json"):
+            (task / name).write_bytes((other / name).read_bytes())
     else:
         update(task / "container.json", lambda d: d["patch"].update(sha256=digest(b"other")))
 

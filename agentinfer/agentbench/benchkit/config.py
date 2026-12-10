@@ -39,20 +39,48 @@ class DatasetConfig(StrictModel):
 class ContainerRegistryConfig(StrictModel):
     """Optional registry access used only while preparing images."""
 
-    mirrors: list[str] = Field(default_factory=list)
-    username_env: str | None = None
-    password_env: str | None = None
+    mirrors: list[str] = Field(
+        default_factory=list,
+        description="Docker registry mirror tried before the official image name",
+        json_schema_extra={"cli": {"flag": "--container-mirror"}},
+    )
+    username_env: str | None = Field(
+        None,
+        description="Environment variable holding the registry username",
+        json_schema_extra={"cli": {"flag": "--docker-username-env"}},
+    )
+    password_env: str | None = Field(
+        None,
+        description="Environment variable holding the registry password",
+        json_schema_extra={"cli": {"flag": "--docker-password-env"}},
+    )
 
 
 class ContainerConfig(StrictModel):
     """SWE-bench instance-container execution settings."""
 
-    arch: Literal["arm64", "x86_64"] | None = None
-    network: Literal["host", "bridge"] = "host"
-    node_executable: Path | None = None
-    dsh_package: Path | None = None
-    workdir: str = "/testbed"
-    startup_timeout_seconds: float = Field(120.0, gt=0, allow_inf_nan=False)
+    arch: Literal["arm64", "x86_64"] | None = Field(
+        None, description="SWE-bench container architecture", json_schema_extra={"cli": {"flag": "--container-arch"}}
+    )
+    network: Literal["host", "bridge"] = Field("host", json_schema_extra={"cli": {"flag": "--container-network"}})
+    node_executable: Path | None = Field(
+        None,
+        description="Node binary copied into the container",
+        json_schema_extra={"cli": {"flag": "--container-node-executable"}},
+    )
+    dsh_package: Path | None = Field(
+        None,
+        description="DSH package directory copied into the container",
+        json_schema_extra={"cli": {"flag": "--container-dsh-package"}},
+    )
+    workdir: str = Field(
+        "/testbed",
+        description="Repository path inside the container",
+        json_schema_extra={"cli": {"flag": "--container-workdir"}},
+    )
+    startup_timeout_seconds: float = Field(
+        120.0, gt=0, allow_inf_nan=False, json_schema_extra={"cli": {"flag": "--container-startup-timeout-seconds"}}
+    )
     registry: ContainerRegistryConfig = Field(default_factory=ContainerRegistryConfig)
 
 

@@ -84,10 +84,15 @@ def _run(
     )
 
 
-def local_image(image: str, *, timeout: float = 30.0) -> bool:
-    """Return whether the Docker engine already has this image."""
+def local_image(image: str, *, timeout: float = 30.0, stop_event: threading.Event | None = None) -> bool:
+    """Return whether the Docker engine already has this image.
 
-    return _run(["docker", "image", "inspect", image], timeout=timeout).returncode == 0
+    The check reuses the pull's cancellable subprocess management, so a batch
+    cancellation does not wait for a slow ``docker image inspect`` to return.
+    """
+
+    inspected = _run_cancellable(["docker", "image", "inspect", image], timeout=timeout, stop_event=stop_event)
+    return inspected.returncode == 0
 
 
 def remote_image(image: str, *, timeout: float = 30.0) -> bool:
@@ -256,7 +261,7 @@ def ensure_image(
     the waiting Docker client before starting another mirror.
     """
 
-    if local_image(plan.image, timeout=remaining_timeout(deadline, 30)):
+    if local_image(plan.image, timeout=remaining_timeout(deadline, 30), stop_event=stop_event):
         return
     if stop_event is not None and stop_event.is_set():
         raise RuntimeError(f"image preparation cancelled: {plan.image}")

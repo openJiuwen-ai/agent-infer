@@ -45,6 +45,8 @@ class _Override:
     choices: tuple[object, ...] | None  # Values inferred from Literal annotations
     path: bool  # Whether CLI values require cwd-relative path resolution
     help: str  # Description copied from the Pydantic field
+    nested: tuple[str, ...] = ()  # Models between the section and the field, e.g. ("container",)
+    repeatable: bool = False  # Whether the flag may be supplied more than once
 
 
 def _resolve_type(annotation: object) -> tuple[type, tuple[object, ...] | None]:
@@ -58,6 +60,8 @@ def _resolve_type(annotation: object) -> tuple[type, tuple[object, ...] | None]:
         members = tuple(member for member in typing.get_args(annotation) if member is not type(None))
         if len(members) == 1:
             return _resolve_type(members[0])
+    if origin is list:
+        return str, None
     if annotation in (bool, float, int, str, Path):
         return typing.cast(type, annotation), None
     raise ValueError(f"unsupported CLI override type: {annotation}")
@@ -65,40 +69,50 @@ def _resolve_type(annotation: object) -> tuple[type, tuple[object, ...] | None]:
 
 def _discover_overrides(
     schema: type[BaseModel] = AgentBenchConfig,
+    nested: tuple[str, ...] = (),
+    flags: set[str] | None = None,
+    destinations: set[str] | None = None,
 ) -> tuple[_Override, ...]:
-    """Discover supported CLI overrides from the configuration schema."""
+    """Discover supported CLI overrides from the configuration schema.
+
+    ``nested`` is the chain of models from the top-level section down to the
+    fields being inspected, so ``agent.container.arch`` stays in section
+    ``agent`` with ``nested=("container",)``.
+    """
 
     overrides = []
-    flags: set[str] = set()
-    destinations: set[str] = set()
-    for section_name, section_info in schema.model_fields.items():
-        section_type = section_info.annotation
-        if not isinstance(section_type, type) or not hasattr(section_type, "model_fields"):
-            continue
-        for field_name, field_info in section_type.model_fields.items():
-            extra = field_info.json_schema_extra
-            if not isinstance(extra, dict) or not extra.get("cli"):
-                continue
+    flags = flags if flags is not None else set()
+    destinations = destinations if destinations is not None else set()
+    for name, info in schema.model_fields.items():
+        extra = info.json_schema_extra
+        model = info.annotation
+        is_model = isinstance(model, type) and hasattr(model, "model_fields")
+        if isinstance(extra, dict) and extra.get("cli"):
             metadata = extra["cli"] if isinstance(extra["cli"], dict) else {}
-            flag = metadata.get("flag", f"--{field_name.replace('_', '-')}")
-            dest = metadata.get("dest", field_name)
+            flag = metadata.get("flag", f"--{name.replace('_', '-')}")
+            # Destinations of nested flags carry their models to stay unique.
+            dest = metadata.get("dest", "_".join((*nested[1:], name)))
             if flag in flags or dest in destinations:
                 raise RuntimeError(f"duplicate CLI override: {flag} / {dest}")
             flags.add(flag)
             destinations.add(dest)
-            value_type, choices = _resolve_type(field_info.annotation)
+            value_type, choices = _resolve_type(info.annotation)
             overrides.append(
                 _Override(
                     flag,
                     dest,
-                    section_name,
-                    field_name,
+                    nested[0],
+                    name,
                     value_type,
                     choices,
                     value_type is Path,
-                    field_info.description or "",
+                    info.description or "",
+                    nested[1:],
+                    typing.get_origin(info.annotation) is list,
                 )
             )
+        if is_model:
+            overrides.extend(_discover_overrides(model, (*nested, name), flags, destinations))
     return tuple(overrides)
 
 
@@ -131,6 +145,8 @@ def _register_schema_args(
         kwargs: dict[str, object] = {"default": None, "help": override.help}
         if override.value_type is bool:
             kwargs["action"] = argparse.BooleanOptionalAction
+        elif override.repeatable:
+            kwargs["action"] = "append"
         else:
             kwargs["type"] = override.value_type
         if override.choices:
@@ -139,18 +155,14 @@ def _register_schema_args(
 
 
 def _register_run_args(parser: argparse.ArgumentParser) -> None:
-    """Register schema-derived overrides on the run parser."""
+    """Register schema-derived overrides on the run parser.
+
+    Container flags are declared by their configuration fields
+    (``json_schema_extra={"cli": ...}`` on ``agent.container.*``), so every
+    override shares one registration, merge and metadata path.
+    """
 
     _register_schema_args(parser, _OVERRIDES)
-    parser.add_argument("--container-arch", choices=("arm64", "x86_64"), help="SWE-bench container architecture")
-    parser.add_argument("--container-network", choices=("host", "bridge"), help="SWE-bench container network mode")
-    parser.add_argument("--container-node-executable", type=Path, help="Node binary copied into the container")
-    parser.add_argument("--container-dsh-package", type=Path, help="DSH package directory copied into the container")
-    parser.add_argument("--container-workdir", help="Repository path inside the container")
-    parser.add_argument("--container-startup-timeout-seconds", type=float)
-    parser.add_argument("--container-mirror", action="append", help="Docker registry mirror for image preparation")
-    parser.add_argument("--docker-username-env", help="Environment variable holding the registry username")
-    parser.add_argument("--docker-password-env", help="Environment variable holding the registry password")
 
 
 def _apply_schema_overrides(
@@ -161,10 +173,7 @@ def _apply_schema_overrides(
 ) -> BaseModel:
     """Apply explicit CLI values and revalidate one complete schema."""
 
-    payload = config.model_dump(mode="python")
-    normalized = _schema_override_payload(args, overrides)
-    for section, values in normalized.items():
-        payload[section].update(values)
+    payload = merge_config(config.model_dump(mode="python"), _schema_override_payload(args, overrides))
     return schema.model_validate(payload)
 
 
@@ -184,84 +193,17 @@ def _schema_override_payload(
                 value,
                 allow_bare=override.section == "agent" and override.field == "executable",
             )
-        payload.setdefault(override.section, {})[override.field] = value
+        section = payload
+        for key in (override.section, *override.nested):
+            section = section.setdefault(key, {})
+        section[override.field] = value
     return payload
 
 
 def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> AgentBenchConfig:
     """Apply the same explicit overrides to an already loaded configuration."""
 
-    return AgentBenchConfig.model_validate(merge_config(config.model_dump(mode="python"), _run_overrides(args)))
-
-
-def _load_config_with_overrides(args: argparse.Namespace) -> AgentBenchConfig:
-    """Validate YAML and explicit CLI flags together, preserving their respective path bases."""
-
-    return load_config(args.config, overrides=_run_overrides(args))
-
-
-def _run_overrides(args: argparse.Namespace) -> dict[str, dict[str, object]]:
-    """Build nested overrides only for flags supplied on the command line."""
-
-    payload = _schema_override_payload(args, _OVERRIDES)
-    container: dict[str, object] = {}
-    direct = {
-        "container_arch": "arch",
-        "container_network": "network",
-        "container_workdir": "workdir",
-        "container_startup_timeout_seconds": "startup_timeout_seconds",
-    }
-    for destination, field in direct.items():
-        value = getattr(args, destination, None)
-        if value is not None:
-            container[field] = value
-    for destination, field in (
-        ("container_node_executable", "node_executable"),
-        ("container_dsh_package", "dsh_package"),
-    ):
-        value = getattr(args, destination, None)
-        if value is not None:
-            container[field] = _resolve_cli_path(value)
-    registry: dict[str, object] = {}
-    if args.container_mirror:
-        registry["mirrors"] = args.container_mirror
-    if args.docker_username_env is not None:
-        registry["username_env"] = args.docker_username_env
-    if args.docker_password_env is not None:
-        registry["password_env"] = args.docker_password_env
-
-    if registry:
-        container["registry"] = registry
-    if container:
-        payload.setdefault("agent", {})["container"] = container
-    return payload
-
-
-def _explicit_container_overrides(args: argparse.Namespace) -> dict[str, object]:
-    """Serialize explicitly supplied container flags for run metadata."""
-
-    names = (
-        "container_arch",
-        "container_network",
-        "container_node_executable",
-        "container_dsh_package",
-        "container_workdir",
-        "container_startup_timeout_seconds",
-        "container_mirror",
-        "docker_username_env",
-        "docker_password_env",
-    )
-    values = {}
-    for name in names:
-        value = getattr(args, name, None)
-        if value is None:
-            continue
-        if isinstance(value, Path):
-            value = str(value)
-        elif isinstance(value, list):
-            value = [str(item) for item in value]
-        values[name] = value
-    return values
+    return typing.cast(AgentBenchConfig, _apply_schema_overrides(args, config, AgentBenchConfig, _OVERRIDES))
 
 
 def _apply_replay_cli_overrides(
@@ -440,10 +382,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = _load_config_with_overrides(args)
-    container_overrides = _explicit_container_overrides(args)
-    if container_overrides:
-        cli_metadata["container_overrides"] = container_overrides
+    config = load_config(args.config, overrides=_schema_override_payload(args, _OVERRIDES))
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
         parser.error("--evaluation-config is only supported for SWE-bench")

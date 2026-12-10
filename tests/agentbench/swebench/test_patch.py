@@ -216,3 +216,16 @@ def test_run_bounded_stops_reading_after_the_limit():
     assert code != 0
     assert truncated is True
     assert len(stdout) <= 1024
+
+
+def test_run_bounded_reports_overflow_while_the_child_holds_the_pipe():
+    from agentinfer.agentbench.benchkit.swebench.container import _run_bounded
+
+    code, stdout, _stderr, truncated = _run_bounded(
+        [sys.executable, "-c", "import sys, time; sys.stdout.write('x' * 4097); sys.stdout.flush(); time.sleep(30)"],
+        timeout=10,
+        max_bytes=4096,
+    )
+
+    assert truncated is True
+    assert len(stdout) <= 4096

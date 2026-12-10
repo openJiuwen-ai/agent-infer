@@ -271,7 +271,9 @@ def _run_bounded(
 
     def read(stream, buffer: bytearray, *, enforce_limit: bool) -> None:
         while True:
-            chunk = stream.read(65536)
+            # read1 returns what is available now. A full-size blocking read would
+            # wait on a child that keeps the pipe open after crossing the limit.
+            chunk = stream.read1(65536)
             if not chunk:
                 return
             with lock:
