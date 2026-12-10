@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import UnionType
 
-import yaml
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, resolve_config_paths
+from .config import AgentBenchConfig, load_config, merge_config
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
@@ -190,48 +189,22 @@ def _schema_override_payload(
 
 
 def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> AgentBenchConfig:
-    """Merge every explicit CLI value, then validate the complete configuration once."""
+    """Apply the same explicit overrides to an already loaded configuration."""
 
-    payload = config.model_dump(mode="python")
-    for section, values in _schema_override_payload(args, _OVERRIDES).items():
-        payload[section].update(values)
-    _merge_container_overrides(args, payload["agent"].setdefault("container", {}))
-    return AgentBenchConfig.model_validate(payload)
-
-
-def _merge_payload(base: dict, overlay: dict) -> dict:
-    """Recursively merge raw YAML with explicit CLI overrides."""
-
-    merged = dict(base)
-    for key, value in overlay.items():
-        current = merged.get(key)
-        if isinstance(value, dict) and isinstance(current, dict):
-            merged[key] = _merge_payload(current, value)
-        else:
-            merged[key] = value
-    return merged
+    return AgentBenchConfig.model_validate(merge_config(config.model_dump(mode="python"), _run_overrides(args)))
 
 
 def _load_config_with_overrides(args: argparse.Namespace) -> AgentBenchConfig:
-    """Load raw YAML, apply CLI overrides, then run cross-field validation once."""
+    """Validate YAML and explicit CLI flags together, preserving their respective path bases."""
 
-    if args.config is None:
-        raw: dict = {}
-        base_dir = Path.cwd()
-    else:
-        raw = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
-        base_dir = args.config.resolve().parent
+    return load_config(args.config, overrides=_run_overrides(args))
+
+
+def _run_overrides(args: argparse.Namespace) -> dict[str, dict[str, object]]:
+    """Build nested overrides only for flags supplied on the command line."""
+
     payload = _schema_override_payload(args, _OVERRIDES)
-    agent_payload = typing.cast(dict[str, object], payload.setdefault("agent", {}))
-    container_payload = typing.cast(dict[str, object], agent_payload.setdefault("container", {}))
-    _merge_container_overrides(args, container_payload)
-    config = AgentBenchConfig.model_validate(_merge_payload(raw, payload))
-    return resolve_config_paths(config, base_dir)
-
-
-def _merge_container_overrides(args: argparse.Namespace, container: dict[str, object]) -> None:
-    """Merge non-schema container overrides into one already-dumped payload."""
-
+    container: dict[str, object] = {}
     direct = {
         "container_arch": "arch",
         "container_network": "network",
@@ -249,13 +222,19 @@ def _merge_container_overrides(args: argparse.Namespace, container: dict[str, ob
         value = getattr(args, destination, None)
         if value is not None:
             container[field] = _resolve_cli_path(value)
-    registry = typing.cast(dict[str, object], container.setdefault("registry", {}))
+    registry: dict[str, object] = {}
     if args.container_mirror:
         registry["mirrors"] = args.container_mirror
     if args.docker_username_env is not None:
         registry["username_env"] = args.docker_username_env
     if args.docker_password_env is not None:
         registry["password_env"] = args.docker_password_env
+
+    if registry:
+        container["registry"] = registry
+    if container:
+        payload.setdefault("agent", {})["container"] = container
+    return payload
 
 
 def _explicit_container_overrides(args: argparse.Namespace) -> dict[str, object]:
@@ -441,19 +420,6 @@ def _evaluation_config(path: Path | None, parser: argparse.ArgumentParser) -> "E
         parser.error(str(exc))
 
 
-def _inherit_evaluation_arch(
-    evaluation: "EvaluationConfig | None", config: AgentBenchConfig
-) -> "EvaluationConfig | None":
-    """Make evaluation inspect the same architecture that generation used."""
-
-    if evaluation is None or evaluation.arch is not None or config.agent.sandbox != "container":
-        return evaluation
-    from .swebench.images import host_arch
-
-    evaluation.arch = config.agent.container.arch or host_arch()
-    return evaluation
-
-
 def _evaluate(run_dir: Path, config: "EvaluationConfig", output_dir: Path | None = None) -> int:
     from .evaluation.runner import evaluate
 
@@ -484,7 +450,6 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
     evaluation = (
         _evaluation_config(args.evaluation_config, parser) if args.with_correctness and not terminalbench else None
     )
-    evaluation = _inherit_evaluation_arch(evaluation, config)
     options = {"with_correctness": args.with_correctness} if terminalbench else {}
     run_dir = asyncio.run(run_benchmark(config, cli_metadata=cli_metadata, **options))
     logger.info("Results: %s", run_dir)

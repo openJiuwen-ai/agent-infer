@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from agentinfer.agentbench.benchkit.cli import _inherit_evaluation_arch
+from agentinfer.agentbench.benchkit import cli, runner
 from agentinfer.agentbench.benchkit.evaluation import runner as evaluation_runner
 from agentinfer.agentbench.benchkit.evaluation.config import EvaluationConfig
 from tests.helpers.marks import test_marks
@@ -30,33 +30,47 @@ def test_evaluation_arch_override_wins():
     assert evaluation_runner._resolve_arch(EvaluationConfig(arch="x86_64")) == "x86_64"
 
 
-def test_container_generation_arch_is_inherited(monkeypatch):
-    from agentinfer.agentbench.benchkit.swebench import images
+@pytest.mark.parametrize("command", ["run", "evaluate"])
+def test_cli_rejects_conflicting_arch_before_freezing_predictions(tmp_path, monkeypatch, caplog, command):
+    task = tmp_path / "tasks" / "astropy__astropy-12907"
+    task.mkdir(parents=True)
+    (task / "container.json").write_text(json.dumps({"arch": "arm64"}), encoding="utf-8")
+    prepared = {
+        "instance_ids": [task.name],
+        "generation": {"agent": {"sandbox": "container", "container": {"arch": "x86_64"}}},
+    }
+    monkeypatch.setattr(evaluation_runner, "prepare_inputs", lambda run: prepared)
+    monkeypatch.setattr(runner, "run_benchmark", AsyncMock(return_value=tmp_path))
+    if command == "run":
+        node = tmp_path / "node"
+        node.touch()
+        args = [
+            "run",
+            "--with-correctness",
+            "--agent-type",
+            "dsh",
+            "--agent-sandbox",
+            "container",
+            "--endpoint",
+            "/v1/chat/completions",
+            "--container-arch",
+            "x86_64",
+            "--container-node-executable",
+            str(node),
+            "--container-dsh-package",
+            str(tmp_path),
+        ]
+    else:
+        args = ["evaluate", "--result-path", str(tmp_path)]
 
-    monkeypatch.setattr(images, "host_arch", lambda: "arm64")
-    config = SimpleNamespace(
-        agent=SimpleNamespace(sandbox="container", container=SimpleNamespace(arch=None)),
-    )
-    evaluation = EvaluationConfig()
-
-    assert _inherit_evaluation_arch(evaluation, config) is evaluation
-    assert evaluation.arch == "arm64"
+    assert cli.main(args) == 1
+    assert "architecture evidence conflicts" in caplog.text
+    assert not (tmp_path / "evaluations").exists()
 
 
-def test_explicit_evaluation_arch_is_not_overridden():
-    config = SimpleNamespace(
-        agent=SimpleNamespace(sandbox="container", container=SimpleNamespace(arch="x86_64")),
-    )
-    evaluation = EvaluationConfig(arch="arm64")
-
-    assert _inherit_evaluation_arch(evaluation, config).arch == "arm64"
-
-
-def test_local_mode_keeps_evaluation_arch_unset():
-    config = SimpleNamespace(agent=SimpleNamespace(sandbox="local", container=SimpleNamespace(arch="x86_64")))
-    evaluation = EvaluationConfig()
-
-    assert _inherit_evaluation_arch(evaluation, config).arch is None
+def test_explicit_evaluation_arch_takes_precedence(tmp_path):
+    prepared = {"generation": {"agent": {"sandbox": "container"}}, "instance_ids": ["task"]}
+    assert evaluation_runner._effective_arch(tmp_path, EvaluationConfig(arch="arm64"), prepared) == "arm64"
 
 
 def test_standalone_evaluate_inherits_the_generation_arch(tmp_path, monkeypatch):

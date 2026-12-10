@@ -725,6 +725,26 @@ def test_prepare_rejects_unsupported_dataset() -> None:
         _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused"), with_images=False, task_nums=None))
 
 
+@pytest.mark.parametrize(
+    ("yaml_text", "flags", "field"),
+    [
+        ("agent: dsh", [], "agent"),
+        ("agent: dsh", ["--agent-type", "claude"], "agent"),
+        ("agent: {container: false}", ["--container-arch", "arm64"], "agent.container"),
+        ("agent: {container: {registry: []}}", [], "agent.container.registry"),
+        ("agent: {container: {registry: []}}", ["--container-mirror", "mirror"], "agent.container.registry"),
+        ("[]", [], "AgentBenchConfig"),
+    ],
+)
+def test_run_rejects_malformed_yaml_sections_before_generation(tmp_path, mock_benchmark, yaml_text, flags, field):
+    config = tmp_path / "bench.yaml"
+    config.write_text(yaml_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=field):
+        main(["run", "--config", str(config), *flags])
+    mock_benchmark.assert_not_awaited()
+
+
 def test_run_config_merges_cli_overrides_before_cross_field_validation(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(

@@ -93,7 +93,14 @@ async def run_benchmark(
             atomic_write_json(path, asdict(report))
             captures.append(EvidenceCapture(f"{report.runtime}_runtime", path, True, None, asdict(report)))
         preflight_succeeded = True
-        tasks = tuple(load_tasks(config.dataset.index_path, config.dataset.selection_path, config.experiment.task_num))
+        tasks = tuple(
+            load_tasks(
+                config.dataset.index_path,
+                config.dataset.selection_path,
+                config.experiment.task_num,
+                strict_selection=config.agent.sandbox == "container",
+            )
+        )
         context = RunContext(config, output_dir, output_dir / "requests.jsonl", tasks, report, with_correctness)
 
     async def execute() -> None:

@@ -215,7 +215,19 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     return config
 
 
-def load_config(path: Path | None = None) -> AgentBenchConfig:
+def merge_config(base: dict, overrides: dict) -> dict:
+    """Merge explicit fields while preserving malformed sections for schema validation."""
+
+    merged = dict(base)
+    for key, value in overrides.items():
+        if key not in base or not isinstance(value, dict):
+            merged[key] = value
+        elif isinstance(base[key], dict):
+            merged[key] = merge_config(base[key], value)
+    return merged
+
+
+def load_config(path: Path | None = None, *, overrides: dict | None = None) -> AgentBenchConfig:
     """Load, validate, and resolve a benchmark YAML configuration.
 
     When ``path`` is ``None``, build the config from model defaults and resolve
@@ -224,11 +236,11 @@ def load_config(path: Path | None = None) -> AgentBenchConfig:
     directory.
     """
 
-    if path is not None:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        config = AgentBenchConfig.model_validate(raw)
-        base_dir = path.resolve().parent
-    else:
-        config = AgentBenchConfig()
-        base_dir = Path.cwd()
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path is not None else None
+    if raw is None:
+        raw = {}
+    if overrides and isinstance(raw, dict):
+        raw = merge_config(raw, overrides)
+    config = AgentBenchConfig.model_validate(raw)
+    base_dir = path.resolve().parent if path is not None else Path.cwd()
     return resolve_config_paths(config, base_dir)

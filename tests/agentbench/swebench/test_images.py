@@ -228,7 +228,7 @@ def test_ensure_image_pulls_with_throwaway_docker_config(monkeypatch):
     )
     captured = {}
 
-    def fake_login(username_env, password_env, *, registry="docker.io", docker_config=None):
+    def fake_login(username_env, password_env, *, registry="docker.io", docker_config=None, timeout=60):
         assert docker_config is not None and docker_config.is_dir()
         captured["config"] = docker_config
 
@@ -239,7 +239,7 @@ def test_ensure_image_pulls_with_throwaway_docker_config(monkeypatch):
         captured.setdefault("environments", []).append(environment)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(images, "local_image", lambda image: False)
+    monkeypatch.setattr(images, "local_image", lambda image, **kwargs: False)
     monkeypatch.setattr(images, "registry_login", fake_login)
     monkeypatch.setattr(images, "_run", fake_run)
     monkeypatch.setattr(images, "_run_cancellable", fake_pull)
@@ -249,3 +249,21 @@ def test_ensure_image_pulls_with_throwaway_docker_config(monkeypatch):
     assert captured["config"] is not None
     assert captured["environments"]
     assert all(env["DOCKER_CONFIG"] == str(captured["config"]) for env in captured["environments"])
+
+
+def test_image_steps_share_the_remaining_task_budget(monkeypatch):
+    plan = images.plan_images([task()], arch="arm64", inspect=False)[0]
+    clock = [0.0]
+    calls = []
+
+    def run(arguments, *, timeout, **kwargs):
+        calls.append((arguments[1], timeout))
+        clock[0] += 1
+        failed = arguments[1] == "image" or "first/" in arguments[-1]
+        return SimpleNamespace(returncode=int(failed), stdout="", stderr="")
+
+    monkeypatch.setattr(images.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(images, "_run", run)
+    monkeypatch.setattr(images, "_run_cancellable", run)
+    images.ensure_image(plan, mirrors=["first", "second"], deadline=5)
+    assert calls == [("image", 5), ("pull", 4), ("pull", 3), ("tag", 2)]

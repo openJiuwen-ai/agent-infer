@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 import time
 from dataclasses import dataclass
@@ -25,7 +24,7 @@ from ...agents.dsh.instance import build_dsh_settings
 from ...agents.dsh.profiles import DshProfile, get_profile
 from ...agents.dsh.runtime import DSH_VERSION
 from ..dataset import Task
-from .container import ContainerRuntime, ContainerTimeout, ExecResult
+from .container import ContainerRuntime, ContainerTimeout, ExecResult, remaining_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +44,7 @@ TIMEOUT_EXIT_CODE = 124
 KILLED_EXIT_CODE = 137
 # Extra time the in-container deadline needs to terminate DSH and its children.
 KILL_GRACE_SECONDS = 10
+_STDERR_BOUNDARY = "===agentbench-dsh-stderr==="
 
 
 def _stop_dsh(runtime: ContainerRuntime) -> None:
@@ -104,17 +104,6 @@ def resolve_package_layout(value: Path) -> DshPackageLayout:
     raise ValueError(f"DSH package has no lib/bin.js: {value}")
 
 
-def _remaining(deadline: float | None, fallback: float) -> float:
-    """Return the time left for one setup step, capped by its own limit."""
-
-    if deadline is None:
-        return fallback
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ContainerTimeout("task deadline expired while preparing the container")
-    return min(fallback, remaining)
-
-
 def setup(
     runtime: ContainerRuntime,
     *,
@@ -132,27 +121,27 @@ def setup(
     npm_root = layout.bin_relative.startswith("node_modules/")
     if npm_root:
         targets += f" {REMOTE_PACKAGE}/node_modules"
-    prepared = runtime.exec(f"mkdir -p {targets}", timeout=_remaining(deadline, 30))
+    prepared = runtime.exec(f"mkdir -p {targets}", timeout=remaining_timeout(deadline, 30))
     if prepared.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {prepared.stderr or prepared.stdout}")
     bin_path = f"{REMOTE_PACKAGE}/{layout.bin_relative}"
-    runtime.copy_in(node, REMOTE_NODE, timeout=_remaining(deadline, 600))
+    runtime.copy_in(node, REMOTE_NODE, timeout=remaining_timeout(deadline, 600))
     if npm_root:
         # An npm install root can also be a project checkout. Upload only the
         # dependency tree that DSH needs, never .npmrc, .git, or other files.
         runtime.copy_dir_contents(
             layout.source / "node_modules",
             f"{REMOTE_PACKAGE}/node_modules",
-            timeout=_remaining(deadline, 600),
+            timeout=remaining_timeout(deadline, 600),
         )
     else:
-        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE, timeout=_remaining(deadline, 600))
+        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE, timeout=remaining_timeout(deadline, 600))
     linked = runtime.exec(
         f"chmod 755 {REMOTE_NODE} {bin_path} && "
         f"ln -sfn {REMOTE_NODE} /usr/local/bin/node && "
         f"ln -sfn {bin_path} /usr/local/bin/dsh && "
         "node --version && dsh --version",
-        timeout=_remaining(deadline, 60),
+        timeout=remaining_timeout(deadline, 60),
     )
     if linked.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {linked.stderr or linked.stdout}")
@@ -237,8 +226,8 @@ def prepare_home(
     )
 
     for name in ("cordis.patch.yml", "agentbench.patch.yml", "agentbench-bridge.mjs"):
-        runtime.copy_in(home / name, f"{REMOTE_HOME}/{name}", timeout=_remaining(deadline, 600))
-    runtime.copy_in(artifact_dir / "prompt.txt", REMOTE_PROMPT, timeout=_remaining(deadline, 600))
+        runtime.copy_in(home / name, f"{REMOTE_HOME}/{name}", timeout=remaining_timeout(deadline, 600))
+    runtime.copy_in(artifact_dir / "prompt.txt", REMOTE_PROMPT, timeout=remaining_timeout(deadline, 600))
     return profile, prompt
 
 
@@ -281,14 +270,17 @@ def run(
         "PAGER": "cat",
         "GIT_PAGER": "cat",
     }
-    seconds = max(1, math.ceil(timeout))
+    # GNU timeout treats zero as disabled. Keep fractional budgets positive.
+    seconds = max(0.000001, timeout)
     command = (
         "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
-        "rm -f /tmp/agentbench-outer-timeout.log /tmp/agentbench-dsh.stderr; "
-        f"timeout --verbose --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds}s "
+        f"timeout --verbose --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds:.6f}s "
         f"sh -c 'dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT} "
-        "2>/tmp/agentbench-dsh.stderr' "
-        "2>/tmp/agentbench-outer-timeout.log"
+        "2>/tmp/agentbench-dsh.stderr'; "
+        # Return both streams in the same Docker call. Only the supervisor can
+        # write before the boundary, even if a tool runs its own GNU timeout.
+        f"rc=$?; printf '%s' '{_STDERR_BOUNDARY}' >&2; "
+        'cat /tmp/agentbench-dsh.stderr >&2; exit "$rc"'
     )
     try:
         result = runtime.exec(
@@ -302,25 +294,16 @@ def run(
         # DSH and its children so the patch cannot advance while it is exported.
         _stop_dsh(runtime)
         raise
-    outer = _read_temp(runtime, "/tmp/agentbench-outer-timeout.log", workdir=workdir)
-    child_stderr = _read_temp(runtime, "/tmp/agentbench-dsh.stderr", workdir=workdir)
+    outer, boundary, child_stderr = result.stderr.partition(_STDERR_BOUNDARY)
     result = ExecResult(
         result.returncode,
         result.stdout,
-        child_stderr,
+        child_stderr if boundary else result.stderr,
         deadline_triggered="timeout: sending signal" in outer,
     )
     (artifact_dir / "dsh.stdout.log").write_text(result.stdout, encoding="utf-8", errors="replace")
     (artifact_dir / "dsh.stderr.log").write_text(result.stderr, encoding="utf-8", errors="replace")
     return result
-
-
-def _read_temp(runtime: ContainerRuntime, path: str, *, workdir: str) -> str:
-    try:
-        result = runtime.exec(f"cat {path} 2>/dev/null || true", timeout=10, workdir=workdir)
-    except Exception:
-        return ""
-    return result.stdout
 
 
 def deadline_triggered(result: ExecResult) -> bool:
@@ -332,11 +315,14 @@ def deadline_triggered(result: ExecResult) -> bool:
 def copy_home(runtime: ContainerRuntime, artifact_dir: Path, *, timeout: float) -> None:
     """Copy the DSH home after the process has stopped, within the cleanup budget."""
 
+    if timeout <= 0:
+        logger.warning("cleanup budget expired before copying DSH home from %s", runtime.name)
+        return
     try:
         runtime.copy_out(
             REMOTE_HOME,
             artifact_dir / "dsh-home-container",
-            timeout=max(0.1, timeout),
+            timeout=timeout,
         )
     except Exception as exc:  # transcripts are evidence, never a task failure
         logger.warning("unable to copy DSH home from %s: %s", runtime.name, exc)

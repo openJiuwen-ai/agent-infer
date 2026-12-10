@@ -10,7 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .container import CleanupTimeout, ContainerRuntime, ContainerTimeout
+from .container import CleanupTimeout, ContainerError, ContainerRuntime, ContainerTimeout
 
 MAX_PATCH_BYTES = 5_000_000
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -134,8 +134,8 @@ def capture(
                 warnings.append(f"git diff --name-only failed: {names.stderr or names.stdout}")
             else:
                 files = tuple(line for line in names.stdout.splitlines() if line.strip())
-        except ContainerTimeout as exc:
-            warnings.append(f"git diff --name-only timed out: {exc}")
+        except ContainerError as exc:
+            warnings.append(f"git diff --name-only failed: {exc}")
     except ContainerTimeout as exc:
         raise CleanupTimeout("patch capture exceeded the cleanup budget") from exc
     return PatchResult(

@@ -77,12 +77,17 @@ PYTHONPATH=. vllm bench serve --agentinfer run \
   任务内代码也能访问宿主机 loopback 上监听的其他服务；请仅在可接受该网络边界的场景启用容器模式。
 - 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
   x86_64 Node。不做自动架构回退。
-- `experiment.task_timeout_seconds` 是单任务总预算：镜像检查、容器启动、Node/DSH 注入和 DSH
-  执行共用同一预算。预算耗尽后不会继续启动 DSH（或将其停止），已收集的补丁仍会导出，任务记为
-  `timeout`；容器清理使用 `experiment.cleanup_timeout_seconds`。
-- 官方评分时 evaluation YAML 中的 `arch` 可省略；容器模式下未设置时会继承 `container.arch`
-  （或宿主架构）。SWE-bench 4.1.0 没有 `--arch` 参数，AgentBench 会包装其入口，保证生成与评分
-  使用同一架构。
+- 容器模式先固定选择列表中的前 `task_num` 个实例，未设置时取全部。列表为空、选中实例缺失或
+  在数据集索引中重复时，批次在执行前报错。
+- 批量准备镜像发生在单任务启动之前，受已配置的 `run_timeout_seconds` 约束。每个 worker 的镜像
+  复查、等待启动锁、启动容器、基线核验、Node/DSH 注入和执行共享 `task_timeout_seconds`。
+  若更短的启动时限先到，则记为启动失败。收集证据和删除容器各自使用一份 `cleanup_timeout_seconds` 预算。
+- 所有 worker 退出后，查看 `evidence/swebench-cleanup.json`。其中 `errors` 记录清理错误，
+  `worker_errors` 按实例列出缺失或不一致的任务结果。批次结果不完整时命令返回非零，其他任务的结果仍保留。
+- 两个评分入口均核验 `container.json` 中的实例及已验证基线与数据集是否一致，并将 `model.patch`
+  的实际长度和 SHA-256 与 `container.json`、`dsh-run-status.json` 两份记录比对。缺少证据的旧容器任务需重新生成。
+- 两个入口都根据生成配置和待评分实例的镜像记录推断架构。遇到冲突时，请核实记录或在评分 YAML 中显式设置
+  `arch`。AgentBench 会包装 SWE-bench 4.1.0 的评分入口以使用选定架构。
 - 本地 workspace 模式仍是默认值（`sandbox: local`）。
 - 容器内 DSH 以 `danger-full-access` 运行：一次性容器本身就是隔离边界，官方镜像通常没有
   bubblewrap/Landlock 后端，headless 也没有审批通道。镜像的 `testbed` conda 环境会被加入 `PATH`

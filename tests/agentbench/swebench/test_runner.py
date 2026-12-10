@@ -127,8 +127,8 @@ def test_image_failure_marks_only_that_task_unavailable(monkeypatch):
 
 def test_timeout_uses_failed_outcome_and_keeps_patch(tmp_path, monkeypatch):
     runtime = SimpleNamespace(name="fake", stopped=False)
-    runtime.stop = lambda: setattr(runtime, "stopped", True)
-    runtime.inspect = lambda: {}
+    runtime.stop = lambda *, timeout: setattr(runtime, "stopped", timeout)
+    runtime.inspect = lambda *, timeout: {"timeout": timeout}
 
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(
@@ -184,11 +184,12 @@ def test_timeout_uses_failed_outcome_and_keeps_patch(tmp_path, monkeypatch):
     assert captured[0]["base"] == BASE_COMMIT
     assert captured[0]["workdir"] == "/testbed"
     assert captured[0]["deadline"] > 0
-    assert runtime.stopped is True
+    assert 0 < container["inspect"]["timeout"] <= ctx.config.experiment.cleanup_timeout_seconds
+    assert runtime.stopped == ctx.config.experiment.cleanup_timeout_seconds
 
 
 def test_lineage_failure_classifies_plan_subagent(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -285,10 +286,10 @@ def test_second_image_failure_keeps_both_task_results(tmp_path, monkeypatch):
         def __init__(self, name: str) -> None:
             self.name = name
 
-        def inspect(self) -> dict:
+        def inspect(self, **kwargs) -> dict:
             return {}
 
-        def stop(self) -> None:
+        def stop(self, **kwargs) -> None:
             pass
 
     def start(spec, *, name, run_id, timeout):
@@ -477,7 +478,7 @@ def test_expired_cleanup_deadline_is_a_cleanup_timeout(tmp_path):
 
 @pytest.mark.parametrize("plan_mode", [False, True])
 def test_missing_lineage_fails_and_keeps_patch(tmp_path, monkeypatch, plan_mode):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -515,7 +516,7 @@ def test_missing_lineage_fails_and_keeps_patch(tmp_path, monkeypatch, plan_mode)
 
 
 def test_early_exit_137_is_not_a_deadline(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -551,7 +552,7 @@ def test_early_exit_137_is_not_a_deadline(tmp_path, monkeypatch):
 
 
 def test_deadline_marker_marks_timeout_and_keeps_exit_code(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -636,10 +637,6 @@ def test_container_deadline_wraps_dsh(tmp_path):
         name = "fake"
 
         def exec(self, command, **kwargs):
-            if command.startswith("cat /tmp/agentbench-outer-timeout.log"):
-                return ExecResult(0, "", "")
-            if command.startswith("cat /tmp/agentbench-dsh.stderr"):
-                return ExecResult(0, "", "")
             captured["command"] = command
             return ExecResult(runner.dsh.TIMEOUT_EXIT_CODE, "", "")
 
@@ -648,16 +645,17 @@ def test_container_deadline_wraps_dsh(tmp_path):
         artifact_dir=tmp_path,
         profile=SimpleNamespace(name="single"),
         session_id="session",
-        timeout=5,
+        timeout=0.25,
         workdir="/testbed",
     )
 
     assert "timeout --verbose --signal=TERM --kill-after=" in captured["command"]
+    assert " 0.250000s " in captured["command"]
     assert result.returncode == runner.dsh.TIMEOUT_EXIT_CODE
 
 
 def test_early_exit_124_is_not_a_deadline(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -692,26 +690,21 @@ def test_early_exit_124_is_not_a_deadline(tmp_path, monkeypatch):
 
 
 def test_task_timeout_covers_setup(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
     monkeypatch.setattr(runner.patch, "validate_base", lambda *args, **kwargs: None)
-    setups = []
-    monkeypatch.setattr(
-        runner.dsh,
-        "setup",
-        lambda *args, **kwargs: setups.append(args) or runner.dsh.DshSetup("v24", "0.2.1-rc.2"),
-    )
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def setup(*args, **kwargs):
+        clock[0] = kwargs["deadline"]
+        return runner.dsh.DshSetup("v24", "0.2.1-rc.2")
+
+    monkeypatch.setattr(runner.dsh, "setup", setup)
     started = []
     monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: started.append(args))
-    ticks = []
-
-    def monotonic() -> float:
-        ticks.append(1)
-        return 0.0 if len(ticks) <= 7 else 10.0
-
-    monkeypatch.setattr(runner.time, "monotonic", monotonic)
 
     ctx = context("arm64", output_dir=tmp_path)
     ctx.config.experiment.task_timeout_seconds = 5
@@ -719,7 +712,7 @@ def test_task_timeout_covers_setup(tmp_path, monkeypatch):
 
     result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
 
-    assert setups, "container setup must run before the deadline check"
+    assert clock[0] == 5
     assert result.termination_reason == TerminationReason.TIMEOUT
     assert started == []
     status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
@@ -727,23 +720,19 @@ def test_task_timeout_covers_setup(tmp_path, monkeypatch):
 
 
 def test_setup_timeout_at_the_task_deadline_is_a_timeout(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
     monkeypatch.setattr(runner.patch, "validate_base", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        runner.dsh,
-        "setup",
-        lambda *args, **kwargs: (_ for _ in ()).throw(ContainerTimeout("docker cp timed out")),
-    )
-    ticks = []
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
-    def monotonic() -> float:
-        ticks.append(1)
-        return 0.0 if len(ticks) <= 6 else 10.0
+    def setup(*args, **kwargs):
+        clock[0] = kwargs["deadline"]
+        raise ContainerTimeout("docker cp timed out")
 
-    monkeypatch.setattr(runner.time, "monotonic", monotonic)
+    monkeypatch.setattr(runner.dsh, "setup", setup)
 
     ctx = context("arm64", output_dir=tmp_path)
     ctx.config.experiment.task_timeout_seconds = 5
@@ -756,14 +745,86 @@ def test_setup_timeout_at_the_task_deadline_is_a_timeout(tmp_path, monkeypatch):
     assert status["timed_out"] is True
 
 
+@pytest.mark.parametrize(
+    ("startup_limit", "expected_seconds", "reason"),
+    [(30, 3, TerminationReason.TIMEOUT), (1, 1, TerminationReason.HARNESS_ERROR)],
+)
+def test_start_recomputes_budget_after_lock(tmp_path, monkeypatch, startup_limit, expected_seconds, reason):
+    clock = [0.0]
+    seen = []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+
+    class DelayedLock:
+        def acquire(self, *, timeout):
+            seen.append(timeout)
+            clock[0] += 2
+            return True
+
+        def release(self):
+            pass
+
+    def start(*args, timeout, **kwargs):
+        seen.append(timeout)
+        # Docker cleanup can finish after both deadlines, even when its own limit fired first.
+        clock[0] += timeout + 3
+        raise ContainerTimeout("docker run timed out")
+
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(start))
+    ctx = context("arm64", output_dir=tmp_path)
+    ctx.config.experiment.task_timeout_seconds = 5
+    ctx.config.agent.container.startup_timeout_seconds = startup_limit
+    image = plan(available=True)
+    result = runner._run_task(ctx, image.task, image, 0, "http://proxy", start_lock=DelayedLock())
+    assert seen == [5, expected_seconds]
+    assert result.termination_reason == reason
+
+
+def test_image_inspect_timeout_counts_against_task(tmp_path, monkeypatch):
+    import subprocess
+
+    from agentinfer.agentbench.benchkit.swebench import images
+
+    clock = [0.0]
+    seen = []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def inspect(arguments, *, timeout):
+        seen.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired(arguments, timeout)
+
+    monkeypatch.setattr(images, "_run", inspect)
+    ctx = context("arm64", output_dir=tmp_path)
+    ctx.config.experiment.task_timeout_seconds = 1
+    image = plan(available=True)
+    result = runner._run_task(ctx, image.task, image, 0, "http://proxy")
+    assert seen == [1]
+    assert result.termination_reason == TerminationReason.TIMEOUT
+
+
+def test_docker_rm_nonzero_reports_cleanup_failure(monkeypatch):
+    from agentinfer.agentbench.benchkit.swebench import container
+
+    def run(arguments, *, timeout):
+        if arguments[1] == "ps":
+            return SimpleNamespace(returncode=0, stdout=b"task-id", stderr=b"")
+        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(container, "_run", run)
+    with pytest.raises(container.ContainerError, match="docker rm exited with 1"):
+        container.ContainerRuntime("task-id").stop()
+    assert container.cleanup_run("run") == ["docker rm exited with 1"]
+
+
 def test_container_base_mismatch_stops_before_dsh(tmp_path, monkeypatch):
-    def inspect_failed():
+    def inspect_failed(**kwargs):
         raise ContainerTimeout("docker inspect timed out")
 
     runtime = SimpleNamespace(
         name="fake",
         inspect=inspect_failed,
-        stop=lambda: None,
+        stop=lambda **kwargs: None,
         exec=lambda *args, **kwargs: ExecResult(0, "c" * 40, ""),
     )
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
@@ -788,10 +849,10 @@ def test_container_base_mismatch_stops_before_dsh(tmp_path, monkeypatch):
 
 
 def test_inspect_failure_keeps_a_completed_result(tmp_path, monkeypatch):
-    def inspect_failed():
+    def inspect_failed(**kwargs):
         raise ContainerTimeout("docker inspect timed out")
 
-    runtime = SimpleNamespace(name="fake", inspect=inspect_failed, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=inspect_failed, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -832,7 +893,7 @@ def test_inspect_failure_keeps_a_completed_result(tmp_path, monkeypatch):
 
 
 def test_corrupted_transcript_keeps_the_exported_patch(tmp_path, monkeypatch):
-    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    runtime = SimpleNamespace(name="fake", inspect=lambda **kwargs: {}, stop=lambda **kwargs: None)
     monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -865,7 +926,7 @@ def test_corrupted_transcript_keeps_the_exported_patch(tmp_path, monkeypatch):
     assert status["patch"] == "exported"
 
 
-def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
+def _mock_batch(tmp_path, monkeypatch, *, fail_stop=False):
     first = Task("django__django-11066", "django/django", BASE_COMMIT, "problem")
     second = Task("sympy__sympy-13372", "sympy/sympy", BASE_COMMIT, "problem")
     plans = [plan(first, available=True), plan(second, available=True)]
@@ -877,15 +938,15 @@ def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
             self.name = name
             self.fail_stop = fail_stop
 
-        def inspect(self) -> dict:
+        def inspect(self, **kwargs) -> dict:
             return {}
 
-        def stop(self) -> None:
+        def stop(self, **kwargs) -> None:
             if self.fail_stop:
                 raise ContainerTimeout("docker rm timed out")
 
     def start(spec, *, name, run_id, timeout):
-        return FakeRuntime(name, spec.labels["agentbench.task"] == first.instance_id)
+        return FakeRuntime(name, fail_stop and spec.labels["agentbench.task"] == first.instance_id)
 
     monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(start))
     monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
@@ -895,22 +956,17 @@ def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
         lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
     )
     monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
-    monkeypatch.setattr(runner.uuid, "uuid4", lambda: "task")
-    monkeypatch.setattr(
-        runner.dsh,
-        "read_lineage",
-        lambda *args, **kwargs: {"task_id": "task", "sessions": [], "auto_plan_approvals": 0},
-    )
-    monkeypatch.setattr(
-        runner,
-        "_session_snapshot",
-        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
-    )
+    monkeypatch.setattr(runner, "_classify_execution", lambda *args, **kwargs: (None, None))
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
     monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
     monkeypatch.setattr(runner, "cleanup_run", lambda run_id: [])
 
-    ctx = context("arm64", output_dir=tmp_path, tasks=(first, second))
+    return context("arm64", output_dir=tmp_path, tasks=(first, second))
+
+
+def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
+    ctx = _mock_batch(tmp_path, monkeypatch, fail_stop=True)
+    first = ctx.tasks[0]
     results = []
     asyncio.run(runner.run_swebench_container_tasks(ctx, "http://proxy", results))
 
@@ -919,6 +975,83 @@ def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
     assert all(item.has_patch for item in results)
     evidence = json.loads((tmp_path / "evidence" / "swebench-cleanup.json").read_text())
     assert any(first.instance_id in error and "ContainerTimeout" in error for error in evidence["errors"])
+
+
+def test_missing_result_fails_batch_after_other_worker_finishes(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner as benchmark
+    from tests.agentbench.test_runner_lifecycle import _patch_successful_run, _run_config
+
+    config = _run_config(tmp_path)
+    config.agent.type = "dsh"
+    config.agent.sandbox = "container"
+    config.agent.container.arch = "arm64"
+    run = config.experiment.result_dir
+    ctx = _mock_batch(run, monkeypatch)
+    first, second = ctx.tasks
+    run_tasks = benchmark._run_tasks
+    _patch_successful_run(monkeypatch)
+    monkeypatch.setattr(benchmark, "_run_tasks", run_tasks)
+    monkeypatch.setattr(benchmark, "load_tasks", lambda *_args, **_kwargs: ctx.tasks)
+    write = runner.atomic_write_json
+
+    def fail_first_result(path, payload):
+        if path == run / "tasks" / first.instance_id / "result.json":
+            raise OSError("injected write failure")
+        write(path, payload)
+
+    monkeypatch.setattr(runner, "atomic_write_json", fail_first_result)
+    with pytest.raises(RuntimeError, match=first.instance_id):
+        asyncio.run(benchmark.run_benchmark(config))
+
+    assert json.loads((run / "manifest.json").read_text())["status"] == "failed"
+    summary = json.loads((run / "summary.json").read_text())
+    assert first.instance_id in summary["lifecycle"]["error"]
+    assert summary["tasks"]["completed"] == 1
+    assert (run / "tasks" / second.instance_id / "model.patch").read_bytes() == patch_result().data
+    index = json.loads((run / "task_index.json").read_text())
+    assert [item["instance_id"] for item in index["tasks"]] == [second.instance_id]
+    evidence = json.loads((run / "evidence" / "swebench-cleanup.json").read_text())
+    assert evidence["worker_errors"] == {first.instance_id: "OSError: injected write failure"}
+
+
+def test_cancellation_records_late_worker_cleanup_errors(tmp_path, monkeypatch):
+    ctx = _mock_batch(tmp_path, monkeypatch)
+    started = threading.Event()
+    swept = threading.Event()
+    release = threading.Event()
+
+    def worker(*args, cleanup_errors, **kwargs):
+        started.set()
+        assert release.wait(10)
+        cleanup_errors.append("late removal error")
+        raise OSError("worker interrupted")
+
+    def sweep(run_id):
+        swept.set()
+        return ["sweep error"]
+
+    monkeypatch.setattr(runner, "_run_task", worker)
+    monkeypatch.setattr(runner, "cleanup_run", sweep)
+
+    async def cancel():
+        batch = asyncio.create_task(runner.run_swebench_container_tasks(ctx, "http://proxy", []))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            batch.cancel()
+            assert await asyncio.to_thread(swept.wait, 10)
+            batch.cancel()
+            await asyncio.sleep(0)
+            assert not batch.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+
+    asyncio.run(cancel())
+    evidence = json.loads((tmp_path / "evidence" / "swebench-cleanup.json").read_text())
+    assert "late removal error" in evidence["errors"]
+    assert "sweep error" in evidence["errors"]
+    assert set(evidence["worker_errors"]) == {task.instance_id for task in ctx.tasks}
 
 
 def test_cleanup_run_reports_an_empty_failed_docker_ps(monkeypatch):

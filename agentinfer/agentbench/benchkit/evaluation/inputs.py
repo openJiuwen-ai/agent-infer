@@ -12,6 +12,7 @@ from ..artifacts.task_index import load_task_results
 from ..common import atomic_write_json
 from ..compare import load_summary
 from ..dataset import Task
+from ..swebench.images import ARCHES, image_key
 
 
 def digest(data: bytes) -> str:
@@ -27,6 +28,70 @@ def read_object(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object: {path}")
     return value
+
+
+def container_image_arch(iid: str, image: object) -> str:
+    for arch in ARCHES:
+        if image == image_key(iid, arch):
+            return arch
+    raise ValueError(f"container image differs from task: {iid}")
+
+
+def _container_patch(task_dir: Path, base_commit: str, source_hashes: dict[str, str]) -> bytes:
+    """Verify the exact bytes that will be frozen against both generation receipts."""
+    iid = task_dir.name
+
+    def evidence(name: str) -> dict:
+        path = task_dir / name
+        if not path.is_file():
+            raise ValueError(f"container evidence is missing: {iid}/{name}; regenerate the task")
+        raw = path.read_bytes()
+        source_hashes[f"tasks/{iid}/{name}"] = digest(raw)
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError(f"expected a JSON object: {path}")
+        return record
+
+    container = evidence("container.json")
+    # An official image can have an environment commit above the dataset base.
+    # The generator verifies that relationship before launching the agent.
+    if (
+        not isinstance(container.get("base_commit"), str)
+        or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", container["base_commit"])
+        or not base_commit
+        or container.get("task_base_commit") != base_commit
+        or container.get("base_commit_verified") is not True
+    ):
+        raise ValueError(f"container base commit is missing, unverified or differs from dataset: {iid}")
+    container_image_arch(iid, container.get("image"))
+    status = evidence("dsh-run-status.json")
+    for receipt in (container, status):
+        if (
+            type(receipt.get("exit_code")) is not int
+            or receipt["exit_code"] != 0
+            or receipt.get("timed_out") is not False
+            or receipt.get("termination_reason") is not None
+            or receipt.get("failure") is not None
+            or receipt.get("error") is not None
+        ):
+            raise ValueError(f"container execution evidence conflicts with completed task: {iid}")
+
+    patch = (task_dir / "model.patch").read_bytes()
+    sha256 = digest(patch)
+    records = [container.get("patch"), {"sha256": status.get("patch_sha256"), "bytes": status.get("patch_bytes")}]
+    if (task_dir / "patch.json").exists():
+        records.append(evidence("patch.json"))
+    if status.get("patch") != ("exported" if patch else "no_changes"):
+        raise ValueError(f"container patch state differs from generation evidence: {iid}")
+    for recorded in records:
+        if (
+            not isinstance(recorded, dict)
+            or recorded.get("sha256") != sha256
+            or type(recorded.get("bytes")) is not int
+            or recorded["bytes"] != len(patch)
+        ):
+            raise ValueError(f"container patch differs from generation evidence or lacks a digest: {iid}")
+    return patch
 
 
 def prepare_inputs(run: Path) -> dict:
@@ -102,19 +167,6 @@ def prepare_inputs(run: Path) -> dict:
         prompt = (task_dir / "prompt.txt").read_bytes()
         source_hashes[f"tasks/{iid}/result.json"] = digest(result_bytes)
         source_hashes[f"tasks/{iid}/prompt.txt"] = digest(prompt)
-        container_path = task_dir / "container.json"
-        if container_mode and not container_path.is_file():
-            raise ValueError(f"container evidence is missing: {iid}")
-        if container_path.is_file():
-            container = read_object(container_path)
-            recorded_base = container.get("task_base_commit")
-            if container_mode and not recorded_base:
-                raise ValueError(f"container base commit evidence is missing: {iid}")
-            if recorded_base and recorded_base != dataset[iid]["base_commit"]:
-                raise ValueError(f"container base commit differs from dataset: {iid}")
-            if container_mode and container.get("base_commit_verified") is not True:
-                raise ValueError(f"container base commit is not verified: {iid}")
-            source_hashes[f"tasks/{iid}/container.json"] = digest(container_path.read_bytes())
         text = prompt.decode("utf-8")
         for label, expected in (
             ("Instance", iid),
@@ -125,22 +177,26 @@ def prepare_inputs(run: Path) -> dict:
                 raise ValueError(f"source prompt {label} differs from dataset: {iid}")
         prompts[iid] = source_hashes[f"tasks/{iid}/prompt.txt"]
         record = {"instance_id": iid, "status": "error", "patch_sha256": None, "reason": None}
+        if container_mode and (result.termination_reason is not None or result.error is not None):
+            raise ValueError(f"container result conflicts with completed task: {iid}")
+        if not container_mode and (task_dir / "container.json").exists():
+            raise ValueError(f"container evidence conflicts with local run manifest: {iid}")
+        verified_patch = (
+            _container_patch(task_dir, dataset[iid]["base_commit"], source_hashes) if container_mode else None
+        )
         try:
             path = task_dir / "model.patch"
-            if path.exists():
+            if verified_patch is not None:
+                patch = verified_patch
+            elif path.exists():
                 patch = path.read_bytes()
-                if len(patch) != result.patch_bytes or bool(patch) != result.has_patch:
-                    raise ValueError("artifact_mismatch")
             else:
                 status_path = task_dir / "dsh-run-status.json"
-                if (
-                    result.has_patch
-                    or result.patch_bytes != 0
-                    or not status_path.is_file()
-                    or read_object(status_path).get("patch") != "no_changes"
-                ):
+                if not status_path.is_file() or read_object(status_path).get("patch") != "no_changes":
                     raise ValueError("missing_artifact")
                 patch = b""
+            if len(patch) != result.patch_bytes or bool(patch) != result.has_patch:
+                raise ValueError("artifact_mismatch")
             prediction = patch.decode("utf-8")
             patches[iid] = patch
             predictions.append(

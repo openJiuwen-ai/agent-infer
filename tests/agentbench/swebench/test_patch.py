@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -168,6 +169,23 @@ def test_capture_keeps_the_diff_when_name_only_times_out():
     assert result.data.startswith(b"diff --git")
     assert result.files == ()
     assert any("name-only" in warning for warning in result.warnings)
+
+
+def test_capture_keeps_diff_if_budget_expires_before_file_list(monkeypatch):
+    clock = [0.0]
+
+    class ExpiringRuntime(FakeRuntime):
+        def exec_bytes_bounded(self, command, **kwargs):
+            clock[0] = 5
+            return super().exec_bytes_bounded(command, **kwargs)
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    data = b"diff --git a/f.py b/f.py\n"
+    result = patch.capture(ExpiringRuntime(data), deadline=5)
+    assert result.data == data
+    assert result.sha256 == hashlib.sha256(data).hexdigest()
+    assert result.files == ()
+    assert "cleanup budget expired" in result.warnings[0]
 
 
 def test_validate_base_accepts_head_or_its_parent():

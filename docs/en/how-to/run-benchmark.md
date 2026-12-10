@@ -81,13 +81,21 @@ Notes:
   container mode only where that boundary is acceptable.
 - The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
   and provide a matching x86_64 Node. There is no automatic architecture fallback.
-- `experiment.task_timeout_seconds` bounds the whole task: image check, container start, Node/DSH
-  injection, and DSH execution share the same budget. When it expires, DSH is not started (or is
-  stopped), the patch collected so far is still exported, and the task is recorded as `timeout`;
-  container removal uses `experiment.cleanup_timeout_seconds`.
-- For official scoring, `arch` in the evaluation YAML is optional; when unset, a container-mode run
-  inherits `container.arch` (or the host architecture). SWE-bench 4.1.0 has no `--arch` flag, so
-  AgentBench patches the harness entrypoint to keep generation and scoring on the same architecture.
+- Container mode fixes the first `task_num` selected IDs (all IDs when unset). Each must occur
+  exactly once in the dataset index. An empty selection fails before execution.
+- Batch image preparation precedes task execution and counts toward `run_timeout_seconds` when set.
+  Each worker shares `task_timeout_seconds` across its image check, launch lock, startup, baseline
+  verification, Node/DSH setup and execution. A shorter startup timeout is a setup failure.
+  Evidence collection and container removal each have a separate `cleanup_timeout_seconds` budget.
+- Check `evidence/swebench-cleanup.json` after the workers exit. It records removal errors in
+  `errors` and missing or inconsistent task results in `worker_errors` by instance ID. An incomplete
+  batch exits with an error and retains the results of other workers.
+- Both scoring commands check the dataset base against the verified instance in `container.json`.
+  The bytes of `model.patch` must match the length and SHA-256 in both `container.json` and
+  `dsh-run-status.json`. Regenerate older container runs that lack this evidence.
+- Both commands infer the scoring architecture from the recorded generation settings and image
+  evidence for the graded tasks. Resolve conflicting evidence or explicitly set `arch` in the
+  evaluation YAML. AgentBench adapts the SWE-bench 4.1.0 entrypoint to use the selected architecture.
 - Local workspace mode remains the default (`sandbox: local`).
 - Inside the container, DSH runs unconfined (`danger-full-access`): the disposable container is the
   isolation boundary, while the official images usually lack a bubblewrap/Landlock backend and headless

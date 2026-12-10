@@ -18,7 +18,7 @@ from ..collectors.correctness import collect_swebench_reports
 from ..common import atomic_write_json, utc_now
 from ..metrics.correctness import correctness_metrics
 from .config import EvaluationConfig
-from .inputs import digest, freeze_inputs, json_digest, prepare_inputs
+from .inputs import container_image_arch, digest, freeze_inputs, json_digest, prepare_inputs, read_object
 
 _PROBE = """
 import hashlib, importlib.metadata as m, json, pathlib, platform, sys
@@ -85,12 +85,13 @@ def _recorded_arch(run: Path, prepared: dict) -> str | None:
         values: set[str] = set(plan_arches.get(iid, set()))
         if generation_arch:
             values.add(generation_arch)
-        try:
-            recorded = json.loads((run / "tasks" / iid / "container.json").read_text(encoding="utf-8")).get("arch")
-        except (OSError, ValueError):
-            recorded = None
-        if recorded in ("arm64", "x86_64"):
-            values.add(recorded)
+        path = run / "tasks" / iid / "container.json"
+        if path.is_file():
+            receipt = read_object(path)
+            if "image" in receipt:
+                values.add(container_image_arch(iid, receipt["image"]))
+            if receipt.get("arch") in ("arm64", "x86_64"):
+                values.add(receipt["arch"])
         if not values:
             raise ValueError(f"container architecture evidence is missing for {iid}; set evaluation.arch explicitly")
         found[iid] = values

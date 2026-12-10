@@ -25,6 +25,7 @@ from pathlib import Path
 from ...agents.contracts import AgentPreflightReport
 from ...agents.dsh.runtime import DSH_NODE_VERSION_RANGE, node_version_supported
 from ..dataset import Task
+from .container import remaining_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +84,10 @@ def _run(
     )
 
 
-def local_image(image: str) -> bool:
+def local_image(image: str, *, timeout: float = 30.0) -> bool:
     """Return whether the Docker engine already has this image."""
 
-    return _run(["docker", "image", "inspect", image]).returncode == 0
+    return _run(["docker", "image", "inspect", image], timeout=timeout).returncode == 0
 
 
 def remote_image(image: str, *, timeout: float = 30.0) -> bool:
@@ -136,7 +137,7 @@ def plan_images(
     return plans
 
 
-def _seed_docker_engine(config_dir: Path) -> None:
+def _seed_docker_engine(config_dir: Path, *, deadline: float | None = None) -> None:
     """Keep the caller's active Docker engine when isolating registry login.
 
     A throwaway ``DOCKER_CONFIG`` would otherwise fall back to the default
@@ -159,7 +160,7 @@ def _seed_docker_engine(config_dir: Path) -> None:
             seeded = {}
     for key in ("auths", "credsStore", "credHelpers"):
         seeded.pop(key, None)
-    current = _run(["docker", "context", "show"], timeout=10).stdout.strip()
+    current = _run(["docker", "context", "show"], timeout=remaining_timeout(deadline, 10)).stdout.strip()
     if current:
         seeded["currentContext"] = current
     target.mkdir(parents=True, exist_ok=True)
@@ -172,6 +173,7 @@ def registry_login(
     *,
     registry: str = "docker.io",
     docker_config: Path | None = None,
+    timeout: float = 60.0,
 ) -> None:
     """Log in with credentials from the environment into a temporary Docker config."""
 
@@ -192,7 +194,7 @@ def registry_login(
         input=password,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=timeout,
         env=environment,
         check=False,
     )
@@ -210,6 +212,7 @@ def _run_cancellable(
 ) -> subprocess.CompletedProcess[str]:
     """Run one Docker client call and terminate it when the batch is cancelled."""
 
+    deadline = time.monotonic() + timeout
     process = subprocess.Popen(
         arguments,
         stdout=subprocess.PIPE,
@@ -217,10 +220,9 @@ def _run_cancellable(
         text=True,
         env=environment,
     )
-    deadline = time.monotonic() + timeout
     while True:
         try:
-            stdout, stderr = process.communicate(timeout=0.5)
+            stdout, stderr = process.communicate(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
             return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             if stop_event is not None and stop_event.is_set():
@@ -244,6 +246,7 @@ def ensure_image(
     username_env: str | None = None,
     password_env: str | None = None,
     timeout: float = 5400.0,
+    deadline: float | None = None,
     stop_event: threading.Event | None = None,
 ) -> None:
     """Pull and tag one image if it is not already local.
@@ -253,15 +256,17 @@ def ensure_image(
     the waiting Docker client before starting another mirror.
     """
 
-    if local_image(plan.image):
+    if local_image(plan.image, timeout=remaining_timeout(deadline, 30)):
         return
     if stop_event is not None and stop_event.is_set():
         raise RuntimeError(f"image preparation cancelled: {plan.image}")
     with tempfile.TemporaryDirectory(prefix="agentbench-docker-") as config_dir:
         environment = None
         if username_env or password_env:
-            _seed_docker_engine(Path(config_dir))
-            registry_login(username_env, password_env, docker_config=Path(config_dir))
+            _seed_docker_engine(Path(config_dir), deadline=deadline)
+            registry_login(
+                username_env, password_env, docker_config=Path(config_dir), timeout=remaining_timeout(deadline, 60)
+            )
             environment = {**os.environ, "DOCKER_CONFIG": config_dir}
         sources = [*mirrors, None] if mirrors else [None]
         errors = []
@@ -269,15 +274,18 @@ def ensure_image(
             if stop_event is not None and stop_event.is_set():
                 raise RuntimeError(f"image preparation cancelled: {plan.image}")
             reference = f"{mirror}/{plan.image}" if mirror else plan.image
+            pull_timeout = remaining_timeout(deadline, timeout)
             logger.info("pulling %s (%s)", reference, plan.platform)
             try:
                 result = _run_cancellable(
                     ["docker", "pull", "--platform", plan.platform, reference],
-                    timeout=timeout,
+                    timeout=pull_timeout,
                     environment=environment,
                     stop_event=stop_event,
                 )
             except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise
                 errors.append(f"{reference}: {type(exc).__name__}: {exc}")
                 if stop_event is not None and stop_event.is_set():
                     raise RuntimeError(f"image preparation cancelled: {plan.image}") from exc
@@ -286,7 +294,11 @@ def ensure_image(
                 errors.append(f"{reference}: {(result.stderr or result.stdout).strip()[-300:]}")
                 continue
             if reference != plan.image:
-                tag = _run(["docker", "tag", reference, plan.image], environment=environment)
+                tag = _run(
+                    ["docker", "tag", reference, plan.image],
+                    timeout=remaining_timeout(deadline, 30),
+                    environment=environment,
+                )
                 if tag.returncode != 0:
                     errors.append(f"tag {plan.image}: {tag.stderr.strip()[-300:]}")
                     continue

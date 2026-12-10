@@ -14,6 +14,7 @@ import logging
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,17 @@ class ContainerTimeout(ContainerError):
 
 class CleanupTimeout(ContainerError):
     """The post-run cleanup budget expired before evidence collection finished."""
+
+
+def remaining_timeout(deadline: float | None, limit: float = float("inf")) -> float:
+    """Cap each blocking setup operation by the task time left when it starts."""
+
+    if deadline is None:
+        return limit
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ContainerTimeout("task deadline expired while preparing the container")
+    return min(limit, remaining)
 
 
 @dataclass(frozen=True)
@@ -183,8 +195,8 @@ class ContainerRuntime:
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
 
-    def inspect(self) -> dict:
-        result = _run(["docker", "inspect", self.name], timeout=60)
+    def inspect(self, *, timeout: float = 60.0) -> dict:
+        result = _run(["docker", "inspect", self.name], timeout=timeout)
         if result.returncode != 0:
             return {}
         import json
@@ -202,7 +214,8 @@ class ContainerRuntime:
     def stop(self, *, timeout: float = 20.0) -> None:
         result = _run(["docker", "rm", "-f", self.name], timeout=timeout)
         if result.returncode != 0:
-            logger.warning("container cleanup failed for %s: %s", self.name, result.stderr.decode(errors="replace"))
+            detail = (result.stderr or result.stdout).decode(errors="replace").strip()
+            raise ContainerError(detail[-500:] or f"docker rm exited with {result.returncode}")
 
 
 def container_name(run_id: str, instance_id: str) -> str:
@@ -226,7 +239,8 @@ def cleanup_run(run_id: str) -> list[str]:
         return []
     removed = _run(["docker", "rm", "-f", *names], timeout=120)
     if removed.returncode != 0:
-        return [(removed.stderr or removed.stdout).decode(errors="replace").strip()[-500:]]
+        detail = (removed.stderr or removed.stdout).decode(errors="replace").strip()
+        return [detail[-500:] or f"docker rm exited with {removed.returncode}"]
     return []
 
 

@@ -44,13 +44,10 @@ class FakeRuntime(ContainerRuntime):
         workdir=None,
         user: str = "root",
     ) -> ExecResult:
-        if command.startswith("cat /tmp/agentbench-outer-timeout.log"):
-            return ExecResult(0, self.outer, "")
-        if command.startswith("cat /tmp/agentbench-dsh.stderr"):
-            return ExecResult(0, self.child, "")
         self.command = command
         self.environment = environment
-        return self.result
+        stderr = self.outer + dsh._STDERR_BOUNDARY + self.child
+        return ExecResult(self.result.returncode, self.result.stdout, stderr)
 
 
 class SetupRuntime(FakeRuntime):
@@ -130,6 +127,8 @@ def test_run_ignores_an_early_124_and_an_inner_timeout(tmp_path: Path):
     )
 
     assert result.deadline_triggered is False
+    assert result.stderr == runtime.child
+    assert (tmp_path / "dsh.stderr.log").read_text() == runtime.child
 
 
 def test_run_records_the_outer_deadline_marker(tmp_path: Path):
