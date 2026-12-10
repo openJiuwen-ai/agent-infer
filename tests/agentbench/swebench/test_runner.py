@@ -48,7 +48,7 @@ def context(arch: str, *, output_dir: Path, tasks: tuple[Task, ...] = ()):
             ),
             backend=SimpleNamespace(model="model"),
             experiment=SimpleNamespace(
-                task_timeout_seconds=1,
+                task_timeout_seconds=60,
                 max_concurrency=2,
                 cleanup_timeout_seconds=10,
             ),
@@ -60,7 +60,7 @@ def context(arch: str, *, output_dir: Path, tasks: tuple[Task, ...] = ()):
 
 
 def plan(task: Task | None = None, *, arch: str = "arm64", available: bool = False) -> SwebenchImagePlan:
-    task = task or Task("django__django-11066", "django/django", "base", "problem")
+    task = task or Task("django__django-11066", "django/django", BASE_COMMIT, "problem")
     return SwebenchImagePlan(
         task=task,
         requested_arch=arch,
@@ -106,8 +106,8 @@ def test_pulled_plan_is_marked_available(monkeypatch):
 
 
 def test_image_failure_marks_only_that_task_unavailable(monkeypatch):
-    first = Task("django__django-11066", "django/django", "base", "problem")
-    second = Task("sympy__sympy-13372", "sympy/sympy", "base", "problem")
+    first = Task("django__django-11066", "django/django", BASE_COMMIT, "problem")
+    second = Task("sympy__sympy-13372", "sympy/sympy", BASE_COMMIT, "problem")
 
     def ensure(image_plan, **_kwargs):
         if image_plan.task.instance_id == second.instance_id:
@@ -177,12 +177,10 @@ def test_timeout_uses_failed_outcome_and_keeps_patch(tmp_path, monkeypatch):
     assert container["exit_code"] is None
     assert container["base_commit"] == BASE_COMMIT
     status = json.loads((task_dir / "dsh-run-status.json").read_text(encoding="utf-8"))
-    assert status == {
-        "exit_code": None,
-        "timed_out": True,
-        "patch": "exported",
-        "termination_reason": "timeout",
-    }
+    assert status["exit_code"] is None
+    assert status["timed_out"] is True
+    assert status["patch"] == "exported"
+    assert status["termination_reason"] == "timeout"
     assert captured[0]["base"] == BASE_COMMIT
     assert captured[0]["workdir"] == "/testbed"
     assert captured[0]["deadline"] > 0
@@ -271,8 +269,8 @@ def test_same_basename_output_dirs_have_distinct_run_ids(tmp_path):
 
 
 def test_second_image_failure_keeps_both_task_results(tmp_path, monkeypatch):
-    first = Task("django__django-11066", "django/django", "base", "problem")
-    second = Task("sympy__sympy-13372", "sympy/sympy", "base", "problem")
+    first = Task("django__django-11066", "django/django", BASE_COMMIT, "problem")
+    second = Task("sympy__sympy-13372", "sympy/sympy", BASE_COMMIT, "problem")
     plans = [plan(first, arch="x86_64"), plan(second, arch="x86_64")]
     monkeypatch.setattr(runner, "plan_images", lambda *_args, **_kwargs: plans)
 
@@ -565,7 +563,12 @@ def test_deadline_marker_marks_timeout_and_keeps_exit_code(tmp_path, monkeypatch
     monkeypatch.setattr(
         runner.dsh,
         "run",
-        lambda *args, **kwargs: ExecResult(137, COMPLETE_EVENT, "timeout: sending signal KILL to command 'dsh'"),
+        lambda *args, **kwargs: ExecResult(
+            137,
+            COMPLETE_EVENT,
+            "timeout: sending signal KILL to command 'dsh'",
+            deadline_triggered=True,
+        ),
     )
     monkeypatch.setattr(runner.dsh, "read_lineage", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
@@ -633,6 +636,10 @@ def test_container_deadline_wraps_dsh(tmp_path):
         name = "fake"
 
         def exec(self, command, **kwargs):
+            if command.startswith("cat /tmp/agentbench-outer-timeout.log"):
+                return ExecResult(0, "", "")
+            if command.startswith("cat /tmp/agentbench-dsh.stderr"):
+                return ExecResult(0, "", "")
             captured["command"] = command
             return ExecResult(runner.dsh.TIMEOUT_EXIT_CODE, "", "")
 
@@ -647,3 +654,238 @@ def test_container_deadline_wraps_dsh(tmp_path):
 
     assert "timeout --verbose --signal=TERM --kill-after=" in captured["command"]
     assert result.returncode == runner.dsh.TIMEOUT_EXIT_CODE
+
+
+def test_early_exit_124_is_not_a_deadline(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(124, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(
+        runner.dsh,
+        "read_lineage",
+        lambda *args, **kwargs: {"task_id": "task", "sessions": [], "auto_plan_approvals": 0},
+    )
+    monkeypatch.setattr(runner.uuid, "uuid4", lambda: "task")
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
+    )
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+
+    ctx = context("arm64", output_dir=tmp_path)
+    image_plan = plan(available=True)
+
+    result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
+
+    assert result.termination_reason is not TerminationReason.TIMEOUT
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["timed_out"] is False
+
+
+def test_task_timeout_covers_setup(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "validate_base", lambda *args, **kwargs: None)
+    setups = []
+    monkeypatch.setattr(
+        runner.dsh,
+        "setup",
+        lambda *args, **kwargs: setups.append(args) or runner.dsh.DshSetup("v24", "0.2.1-rc.2"),
+    )
+    started = []
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: started.append(args))
+    ticks = []
+
+    def monotonic() -> float:
+        ticks.append(1)
+        return 0.0 if len(ticks) <= 5 else 10.0
+
+    monkeypatch.setattr(runner.time, "monotonic", monotonic)
+
+    ctx = context("arm64", output_dir=tmp_path)
+    ctx.config.experiment.task_timeout_seconds = 5
+    image_plan = plan(available=True)
+
+    result = runner._run_task(ctx, image_plan.task, image_plan, 0, "http://proxy")
+
+    assert setups, "container setup must run before the deadline check"
+    assert result.termination_reason == TerminationReason.TIMEOUT
+    assert started == []
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["timed_out"] is True
+
+
+def test_container_base_mismatch_stops_before_dsh(tmp_path, monkeypatch):
+    def inspect_failed():
+        raise ContainerTimeout("docker inspect timed out")
+
+    runtime = SimpleNamespace(
+        name="fake",
+        inspect=inspect_failed,
+        stop=lambda: None,
+        exec=lambda *args, **kwargs: ExecResult(0, "c" * 40, ""),
+    )
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    started = []
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: started.append(args))
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+
+    task = Task("django__django-11066", "django/django", "b" * 40, "problem")
+    image_plan = plan(task, available=True)
+    result = runner._run_task(
+        context("arm64", output_dir=tmp_path),
+        image_plan.task,
+        image_plan,
+        0,
+        "http://proxy",
+    )
+
+    assert started == []
+    assert result.outcome == AgentRunOutcome.FAILED
+    assert result.termination_reason == TerminationReason.HARNESS_ERROR
+
+
+def test_inspect_failure_keeps_a_completed_result(tmp_path, monkeypatch):
+    def inspect_failed():
+        raise ContainerTimeout("docker inspect timed out")
+
+    runtime = SimpleNamespace(name="fake", inspect=inspect_failed, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(
+        runner.dsh,
+        "read_lineage",
+        lambda *args, **kwargs: {"task_id": "task", "sessions": [], "auto_plan_approvals": 0},
+    )
+    monkeypatch.setattr(runner.uuid, "uuid4", lambda: "task")
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
+    )
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+
+    image_plan = plan(available=True)
+    result = runner._run_task(
+        context("arm64", output_dir=tmp_path),
+        image_plan.task,
+        image_plan,
+        0,
+        "http://proxy",
+    )
+
+    assert result.outcome == AgentRunOutcome.COMPLETED
+    assert result.has_patch is True
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["patch"] == "exported"
+    assert "inspect_error" in status
+
+
+def test_corrupted_transcript_keeps_the_exported_patch(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(name="fake", inspect=lambda: {}, stop=lambda: None)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(lambda *args, **kwargs: runtime))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(runner.dsh, "read_lineage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "_session_snapshot", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad")))
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+
+    image_plan = plan(available=True)
+    result = runner._run_task(
+        context("arm64", output_dir=tmp_path),
+        image_plan.task,
+        image_plan,
+        0,
+        "http://proxy",
+    )
+
+    patch_path = tmp_path / "tasks" / "django__django-11066" / "model.patch"
+    assert result.outcome == AgentRunOutcome.FAILED
+    assert result.termination_reason == TerminationReason.HARNESS_ERROR
+    assert result.has_patch is True
+    assert result.patch_bytes == patch_path.stat().st_size
+    status = json.loads((tmp_path / "tasks" / "django__django-11066" / "dsh-run-status.json").read_text())
+    assert status["patch"] == "exported"
+
+
+def test_stop_timeout_keeps_result_and_other_task(tmp_path, monkeypatch):
+    first = Task("django__django-11066", "django/django", BASE_COMMIT, "problem")
+    second = Task("sympy__sympy-13372", "sympy/sympy", BASE_COMMIT, "problem")
+    plans = [plan(first, available=True), plan(second, available=True)]
+    monkeypatch.setattr(runner, "plan_images", lambda *_args, **_kwargs: plans)
+    monkeypatch.setattr(runner, "ensure_image", lambda *args, **kwargs: None)
+
+    class FakeRuntime:
+        def __init__(self, name: str, fail_stop: bool) -> None:
+            self.name = name
+            self.fail_stop = fail_stop
+
+        def inspect(self) -> dict:
+            return {}
+
+        def stop(self) -> None:
+            if self.fail_stop:
+                raise ContainerTimeout("docker rm timed out")
+
+    def start(spec, *, name, run_id, timeout):
+        return FakeRuntime(name, spec.labels["agentbench.task"] == first.instance_id)
+
+    monkeypatch.setattr(runner.ContainerRuntime, "start", staticmethod(start))
+    monkeypatch.setattr(runner.dsh, "setup", lambda *args, **kwargs: runner.dsh.DshSetup("v24", "0.2.1-rc.2"))
+    monkeypatch.setattr(
+        runner.dsh,
+        "prepare_home",
+        lambda *args, **kwargs: (SimpleNamespace(name="single", enforce_plan_mode=False), "prompt"),
+    )
+    monkeypatch.setattr(runner.dsh, "run", lambda *args, **kwargs: ExecResult(0, COMPLETE_EVENT, ""))
+    monkeypatch.setattr(runner.uuid, "uuid4", lambda: "task")
+    monkeypatch.setattr(
+        runner.dsh,
+        "read_lineage",
+        lambda *args, **kwargs: {"task_id": "task", "sessions": [], "auto_plan_approvals": 0},
+    )
+    monkeypatch.setattr(
+        runner,
+        "_session_snapshot",
+        lambda *args, **kwargs: (runner._parse_events(COMPLETE_EVENT), {}),
+    )
+    monkeypatch.setattr(runner.patch, "head", lambda *args, **kwargs: BASE_COMMIT)
+    monkeypatch.setattr(runner.patch, "capture", lambda *args, **kwargs: patch_result())
+    monkeypatch.setattr(runner, "cleanup_run", lambda run_id: [])
+
+    ctx = context("arm64", output_dir=tmp_path, tasks=(first, second))
+    results = []
+    asyncio.run(runner.run_swebench_container_tasks(ctx, "http://proxy", results))
+
+    assert len(results) == 2
+    assert all(item.outcome == AgentRunOutcome.COMPLETED for item in results)
+    assert all(item.has_patch for item in results)
+    evidence = json.loads((tmp_path / "evidence" / "swebench-cleanup.json").read_text())
+    assert any(first.instance_id in error and "ContainerTimeout" in error for error in evidence["errors"])

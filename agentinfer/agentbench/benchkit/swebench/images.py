@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ...agents.contracts import AgentPreflightReport
+from ...agents.dsh.runtime import DSH_NODE_VERSION_RANGE, node_version_supported
 from ..dataset import Task
 
 logger = logging.getLogger(__name__)
@@ -301,10 +302,10 @@ def check_container_preflight(config) -> AgentPreflightReport:
     if docker.returncode != 0:
         raise RuntimeError(f"Docker preflight failed: {(docker.stderr or docker.stdout).strip()[-300:]}")
     container = config.agent.container
-    node = container.node_executable
+    node = Path(container.node_executable).resolve() if container.node_executable else None
     package = container.dsh_package
-    if node is None or not Path(node).is_file():
-        raise ValueError(f"agent.container.node_executable is missing or not a file: {node}")
+    if node is None or not node.is_file():
+        raise ValueError(f"agent.container.node_executable is missing or not a file: {container.node_executable}")
     if package is None:
         raise ValueError("agent.container.dsh_package is required")
     from .dsh import resolve_package_layout
@@ -313,7 +314,14 @@ def check_container_preflight(config) -> AgentPreflightReport:
     node_result = _run([str(node), "--version"], timeout=20)
     if node_result.returncode != 0:
         raise RuntimeError(f"Node preflight failed: {(node_result.stderr or node_result.stdout).strip()[-300:]}")
-    node_arch = _run([str(node), "-p", "process.arch"], timeout=20).stdout.strip()
+    node_version = node_result.stdout.strip()
+    if not node_version_supported(node_version):
+        raise ValueError(f"DSH requires Node.js {DSH_NODE_VERSION_RANGE}; found {node_version or 'nothing'} at {node}")
+    arch_result = _run([str(node), "-p", "process.arch"], timeout=20)
+    node_arch = arch_result.stdout.strip()
+    if arch_result.returncode != 0 or node_arch not in {"x64", "arm64"}:
+        detail = (arch_result.stderr or arch_result.stdout).strip()[-300:]
+        raise ValueError(f"unable to determine Node architecture at {node}: {node_arch or detail}")
     node_target = "arm64" if node_arch == "arm64" else "x86_64"
     arch = container.arch or host_arch()
     if node_target != arch:

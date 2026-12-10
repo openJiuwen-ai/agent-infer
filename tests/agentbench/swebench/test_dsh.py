@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import dsh
@@ -17,10 +18,13 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 class FakeRuntime(ContainerRuntime):
-    def __init__(self) -> None:
+    def __init__(self, result: ExecResult | None = None, outer: str = "", child: str = "") -> None:
         super().__init__("fake")
         self.environment: dict[str, str] | None = None
         self.command = ""
+        self.result = result or ExecResult(0, "", "")
+        self.outer = outer
+        self.child = child
 
     def copy_in(self, source: Path, destination: str) -> None:
         pass
@@ -37,9 +41,13 @@ class FakeRuntime(ContainerRuntime):
         workdir=None,
         user: str = "root",
     ) -> ExecResult:
+        if command.startswith("cat /tmp/agentbench-outer-timeout.log"):
+            return ExecResult(0, self.outer, "")
+        if command.startswith("cat /tmp/agentbench-dsh.stderr"):
+            return ExecResult(0, self.child, "")
         self.command = command
         self.environment = environment
-        return ExecResult(0, "", "")
+        return self.result
 
 
 class SetupRuntime(FakeRuntime):
@@ -97,10 +105,46 @@ def test_setup_copies_a_package_directory(tmp_path: Path):
     assert runtime.copied == [(package, "/opt/agentbench-dsh")]
 
 
-def test_deadline_triggered_requires_timeout_evidence():
-    assert dsh.deadline_triggered(ExecResult(124, "", "")) is True
-    assert dsh.deadline_triggered(ExecResult(137, "", "")) is False
-    assert dsh.deadline_triggered(ExecResult(137, "", "timeout: sending signal KILL to command 'dsh'")) is True
+def test_deadline_triggered_uses_only_the_outer_marker():
+    assert dsh.deadline_triggered(ExecResult(0, "", "", True)) is True
+    assert dsh.deadline_triggered(ExecResult(124, "", "", False)) is False
+    assert dsh.deadline_triggered(ExecResult(137, "", "", False)) is False
+
+
+def test_run_ignores_an_early_124_and_an_inner_timeout(tmp_path: Path):
+    runtime = FakeRuntime(
+        result=ExecResult(124, "", ""),
+        child="timeout: sending signal TERM to command 'dsh'",
+    )
+
+    result = dsh.run(
+        runtime,
+        artifact_dir=tmp_path,
+        profile=SimpleNamespace(),
+        session_id="session",
+        timeout=60,
+        workdir="/testbed",
+    )
+
+    assert result.deadline_triggered is False
+
+
+def test_run_records_the_outer_deadline_marker(tmp_path: Path):
+    runtime = FakeRuntime(
+        result=ExecResult(124, "", ""),
+        outer="timeout: sending signal TERM to command 'sh'",
+    )
+
+    result = dsh.run(
+        runtime,
+        artifact_dir=tmp_path,
+        profile=SimpleNamespace(),
+        session_id="session",
+        timeout=60,
+        workdir="/testbed",
+    )
+
+    assert result.deadline_triggered is True
 
 
 def test_container_dsh_runs_unconfined_and_reads_prompt_from_stdin(tmp_path: Path):
@@ -129,3 +173,20 @@ def test_container_dsh_runs_unconfined_and_reads_prompt_from_stdin(tmp_path: Pat
     assert "--json" in runtime.command
     assert "prompt.txt" in runtime.command
     assert "envs/testbed/bin" in runtime.command
+
+
+def test_setup_copies_the_resolved_node_path(tmp_path: Path):
+    real = tmp_path / "node-real"
+    real.write_text("", encoding="utf-8")
+    link = tmp_path / "node"
+    link.symlink_to(real)
+    package = tmp_path / "pkg"
+    (package / "lib").mkdir(parents=True)
+    (package / "lib" / "bin.js").write_text("", encoding="utf-8")
+    runtime = SetupRuntime()
+    copied = []
+    runtime.copy_in = lambda source, destination: copied.append(Path(source))
+
+    dsh.setup(runtime, node_executable=link, dsh_package=package)
+
+    assert copied == [real.resolve()]

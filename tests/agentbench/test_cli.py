@@ -725,6 +725,40 @@ def test_prepare_rejects_unsupported_dataset() -> None:
         _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused"), with_images=False, task_nums=None))
 
 
+def test_run_config_merges_cli_overrides_before_cross_field_validation(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "agent:\n  sandbox: container\nbackend:\n  endpoint: /v1/chat/completions\n",
+        encoding="utf-8",
+    )
+    node = tmp_path / "node"
+    node.write_text("", encoding="utf-8")
+    package = tmp_path / "pkg"
+    package.mkdir()
+    args = _parser().parse_args(
+        [
+            "run",
+            "--config",
+            str(config_path),
+            "--agent-type",
+            "dsh",
+            "--container-node-executable",
+            str(node),
+            "--container-dsh-package",
+            str(package),
+            "--container-arch",
+            "arm64",
+        ]
+    )
+
+    effective = cli._load_config_with_overrides(args)
+
+    assert effective.agent.type == "dsh"
+    assert effective.agent.sandbox == "container"
+    assert effective.agent.container.node_executable == node.resolve()
+    assert effective.agent.container.dsh_package == package.resolve()
+
+
 def test_terminalbench_example_config_matches_prepare_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[2]
     config = load_config(root / "agentinfer/agentbench/configs/terminalbench_vllm.yaml")

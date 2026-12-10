@@ -101,6 +101,15 @@ def prepare_inputs(run: Path) -> dict:
         prompt = (task_dir / "prompt.txt").read_bytes()
         source_hashes[f"tasks/{iid}/result.json"] = digest(result_bytes)
         source_hashes[f"tasks/{iid}/prompt.txt"] = digest(prompt)
+        container_path = task_dir / "container.json"
+        if container_path.is_file():
+            container = read_object(container_path)
+            recorded_base = container.get("task_base_commit")
+            if recorded_base and recorded_base != dataset[iid]["base_commit"]:
+                raise ValueError(f"container base commit differs from dataset: {iid}")
+            if container.get("base_commit_verified") is False:
+                raise ValueError(f"container base commit is not verified: {iid}")
+            source_hashes[f"tasks/{iid}/container.json"] = digest(container_path.read_bytes())
         text = prompt.decode("utf-8")
         for label, expected in (
             ("Instance", iid),

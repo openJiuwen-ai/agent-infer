@@ -32,6 +32,7 @@ class PatchResult:
     data: bytes
     files: tuple[str, ...]
     sha256: str
+    warnings: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -55,6 +56,31 @@ def head(
     if result.returncode != 0 or not _COMMIT_RE.fullmatch(commit):
         raise RuntimeError(f"git rev-parse HEAD failed: {result.stderr or result.stdout}")
     return commit
+
+
+def validate_base(
+    runtime: ContainerRuntime,
+    *,
+    head: str,
+    expected: str,
+    workdir: str = "/testbed",
+    timeout: float = 30.0,
+) -> None:
+    """Verify that the image checkout belongs to the task's upstream base.
+
+    Official SWE-bench images add one environment commit on top of the dataset
+    base commit, so ``HEAD`` itself or its parent must match.
+    """
+
+    if not _COMMIT_RE.fullmatch(expected):
+        raise ValueError(f"invalid task base commit: {expected!r}")
+    if head == expected:
+        return
+    result = runtime.exec("git rev-parse HEAD^", workdir=workdir, timeout=timeout)
+    parent = result.stdout.strip()
+    if result.returncode == 0 and parent == expected:
+        return
+    raise RuntimeError(f"image HEAD {head} is not based on task base commit {expected}")
 
 
 def capture(
@@ -86,25 +112,35 @@ def capture(
         if staged.returncode != 0:
             raise RuntimeError(f"git add failed: {staged.stderr or staged.stdout}")
         revision = base or "--cached"
-        code, stdout, stderr = runtime.exec_bytes(
+        code, stdout, stderr, exceeded = runtime.exec_bytes_bounded(
             f"git diff {revision} --binary --no-color --full-index",
             workdir=workdir,
             timeout=_remaining(deadline, timeout),
+            max_bytes=max_bytes,
         )
+        if exceeded:
+            raise RuntimeError(f"model patch is too large: exceeds the {max_bytes} byte limit")
         if code != 0:
             raise RuntimeError(f"git diff failed: {stderr.decode(errors='replace')}")
-        if len(stdout) > max_bytes:
-            raise RuntimeError(f"model patch is too large: {len(stdout)} bytes > {max_bytes}")
-        names = runtime.exec(
-            f"git diff {revision} --name-only",
-            workdir=workdir,
-            timeout=_remaining(deadline, timeout),
-        )
+        warnings = []
+        files: tuple[str, ...] = ()
+        try:
+            names = runtime.exec(
+                f"git diff {revision} --name-only",
+                workdir=workdir,
+                timeout=_remaining(deadline, timeout),
+            )
+            if names.returncode != 0:
+                warnings.append(f"git diff --name-only failed: {names.stderr or names.stdout}")
+            else:
+                files = tuple(line for line in names.stdout.splitlines() if line.strip())
+        except ContainerTimeout as exc:
+            warnings.append(f"git diff --name-only timed out: {exc}")
     except ContainerTimeout as exc:
         raise CleanupTimeout("patch capture exceeded the cleanup budget") from exc
-    files = tuple(line for line in names.stdout.splitlines() if line.strip())
     return PatchResult(
         data=stdout,
         files=files,
         sha256=hashlib.sha256(stdout).hexdigest(),
+        warnings=tuple(warnings),
     )

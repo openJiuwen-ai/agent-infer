@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +47,7 @@ class ExecResult:
     returncode: int
     stdout: str
     stderr: str
+    deadline_triggered: bool = False
 
 
 def _safe_name(value: str) -> str:
@@ -148,6 +150,23 @@ class ContainerRuntime:
         result = _run(arguments, timeout=timeout)
         return result.returncode, result.stdout, result.stderr
 
+    def exec_bytes_bounded(
+        self,
+        command: str,
+        *,
+        timeout: float,
+        max_bytes: int,
+        workdir: str | None = None,
+        user: str = "root",
+    ) -> tuple[int, bytes, bytes, bool]:
+        """Run a command while reading at most ``max_bytes`` of stdout."""
+
+        arguments = ["docker", "exec", "-u", user]
+        if workdir:
+            arguments += ["-w", workdir]
+        arguments += [self.name, "sh", "-lc", command]
+        return _run_bounded(arguments, timeout=timeout, max_bytes=max_bytes)
+
     def copy_in(self, source: Path, destination: str) -> None:
         result = _run(["docker", "cp", str(source), f"{self.name}:{destination}"], timeout=600)
         if result.returncode != 0:
@@ -199,6 +218,9 @@ def cleanup_run(run_id: str) -> list[str]:
         ["docker", "ps", "-aq", "--filter", f"label=agentbench.run={run_id}"],
         timeout=60,
     )
+    if listed.returncode != 0:
+        detail = (listed.stderr or listed.stdout).decode(errors="replace").strip()
+        return [detail[-500:] or f"docker ps exited with {listed.returncode}"]
     names = [item for item in listed.stdout.decode(errors="replace").split() if item]
     if not names:
         return []
@@ -206,3 +228,73 @@ def cleanup_run(run_id: str) -> list[str]:
     if removed.returncode != 0:
         return [(removed.stderr or removed.stdout).decode(errors="replace").strip()[-500:]]
     return []
+
+
+def _run_bounded(
+    arguments: list[str],
+    *,
+    timeout: float,
+    max_bytes: int,
+) -> tuple[int, bytes, bytes, bool]:
+    """Run a process and stop reading as soon as stdout exceeds ``max_bytes``.
+
+    The caller can then reject the result without ever holding an unbounded
+    diff in memory.
+    """
+
+    try:
+        process = subprocess.Popen(
+            arguments,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise ContainerError(f"unable to run Docker: {exc}") from exc
+    stdout = bytearray()
+    stderr = bytearray()
+    exceeded = threading.Event()
+    lock = threading.Lock()
+
+    def read(stream, buffer: bytearray, *, enforce_limit: bool) -> None:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return
+            with lock:
+                room = max_bytes - len(buffer)
+                if room > 0:
+                    buffer.extend(chunk[:room])
+            if enforce_limit and len(chunk) > room:
+                exceeded.set()
+                process.kill()
+                return
+
+    assert process.stdout is not None
+    assert process.stderr is not None
+    stdout_reader = threading.Thread(
+        target=read,
+        args=(process.stdout, stdout),
+        kwargs={"enforce_limit": True},
+        daemon=True,
+    )
+    stderr_reader = threading.Thread(
+        target=read,
+        args=(process.stderr, stderr),
+        kwargs={"enforce_limit": False},
+        daemon=True,
+    )
+    stdout_reader.start()
+    stderr_reader.start()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        process.kill()
+        process.wait()
+        raise ContainerTimeout(f"Docker command timed out after {timeout}s: {' '.join(arguments[:4])}") from exc
+    finally:
+        stdout_reader.join(timeout=5)
+        stderr_reader.join(timeout=5)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    return process.returncode, bytes(stdout), bytes(stderr), exceeded.is_set()

@@ -108,6 +108,9 @@ def setup(runtime: ContainerRuntime, *, node_executable: Path, dsh_package: Path
     """Copy Node and DSH into the container and verify both versions."""
 
     layout = resolve_package_layout(dsh_package)
+    node = Path(node_executable).resolve()
+    if not node.is_file():
+        raise ValueError(f"Node executable is not a regular file: {node_executable}")
     targets = f"{REMOTE_NODE_DIR} {REMOTE_PACKAGE} {REMOTE_HOME} /usr/local/bin"
     npm_root = layout.bin_relative.startswith("node_modules/")
     if npm_root:
@@ -116,7 +119,7 @@ def setup(runtime: ContainerRuntime, *, node_executable: Path, dsh_package: Path
     if prepared.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {prepared.stderr or prepared.stdout}")
     bin_path = f"{REMOTE_PACKAGE}/{layout.bin_relative}"
-    runtime.copy_in(node_executable, REMOTE_NODE)
+    runtime.copy_in(node, REMOTE_NODE)
     if npm_root:
         # An npm install root can also be a project checkout. Upload only the
         # dependency tree that DSH needs, never .npmrc, .git, or other files.
@@ -259,8 +262,11 @@ def run(
     seconds = max(1, math.ceil(timeout))
     command = (
         "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
+        "rm -f /tmp/agentbench-outer-timeout.log /tmp/agentbench-dsh.stderr; "
         f"timeout --verbose --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds}s "
-        f"dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT}"
+        f"sh -c 'dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT} "
+        "2>/tmp/agentbench-dsh.stderr' "
+        "2>/tmp/agentbench-outer-timeout.log"
     )
     try:
         result = runtime.exec(
@@ -274,21 +280,31 @@ def run(
         # DSH and its children so the patch cannot advance while it is exported.
         _stop_dsh(runtime)
         raise
+    outer = _read_temp(runtime, "/tmp/agentbench-outer-timeout.log", workdir=workdir)
+    child_stderr = _read_temp(runtime, "/tmp/agentbench-dsh.stderr", workdir=workdir)
+    result = ExecResult(
+        result.returncode,
+        result.stdout,
+        child_stderr,
+        deadline_triggered="timeout: sending signal" in outer,
+    )
     (artifact_dir / "dsh.stdout.log").write_text(result.stdout, encoding="utf-8", errors="replace")
     (artifact_dir / "dsh.stderr.log").write_text(result.stderr, encoding="utf-8", errors="replace")
     return result
 
 
+def _read_temp(runtime: ContainerRuntime, path: str, *, workdir: str) -> str:
+    try:
+        result = runtime.exec(f"cat {path} 2>/dev/null || true", timeout=10, workdir=workdir)
+    except Exception:
+        return ""
+    return result.stdout
+
+
 def deadline_triggered(result: ExecResult) -> bool:
-    """Return whether GNU timeout reported that it hit the task deadline.
+    """Return whether the outer supervisor recorded a real deadline hit."""
 
-    GNU timeout exits 124 when the deadline fires, but it also forwards a
-    child's own exit code (including 137), so a bare 137 does not prove the
-    deadline. ``--verbose`` prints a locale-pinned message only when timeout
-    itself sends a signal.
-    """
-
-    return result.returncode == TIMEOUT_EXIT_CODE or "timeout: sending signal" in result.stderr
+    return result.deadline_triggered
 
 
 def copy_home(runtime: ContainerRuntime, artifact_dir: Path, *, timeout: float) -> None:

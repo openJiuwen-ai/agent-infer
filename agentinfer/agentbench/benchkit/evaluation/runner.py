@@ -53,38 +53,51 @@ def _resolve_arch(config: EvaluationConfig) -> str:
 
 
 def _recorded_arch(run: Path, prepared: dict) -> str | None:
-    """Return the architecture the generation run actually used, if recorded."""
+    """Return the architecture recorded for the exact instances being graded."""
 
     generation = prepared.get("generation") or {}
     agent = generation.get("agent") if isinstance(generation, dict) else None
     if not isinstance(agent, dict) or agent.get("sandbox") != "container":
-        # A local run carries no instance image and keeps the historical host
-        # default.
+        # A local run carries no instance image and keeps the historical
+        # x86_64 harness default.
         return None
+    instance_ids = [str(value) for value in prepared.get("instance_ids") or []]
+    if not instance_ids:
+        raise ValueError("container run has no instance IDs; set evaluation.arch explicitly")
+    generation_arch = None
     container = agent.get("container")
-    if isinstance(container, dict):
-        arch = container.get("arch")
-        if arch in ("arm64", "x86_64"):
-            return arch
-    evidence = run / "evidence" / "swebench-images.json"
+    if isinstance(container, dict) and container.get("arch") in ("arm64", "x86_64"):
+        generation_arch = container["arch"]
+    plan_arches: dict[str, set[str]] = {}
     try:
-        document = json.loads(evidence.read_text(encoding="utf-8"))
+        document = json.loads((run / "evidence" / "swebench-images.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         document = {}
     for plan in document.get("plans") or []:
         if not isinstance(plan, dict):
             continue
+        iid = plan.get("instance_id")
         arch = plan.get("arch") or plan.get("requested_arch")
-        if arch in ("arm64", "x86_64"):
-            return arch
-    for task_dir in sorted((run / "tasks").glob("*")):
+        if iid in instance_ids and arch in ("arm64", "x86_64"):
+            plan_arches.setdefault(str(iid), set()).add(arch)
+    found: dict[str, set[str]] = {}
+    for iid in instance_ids:
+        values: set[str] = set(plan_arches.get(iid, set()))
+        if generation_arch:
+            values.add(generation_arch)
         try:
-            arch = json.loads((task_dir / "container.json").read_text(encoding="utf-8")).get("arch")
+            recorded = json.loads((run / "tasks" / iid / "container.json").read_text(encoding="utf-8")).get("arch")
         except (OSError, ValueError):
-            continue
-        if arch in ("arm64", "x86_64"):
-            return arch
-    return None
+            recorded = None
+        if recorded in ("arm64", "x86_64"):
+            values.add(recorded)
+        if not values:
+            raise ValueError(f"container architecture evidence is missing for {iid}; set evaluation.arch explicitly")
+        found[iid] = values
+    architectures = set().union(*found.values())
+    if len(architectures) > 1:
+        raise ValueError("container architecture evidence conflicts; set evaluation.arch explicitly")
+    return architectures.pop()
 
 
 def _effective_arch(run: Path, config: EvaluationConfig, prepared: dict) -> str:

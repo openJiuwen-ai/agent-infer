@@ -83,7 +83,15 @@ def test_plan_reports_unavailable_image(monkeypatch):
     assert plans[0].reason == "image is neither local nor reachable"
 
 
-def _preflight(tmp_path: Path, *, arch: str = "arm64", network: str = "host", monkeypatch, node_arch: str):
+def _preflight(
+    tmp_path: Path,
+    *,
+    arch: str = "arm64",
+    network: str = "host",
+    monkeypatch,
+    node_arch: str,
+    node_version: str = "v24.0.0",
+):
     node = tmp_path / "node"
     node.write_text("", encoding="utf-8")
     package = tmp_path / "pkg"
@@ -104,7 +112,7 @@ def _preflight(tmp_path: Path, *, arch: str = "arm64", network: str = "host", mo
         if arguments[:2] == ["docker", "info"]:
             return SimpleNamespace(returncode=0, stdout="27.0\n", stderr="")
         if arguments[0] == str(node) and arguments[1] == "--version":
-            return SimpleNamespace(returncode=0, stdout="v24.0.0\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout=f"{node_version}\n", stderr="")
         if arguments[0] == str(node) and arguments[1] == "-p":
             return SimpleNamespace(returncode=0, stdout=f"{node_arch}\n", stderr="")
         raise AssertionError(arguments)
@@ -126,9 +134,23 @@ def test_preflight_and_planning_use_the_same_explicit_arch(tmp_path: Path, monke
 
 
 def test_preflight_rejects_node_arch_mismatch(tmp_path: Path, monkeypatch):
-    config = _preflight(tmp_path, arch="arm64", monkeypatch=monkeypatch, node_arch="x86_64")
+    config = _preflight(tmp_path, arch="arm64", monkeypatch=monkeypatch, node_arch="x64")
 
     with pytest.raises(ValueError, match="does not match container.arch"):
+        images.check_container_preflight(config)
+
+
+def test_preflight_rejects_an_unsupported_node_version(tmp_path: Path, monkeypatch):
+    config = _preflight(tmp_path, monkeypatch=monkeypatch, node_arch="arm64", node_version="v20.20.2")
+
+    with pytest.raises(ValueError, match="DSH requires Node.js"):
+        images.check_container_preflight(config)
+
+
+def test_preflight_rejects_an_unknown_node_arch(tmp_path: Path, monkeypatch):
+    config = _preflight(tmp_path, monkeypatch=monkeypatch, node_arch="ppc64")
+
+    with pytest.raises(ValueError, match="unable to determine Node architecture"):
         images.check_container_preflight(config)
 
 

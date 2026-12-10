@@ -333,6 +333,7 @@ def _run_task(
     run_id: str | None = None,
     stop_event: threading.Event | None = None,
     start_lock: threading.Lock | None = None,
+    cleanup_errors: list[str] | None = None,
 ):
     """Blocking single-task execution; called from a worker thread."""
 
@@ -348,6 +349,7 @@ def _run_task(
     output_dir.mkdir(parents=True, exist_ok=True)
     session_id = str(uuid.uuid4())
     started = time.monotonic()
+    task_deadline = started + config.experiment.task_timeout_seconds
     started_at = utc_now().isoformat()
     result = _failed_result(
         task,
@@ -360,15 +362,23 @@ def _run_task(
     error: dict[str, str] | None = None
     runtime: ContainerRuntime | None = None
     timed_out = False
+    deadline_expired = False
     lineage: dict | None = None
     executed = None
     base_commit: str | None = None
+
+    def check_deadline(phase: str) -> None:
+        nonlocal deadline_expired
+        if task_deadline - time.monotonic() <= 0:
+            deadline_expired = True
+            raise ContainerTimeout(f"task deadline expired {phase}")
 
     try:
         if not plan.available:
             raise RuntimeError(plan.reason or "SWE-bench image is unavailable")
         if stop_event.is_set():
             raise RuntimeError("run cancelled before image check")
+        check_deadline("before image check")
         ensure_image(
             plan,
             mirrors=list(config.agent.container.registry.mirrors),
@@ -376,12 +386,17 @@ def _run_task(
             password_env=config.agent.container.registry.password_env,
             stop_event=stop_event,
         )
+        check_deadline("during image check")
         spec = ContainerSpec(
             image=plan.image,
             platform=plan.platform,
             network=config.agent.container.network,
             workdir=config.agent.container.workdir,
             labels={"agentbench.task": task.instance_id, "agentbench.arch": plan.arch},
+        )
+        startup_timeout = min(
+            config.agent.container.startup_timeout_seconds,
+            max(0.1, task_deadline - time.monotonic()),
         )
         with start_lock:
             if stop_event.is_set():
@@ -390,16 +405,24 @@ def _run_task(
                 spec,
                 name=container_name(run_id, task.instance_id),
                 run_id=run_id,
-                timeout=config.agent.container.startup_timeout_seconds,
+                timeout=startup_timeout,
             )
         if stop_event.is_set():
             raise RuntimeError("run cancelled after container start")
+        check_deadline("before workspace check")
         base_commit = patch.head(runtime, workdir=config.agent.container.workdir)
+        patch.validate_base(
+            runtime,
+            head=base_commit,
+            expected=task.base_commit,
+            workdir=config.agent.container.workdir,
+        )
         setup = dsh.setup(
             runtime,
             node_executable=config.agent.container.node_executable,
             dsh_package=config.agent.container.dsh_package,
         )
+        check_deadline("during container setup")
         profile, _prompt = dsh.prepare_home(
             runtime,
             task=task,
@@ -411,13 +434,15 @@ def _run_task(
             context_window=config.agent.context_window,
             max_tokens=config.agent.max_tokens,
         )
+        check_deadline("before DSH started")
+        remaining = task_deadline - time.monotonic()
         try:
             executed = dsh.run(
                 runtime,
                 artifact_dir=output_dir,
                 profile=profile,
                 session_id=session_id,
-                timeout=config.experiment.task_timeout_seconds,
+                timeout=min(config.experiment.task_timeout_seconds, remaining),
                 workdir=config.agent.container.workdir,
             )
         except ContainerTimeout:
@@ -445,6 +470,15 @@ def _run_task(
             deadline=cleanup_deadline,
         )
         (output_dir / "model.patch").write_bytes(collected.data)
+        atomic_write_json(
+            output_dir / "patch.json",
+            {
+                "bytes": collected.bytes,
+                "sha256": collected.sha256,
+                "files": list(collected.files),
+                "warnings": list(collected.warnings),
+            },
+        )
         lineage = dsh.read_lineage(output_dir)
         if timed_out:
             reason = TerminationReason.TIMEOUT
@@ -485,10 +519,20 @@ def _run_task(
             "exit_code": None if executed is None else executed.returncode,
             "timed_out": timed_out,
             "patch": "exported" if not collected.empty else "no_changes",
+            "patch_bytes": collected.bytes,
+            "patch_sha256": collected.sha256,
+            "patch_warnings": list(collected.warnings),
             "termination_reason": None if reason is None else reason.value,
         }
         if failure is not None:
             status["failure"] = failure
+        inspect = {}
+        try:
+            inspect = runtime.inspect()
+        except Exception as exc:
+            # Inspect is diagnostic evidence; it must not rewrite a task that
+            # already produced a patch and a classification.
+            status["inspect_error"] = _exception_evidence(exc)
         atomic_write_json(output_dir / "dsh-run-status.json", status)
         atomic_write_json(
             output_dir / "container.json",
@@ -502,6 +546,8 @@ def _run_task(
                 "workdir": config.agent.container.workdir,
                 "network": config.agent.container.network,
                 "base_commit": base_commit,
+                "task_base_commit": task.base_commit,
+                "base_commit_verified": True,
                 "dsh": asdict(setup),
                 "exit_code": status["exit_code"],
                 "timed_out": timed_out,
@@ -509,15 +555,17 @@ def _run_task(
                     "bytes": collected.bytes,
                     "sha256": collected.sha256,
                     "files": list(collected.files),
+                    "warnings": list(collected.warnings),
                 },
-                "inspect": runtime.inspect(),
+                "inspect": inspect,
             },
         )
     except Exception as exc:
         error = _exception_evidence(exc)
         lineage = lineage or dsh.read_lineage(output_dir)
         failure = lineage.get("failure") if isinstance(lineage, dict) else None
-        if timed_out:
+        if timed_out or deadline_expired:
+            timed_out = True
             reason = TerminationReason.TIMEOUT
         elif isinstance(exc, (CleanupTimeout, TimeoutError)):
             reason = TerminationReason.CLEANUP_TIMEOUT
@@ -538,10 +586,28 @@ def _run_task(
             reason,
             started_at,
         )
+        patch_path = output_dir / "model.patch"
+        patch_bytes = 0
+        patch_sha256 = None
+        if patch_path.is_file():
+            patch_data = patch_path.read_bytes()
+            patch_bytes = len(patch_data)
+            patch_sha256 = hashlib.sha256(patch_data).hexdigest()
+        has_patch = patch_bytes > 0
+        result.has_patch = has_patch
+        result.patch_bytes = patch_bytes
         status = {
             "exit_code": None if executed is None else executed.returncode,
             "timed_out": timed_out,
-            "patch": ("not_collected" if isinstance(exc, (CleanupTimeout, TimeoutError)) else "harness_error"),
+            "patch": (
+                "exported"
+                if has_patch
+                else "not_collected"
+                if isinstance(exc, (CleanupTimeout, TimeoutError))
+                else "harness_error"
+            ),
+            "patch_bytes": patch_bytes,
+            "patch_sha256": patch_sha256,
             "termination_reason": reason.value,
             "error": error,
         }
@@ -550,7 +616,15 @@ def _run_task(
         atomic_write_json(output_dir / "dsh-run-status.json", status)
     finally:
         if runtime is not None:
-            runtime.stop()
+            try:
+                runtime.stop()
+            except Exception as exc:
+                # A failed container removal must not erase the task result or
+                # escape into the batch gather.
+                message = f"{task.instance_id}: {type(exc).__name__}: {exc}"
+                if cleanup_errors is not None:
+                    cleanup_errors.append(message)
+                logger.warning("container cleanup failed for %s: %s", task.instance_id, exc)
         result.duration_seconds = result.duration_seconds or time.monotonic() - started
         if not result.finished_at:
             result.finished_at = utc_now().isoformat()
@@ -607,6 +681,7 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
         },
     )
     start_lock = threading.Lock()
+    cleanup_errors: list[str] = []
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=config.experiment.max_concurrency)
     futures = [
         executor.submit(
@@ -620,12 +695,19 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
                 run_id=run_id,
                 stop_event=stop_event,
                 start_lock=start_lock,
+                cleanup_errors=cleanup_errors,
             )
         )
         for position, (task, plan) in enumerate(zip(context.tasks, plans, strict=True))
     ]
     try:
-        await asyncio.gather(*(asyncio.wrap_future(future) for future in futures))
+        outcomes = await asyncio.gather(
+            *(asyncio.wrap_future(future) for future in futures),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                logger.warning("container worker failed: %s", outcome)
     finally:
         stop_event.set()
 
@@ -633,9 +715,17 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
             with start_lock:
                 return cleanup_run(run_id)
 
-        with contextlib.suppress(Exception, asyncio.CancelledError):
-            for cleanup_error in await asyncio.to_thread(cleanup):
-                logger.warning("container cleanup failed: %s", cleanup_error)
+        batch_errors: list[str] = []
+        try:
+            batch_errors = await asyncio.to_thread(cleanup) or []
+        except Exception as exc:
+            batch_errors = [f"{type(exc).__name__}: {exc}"]
+        for cleanup_error in batch_errors:
+            logger.warning("container cleanup failed: %s", cleanup_error)
+        atomic_write_json(
+            context.output_dir / "evidence" / "swebench-cleanup.json",
+            {"errors": [*cleanup_errors, *batch_errors]},
+        )
         # Wait for worker threads so no result.json is written after finalization.
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await asyncio.to_thread(concurrent.futures.wait, futures)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -31,6 +32,10 @@ class FakeRuntime:
 
     def exec_bytes(self, command: str, **kwargs):
         return 0, self.data, b""
+
+    def exec_bytes_bounded(self, command: str, **kwargs):
+        limit = kwargs.get("max_bytes", len(self.data))
+        return 0, self.data[:limit], b"", len(self.data) > limit
 
 
 class LocalGitRuntime(ContainerRuntime):
@@ -59,6 +64,11 @@ class LocalGitRuntime(ContainerRuntime):
             check=False,
         )
         return result.returncode, result.stdout, result.stderr
+
+    def exec_bytes_bounded(self, command: str, **kwargs):
+        code, stdout, stderr = self.exec_bytes(command, **kwargs)
+        limit = kwargs.get("max_bytes", len(stdout))
+        return code, stdout[:limit], stderr, len(stdout) > limit
 
 
 def _git(repo: Path, *arguments: str) -> None:
@@ -127,9 +137,9 @@ def test_capture_recomputes_the_cleanup_budget_before_each_git_step():
             seen.append(kwargs["timeout"])
             return super().exec(command, **kwargs)
 
-        def exec_bytes(self, command, **kwargs):
+        def exec_bytes_bounded(self, command, **kwargs):
             seen.append(kwargs["timeout"])
-            return super().exec_bytes(command, **kwargs)
+            return super().exec_bytes_bounded(command, **kwargs)
 
     patch.capture(RecordingRuntime(), deadline=time.monotonic() + 30)
 
@@ -144,3 +154,47 @@ def test_capture_maps_a_docker_timeout_to_cleanup_timeout():
 
     with pytest.raises(patch.CleanupTimeout):
         patch.capture(TimeoutRuntime(), deadline=time.monotonic() + 30)
+
+
+def test_capture_keeps_the_diff_when_name_only_times_out():
+    class NameTimeoutRuntime(FakeRuntime):
+        def exec(self, command, **kwargs):
+            if "name-only" in command:
+                raise patch.ContainerTimeout("name-only timed out")
+            return super().exec(command, **kwargs)
+
+    result = patch.capture(NameTimeoutRuntime(b"diff --git a/f.py b/f.py\n"))
+
+    assert result.data.startswith(b"diff --git")
+    assert result.files == ()
+    assert any("name-only" in warning for warning in result.warnings)
+
+
+def test_validate_base_accepts_head_or_its_parent():
+    class Runtime:
+        def __init__(self, parent: str) -> None:
+            self.parent = parent
+
+        def exec(self, command, **kwargs):
+            return ExecResult(0, self.parent, "")
+
+    head = "a" * 40
+    expected = "b" * 40
+    patch.validate_base(Runtime("c" * 40), head=head, expected=head)
+    patch.validate_base(Runtime(expected), head=head, expected=expected)
+    with pytest.raises(RuntimeError, match="not based on task base commit"):
+        patch.validate_base(Runtime("c" * 40), head=head, expected=expected)
+
+
+def test_run_bounded_stops_reading_after_the_limit():
+    from agentinfer.agentbench.benchkit.swebench.container import _run_bounded
+
+    code, stdout, stderr, truncated = _run_bounded(
+        [sys.executable, "-c", "import sys; sys.stdout.write('x' * 200000)"],
+        timeout=30,
+        max_bytes=1024,
+    )
+
+    assert code != 0
+    assert truncated is True
+    assert len(stdout) <= 1024

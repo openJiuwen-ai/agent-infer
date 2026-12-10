@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import UnionType
 
+import yaml
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, load_config
+from .config import AgentBenchConfig, resolve_config_paths
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
@@ -196,6 +197,36 @@ def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> 
         payload[section].update(values)
     _merge_container_overrides(args, payload["agent"].setdefault("container", {}))
     return AgentBenchConfig.model_validate(payload)
+
+
+def _merge_payload(base: dict, overlay: dict) -> dict:
+    """Recursively merge raw YAML with explicit CLI overrides."""
+
+    merged = dict(base)
+    for key, value in overlay.items():
+        current = merged.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            merged[key] = _merge_payload(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_config_with_overrides(args: argparse.Namespace) -> AgentBenchConfig:
+    """Load raw YAML, apply CLI overrides, then run cross-field validation once."""
+
+    if args.config is None:
+        raw: dict = {}
+        base_dir = Path.cwd()
+    else:
+        raw = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
+        base_dir = args.config.resolve().parent
+    payload = _schema_override_payload(args, _OVERRIDES)
+    agent_payload = typing.cast(dict[str, object], payload.setdefault("agent", {}))
+    container_payload = typing.cast(dict[str, object], agent_payload.setdefault("container", {}))
+    _merge_container_overrides(args, container_payload)
+    config = AgentBenchConfig.model_validate(_merge_payload(raw, payload))
+    return resolve_config_paths(config, base_dir)
 
 
 def _merge_container_overrides(args: argparse.Namespace, container: dict[str, object]) -> None:
@@ -443,7 +474,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = _apply_cli_overrides(args, load_config(args.config))
+    config = _load_config_with_overrides(args)
     container_overrides = _explicit_container_overrides(args)
     if container_overrides:
         cli_metadata["container_overrides"] = container_overrides
