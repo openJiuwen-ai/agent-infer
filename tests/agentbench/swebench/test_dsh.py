@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import dsh
 from agentinfer.agentbench.benchkit.swebench.container import ContainerRuntime, ExecResult
@@ -175,7 +177,7 @@ def test_container_dsh_runs_unconfined_and_reads_prompt_from_stdin(tmp_path: Pat
     assert "envs/testbed/bin" in runtime.command
 
 
-def test_setup_copies_the_resolved_node_path(tmp_path: Path):
+def test_setup_copies_the_resolved_node_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     real = tmp_path / "node-real"
     real.write_text("", encoding="utf-8")
     link = tmp_path / "node"
@@ -185,7 +187,7 @@ def test_setup_copies_the_resolved_node_path(tmp_path: Path):
     (package / "lib" / "bin.js").write_text("", encoding="utf-8")
     runtime = SetupRuntime()
     copied = []
-    runtime.copy_in = lambda source, destination: copied.append(Path(source))
+    monkeypatch.setattr(runtime, "copy_in", lambda source, destination: copied.append(Path(source)))
 
     dsh.setup(runtime, node_executable=link, dsh_package=package)
 
