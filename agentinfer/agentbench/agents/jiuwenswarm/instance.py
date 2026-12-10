@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 _STARTUP_TIMEOUT_SECONDS = 120.0
 _STOP_TIMEOUT_SECONDS = 10.0
+_SANDBOX_PYTHON = "/agentbench-office"
 
 
 class JiuwenInstance:
@@ -47,6 +48,7 @@ class JiuwenInstance:
         profile_name: str = "agent.code.normal",
         max_subagents: int = 1,
         max_concurrent_subagents: int = 1,
+        sandbox_python: Path | None = None,
     ) -> None:
         self.executable = executable
         self.artifact_dir = artifact_dir
@@ -58,6 +60,7 @@ class JiuwenInstance:
         self.profile_name = profile_name
         self.max_subagents = max_subagents
         self.max_concurrent_subagents = max_concurrent_subagents
+        self.sandbox_python = sandbox_python
         self.root = artifact_dir / "jiuwenswarm-instance"
         self.home_dir = self.root / "home"
         self.data_dir = self.root / "data"
@@ -114,6 +117,8 @@ class JiuwenInstance:
             # inherits network=host and the exact writable host paths.
             await asyncio.to_thread(self._write_jiuwenbox_policy)
             await self._start_jiuwenbox_server()
+            if self.sandbox_python is not None:
+                await self._check_sandbox_python()
             await asyncio.to_thread(self._configure)
 
             env_paths = (
@@ -360,6 +365,29 @@ class JiuwenInstance:
             await asyncio.sleep(0.2)
         raise TimeoutError("jiuwenbox-server startup timed out")
 
+    async def _check_sandbox_python(self) -> None:
+        """Run the task Python probe through the same sandbox shell as the agent."""
+        import httpx
+
+        async with httpx.AsyncClient(base_url=self.jiuwenbox_url, timeout=30, trust_env=False) as client:
+            created = await client.post("/api/v1/sandboxes", json={"policy_mode": "append"})
+            created.raise_for_status()
+            sandbox = f"/api/v1/sandboxes/{created.json()['id']}"
+            try:
+                result = await client.post(
+                    f"{sandbox}/exec",
+                    json={
+                        "command": ["/bin/bash", "-c", f"python {_SANDBOX_PYTHON}/probe.py && pip --version"],
+                        "timeout_seconds": 20,
+                    },
+                )
+                result.raise_for_status()
+                report = result.json()
+                if report["exit_code"] != 0:
+                    raise RuntimeError(f"Workspace-Bench sandbox Python check failed: {report['stderr'].strip()}")
+            finally:
+                await client.delete(sandbox)
+
     async def _wait_ready(self) -> None:
         """Wait for Gateway and AgentServer while following published fallback ports."""
 
@@ -466,6 +494,7 @@ class JiuwenInstance:
                     self.home_dir,
                     self.data_dir,
                     self.sandbox_tmp_dir,
+                    sandbox_python=self.sandbox_python,
                 ),
                 allow_unicode=True,
                 sort_keys=False,
@@ -521,6 +550,10 @@ class JiuwenInstance:
         _require_mapping(code_mode.get("memory"), "modes.code.memory")["enabled"] = False
         code_mode["rails"] = []
         code_mode["tools"] = []
+        if self.sandbox_python is not None:
+            # Workspace-Bench uses core task tools directly in its JiuwenBox sandbox.
+            data["progressive_tool_enabled"] = False
+            data["progressive_tool_optimize"] = False
         subagents = _require_mapping(react.get("subagents"), "react.subagents")
         browser_agent = _require_mapping(subagents.get("browser_agent"), "react.subagents.browser_agent")
         browser_agent["enabled"] = False
@@ -756,6 +789,8 @@ def _jiuwenbox_policy(
     home_dir: Path,
     data_dir: Path,
     sandbox_tmp_dir: Path,
+    *,
+    sandbox_python: Path | None = None,
 ) -> dict[str, object]:
     """Build the server base policy: runtime RO and four task-owned RW mounts."""
 
@@ -773,7 +808,9 @@ def _jiuwenbox_policy(
         ("/etc/pki", "/etc/pki"),
         ("/opt", "/opt"),
     ]
-    return {
+    if sandbox_python is not None:
+        runtime_ro.append((str(sandbox_python), _SANDBOX_PYTHON))
+    policy: dict[str, object] = {
         "version": 1,
         "name": "agentbench-task-isolation",
         "network": {"mode": "host"},
@@ -801,3 +838,9 @@ def _jiuwenbox_policy(
             ],
         },
     }
+    if sandbox_python is not None:
+        policy["environment"] = {
+            "PATH": f"{_SANDBOX_PYTHON}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        }
+    return policy

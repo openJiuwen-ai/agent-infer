@@ -4,6 +4,8 @@ This guide compares a cold upstream vLLM async scheduler with the AgentInfer Pro
 the same Claude Code workload. BenchKit records both arms through the same Request Proxy to avoid observation-path bias.
 It also covers SWE-bench Verified correctness evaluation, including automatic scoring after a run.
 
+For office-file tasks, see [Run and grade Workspace-Bench Full](#workspace-bench-full).
+
 ## Prepare the Environment
 
 The workflow requires:
@@ -85,6 +87,115 @@ Image preparation covers only what the agent needs and the summary marks scoring
 Add `--with-correctness` to enable Harbor's official verifier for each task. `correctness.json` then records
 rewards and coverage, including available rewards after an incomplete run. Both modes prepare the required
 images before timing starts and show per-task progress.
+
+## Workspace-Bench Full
+
+### Prepare the data
+
+Run these commands at the repository root on Linux with Git, `unzip`, and access to GitHub and Hugging Face.
+Preparation downloads both Full task trees and
+both role filesystem archives (about 38 GB compressed for the archives alone). Reserve space for extraction, the
+role snapshots and concurrent task copies.
+
+```bash
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
+```
+
+Set `dataset.output_dir` in the YAML relative to the repository root to use the same data directory for `prepare` and `run`.
+To override it for one invocation, pass `--output-dir PATH` to each command. The default is
+`agentinfer/agentbench/data/workspacebench/`. In each case, `prepare` puts the official source in
+`upstream/` beside `instances.jsonl`. The host worker loads the runner from `upstream/evaluation/src/`.
+Retry an interrupted prepare with the same destination. For an existing export of this revision that used an external
+checkout, rerun `prepare` on that directory to add the missing `upstream/` and reuse the prepared data.
+Workspace-Bench reads `task-lists/all.txt` from the prepared dataset, with English then Chinese for each task ID.
+Set `--task-num N` or `experiment.task_num` to run the first N entries. With no limit, all 776 entries run.
+
+### Run JiuwenSwarm or DSH on the host
+
+The example uses JiuwenSwarm `agent.code.normal`. DeepSeek Harness (DSH) supports `single` and `plan-subagent`.
+All three profiles use the Linux host and the `/v1/chat/completions` endpoint.
+
+Prepare the inputs once using the same `prepare` command. Each run copies the complete role workspace into a fresh
+directory per task, collects deliverables and trace, and cleans up the working copy. The official runner uses
+copy-on-write when available and falls back to copying file contents.
+
+For JiuwenSwarm, activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20.
+Both runtimes require bubblewrap and `uv`.
+Workspace-Bench uses a system Python under `/usr` to prepare a separate environment with `python-docx`, `pandas`,
+`openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
+`UV_DEFAULT_INDEX` when using a package mirror.
+JiuwenBox mounts the environment read-only and checks it before starting the agent.
+Set `dataset.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
+Runs reuse the environment for the same interpreter and package list.
+Tools such as LibreOffice, Poppler, and Pandoc depend on the host installation.
+JiuwenSwarm calls file and Bash tools within JiuwenBox. DSH uses its native `workspace-write` sandbox and
+checks the Office interpreter inside it during preflight.
+For Word tasks, the prompt lists workspace-relative paths to Excel files that match the original inputs byte for byte.
+If a workbook declares a single-cell range for a sheet with more data, the task copy gets its used range repaired.
+If the agent finishes with missing or invalid deliverables, it gets one retry within the remaining task timeout.
+After collection, tasks still missing valid files are recorded as `missing_deliverable`.
+A worker exit error is recorded as `harness_error` for that task. The remaining tasks continue.
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+  --task-num 4 \
+  --base-url http://127.0.0.1:8000 --model YOUR_MODEL --result-dir results/wsb-jiuwen-host
+```
+
+For DSH, use CLI version `0.2.1-rc.2` and put a supported Node version (`^22.19.0 || >=24`) on `PATH`.
+The single profile completes the task directly. In plan-subagent mode the lead delegates read-only exploration,
+waits for the report, obtains plan approval, and produces the files. Each run records the lead and child tool
+calls in the official trace and preserves DSH session logs under `official/<id>/raw/`.
+
+```bash
+for profile in single plan-subagent; do
+  vllm bench serve --agentinfer run --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+    --agent-type dsh --agent-profile "$profile" --agent-executable dsh \
+    --task-num 4 --max-concurrency 2 --result-dir "results/wsb-dsh-$profile"
+done
+```
+
+### Official rubric grading
+
+Grading uses upstream revision `3fbd0f1a` to reproduce the judge used in the 32-task run. The adapter validates
+rubric indices and Boolean verdicts before this judge converts them into scores. Docker is required for grading.
+Build the judge image using the official checkout downloaded by `prepare`. Set
+`AGENTBENCH_WORKSPACEBENCH_IMAGE` to use an existing judge image.
+
+```bash
+DATA=agentinfer/agentbench/data/workspacebench  # Set to your prepared data directory.
+WSB_UPSTREAM="$DATA/upstream"
+docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
+docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
+```
+
+Run `vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host` with a trusted Anthropic-compatible judge.
+Keep `manifest.json` in the run directory. The standalone `evaluate` command uses its `config.dataset.name`
+to select the evaluator.
+The first terminal invocation prompts for the judge base URL, model ID, and API key with hidden key input. It saves
+the settings to `~/.config/agentinfer/workspacebench-judge.yaml` with owner-only access and loads them on later runs.
+The config directory follows `XDG_CONFIG_HOME` when set. A complete `JUDGE_BASE_URL`, `JUDGE_MODEL`, and
+`JUDGE_API_KEY` set takes precedence over the saved settings. An explicit config takes highest precedence.
+
+Add `--with-correctness` to score after performance measurement finishes. The judge sees the task inputs,
+execution evidence, and candidate deliverables. A judge configuration can also be supplied using `evaluate --config` or
+`run --evaluation-config`. Its fields are `baseUrl`, `model`, `apiKey`, optional filename-safe `model_name`, and
+optional per-task `timeout_seconds`. Values can reference environment variables using `${VAR}`.
+
+The host relay holds the real API key and must be able to reach the judge service. The judge container calls the
+configured model through its task-local relay.
+
+Each run records its selection and execution environment in `workspacebench.json`. Each task's `official/<id>/` contains
+`output/`, `agent.json` and native logs under `raw/`. Every evaluation writes a new
+`evaluations/<id>/correctness.json`, plus `rubrics_judge--<model_name>.json` and the official dependency graph
+for each scored task when available.
+Retain
+the dataset inputs for regrading. Earlier container runs use the image recorded in their manifest.
+The report gives the proportion of passed rubrics among scored rubrics and
+the proportion of selected tasks with a complete judgment, separately for each language. Incomplete
+evaluations exit nonzero and retain available scores.
+[Official evaluation code](https://github.com/OpenDataBox/Workspace-Bench/tree/3fbd0f1a136720fece86786545983e26642c3db2/evaluation)
 
 ## Run One Cold Comparison
 
@@ -249,8 +360,10 @@ counts contain exactly total, resolved, unresolved, empty_patch and error.
 The only accuracy metric is resolved_rate = resolved / total; errors remain in
 the denominator. This describes the completed-task subset, not all Verified tasks.
 
-An absent patch is only empty when the result and DSH export status confirm
-no_changes. Otherwise it is an error. Failed source tasks are excluded even when
+When `model.patch` is absent, a completed JiuwenSwarm task with `has_patch=false`,
+`patch_bytes=0` and no task or patch export error counts as `empty_patch`.
+DSH also requires `patch=no_changes` in its export status. A missing file for a
+reported nonempty patch counts as an error. Failed source tasks are excluded even when
 they have patches. F2P/P2P details stay in official per-task reports under raw/.
 Commands, logs, versions, image identities and hashes are retained.
 
@@ -281,20 +394,20 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 
 ## Select an agent and transparent Router
 
-The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
-The `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
+The shared `agentinfer/agentbench/configs/swebench_vllm.yaml` runs JiuwenSwarm with `agent.code.normal` by default.
+To switch to Claude Code, DSH, or ZCode, comment out the active agent fields and uncomment the chosen block.
+For Claude Code, also switch `backend.endpoint` to `/v1/messages`.
+Claude Code's `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
 with a text-only summary of the changes and test results. Claude Code also supports `single` and requires the
 Claude CLI and tmux.
 
-The same YAML includes the commented JiuwenSwarm settings. This command selects WorkSwarm team mode for one task,
+This command selects WorkSwarm team mode for one task,
 with up to eight child launches and four children executing model or tool work at a time.
-For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable jiuwenswarm \
-  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
+  --agent-profile team.code.normal --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
@@ -317,6 +430,7 @@ in `swebench_vllm.yaml`. Merge these fields into that YAML, keeping `agent:` as 
 agent:
   type: dsh
   profile: plan-subagent
+  executable: dsh
   context_window: 262144
   max_tokens: 8192
 backend:
@@ -526,9 +640,8 @@ use the first task of the same selection. Pytest skips the test when the model U
 
 ## Accuracy CI configuration
 
-The accuracy E2E cases reuse `swebench_vllm.yaml` for Claude and `swebench_vllm_dsh.yaml` for DSH,
-preserving those shared YAMLs. DSH cases pass `--context-window` to match their serve limit;
-other callers keep the original defaults when they omit the override.
+All four accuracy E2E agents use `swebench_vllm.yaml`. Each case selects its agent, profile, executable,
+and endpoint through CLI overrides. DSH cases pass `--context-window` to match their serve limit.
 Claude accuracy cases pass the serve context limit and an 8,192-token output budget through the Claude
 environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
 hands it to the requested regular user, and returns it to root after the case, including on failure.

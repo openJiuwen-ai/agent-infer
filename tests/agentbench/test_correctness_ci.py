@@ -306,13 +306,6 @@ def test_jiuwen_ci_stops_before_download_if_sandbox_probe_fails(ci_environment, 
     ci.runtime.preflight.assert_not_awaited()
 
 
-@pytest.mark.parametrize("agent,stem", [("claude", "swebench_vllm"), ("dsh", "swebench_vllm_dsh")])
-def test_accuracy_reuses_shared_agent_config(agent, stem):
-    for _, case in BENCHMARKS:
-        if case.benchmark_params["agent-type"] == agent:
-            assert Path(case.benchmark_params["config"]) == Path("agentinfer/agentbench/configs") / f"{stem}.yaml"
-
-
 @pytest.mark.parametrize("case_path,case", BENCHMARKS, ids=[case.test_name for _, case in BENCHMARKS])
 def test_accuracy_effective_config_matches_served_model_and_context(tmp_path, case_path, case):
     from agentinfer.agentbench.benchkit.cli import _apply_cli_overrides, _parser
@@ -320,12 +313,17 @@ def test_accuracy_effective_config_matches_served_model_and_context(tmp_path, ca
 
     repo = Path(__file__).resolve().parents[2]
     config_path = repo / case.benchmark_params["config"]
+    assert config_path == repo / "agentinfer/agentbench/configs/swebench_vllm.yaml"
     original = config_path.read_bytes()
     argv = benchmark_params_to_run_args(case.benchmark_params, tmp_path / "run", repo)
     args = _parser().parse_args(argv[4:])
     effective = _apply_cli_overrides(args, load_config(config_path))
     served_model = case.deploy.serve_args.get("served-model-name", case.deploy.model.as_posix())
     assert effective.backend.model == served_model
+    assert effective.agent.type == case.benchmark_params["agent-type"]
+    assert effective.backend.endpoint == (
+        "/v1/messages" if effective.agent.type == "claude" else "/v1/chat/completions"
+    )
     # Claude's effective budget is checked through its actual accuracy fixture.
     if effective.agent.type != "claude":
         assert effective.agent.context_window == case.deploy.serve_args["max-model-len"]

@@ -8,3 +8,5 @@ test-results
 tests/run
 tests/result
 agentinfer/agentbench/data/swebench
+agentinfer/agentbench/data/workspacebench/
+data/workspacebench/

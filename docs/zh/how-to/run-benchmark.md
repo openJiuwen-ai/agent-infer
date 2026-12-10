@@ -4,6 +4,8 @@
 Progress-TTL Agent 感知调度器。BenchKit 通过相同的 Request Proxy 记录两个实验组，避免观测路径差异。
 本指南同时介绍 SWE-bench Verified 精度评测，包括运行后自动评分。
 
+办公文件任务可使用 [Workspace-Bench Full 运行与评分指南](#workspace-bench-full)。
+
 ## 准备环境
 
 需要以下环境：
@@ -77,6 +79,115 @@ vllm bench serve --agentinfer run \
 `run` 默认只执行 Agent，保留任务提交、逐题日志和 `requests.jsonl`。镜像准备只补齐解题所需镜像，评分在汇总中标记为
 `skipped`。加 `--with-correctness` 时，Harbor 对每题运行官方评分，并在 `correctness.json` 记录奖励和覆盖率，
 执行中断时仍汇总已有奖励。两种模式都在测评计时前补齐所需镜像，并显示题目进度。
+
+## Workspace-Bench Full
+
+### 准备数据
+
+在 Linux 仓库根目录执行以下命令。准备阶段需要能访问 GitHub、Hugging Face，并安装 Git 和 unzip。
+两个语言版本的工作区压缩包合计约 38 GB，请同时为解压后的五种角色目录、标准副本及并发任务预留磁盘。
+英文和中文使用各自的原始文件名。
+
+```bash
+vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
+```
+
+在 YAML 中将 `dataset.output_dir` 写为相对于代码仓根目录的路径，`prepare` 和 `run` 就会使用同一份数据。
+也可在两条命令中都传入 `--output-dir 路径` 临时覆盖。默认数据目录为 `agentinfer/agentbench/data/workspacebench/`。
+无论如何指定目录，`prepare` 都将官方源码放在 `instances.jsonl` 同级的 `upstream/`。
+运行时，宿主机上的任务进程从 `upstream/evaluation/src/` 加载官方 runner。
+下载中断后可用相同参数继续。旧版已准备好且版本匹配的数据如果缺少 `upstream/`，在原目录重跑 `prepare` 即可补齐源码并复用题目数据。
+数据目录的 `manifest.json` 记录任务、工作区与官方评测代码的版本。
+Workspace-Bench 从准备好的数据目录读取 `task-lists/all.txt`，按题号排序，同一题号先英文、后中文。
+设置 `--task-num N` 或 `experiment.task_num` 即可运行前 N 个实例。省略数量限制时运行全部 776 个实例。
+
+### 在宿主机运行 JiuwenSwarm 或 DSH
+
+示例默认使用 JiuwenSwarm 的 `agent.code.normal`。DeepSeek Harness（DSH）支持 `single` 和 `plan-subagent`。
+三种模式均在 Linux 宿主机运行，模型端点为 `/v1/chat/completions`。
+
+和 SWE-bench、Terminal-Bench 一样，先用 `prepare` 准备可复用的输入。Workspace-Bench 按语言和角色保存完整的标准目录。
+每次 `run` 为各题复制一份可写工作目录，任务结束后收集交付物和轨迹，并清理副本。
+文件系统支持写时复制时会自动使用，否则复制文件内容。同角色的下一题仍从标准目录开始。
+
+使用 JiuwenSwarm 时，激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
+`jiuwenswarm`、`jiuwenbox-server`、`bwrap` 和 `uv` 可用。Workspace-Bench 使用 `/usr` 下的系统 Python，
+在预检时自动准备独立环境，默认包含 `python-docx`、`pandas`、`openpyxl` 和 `python-pptx`。
+首次预检会通过 `uv` 下载依赖，使用镜像源时可设置 `UV_DEFAULT_INDEX`。
+任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
+如需增减依赖，在运行配置的 `dataset.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
+同一解释器和依赖清单可复用已准备的环境。LibreOffice、Poppler、Pandoc 等工具取决于宿主机的安装情况。
+JiuwenSwarm 在 JiuwenBox 沙箱内调用文件和 Bash 工具。DSH 通过原生 `workspace-write` 沙箱执行，
+预检在沙箱内启动 Office Python，验证已配置的文档依赖。
+对 Word 题，框架会提示工作区中与原始附件逐字节一致的 Excel 文件相对路径。
+如果工作簿把多行数据的使用范围声明为单个单元格，框架会在任务副本中修复范围声明。
+Agent 正常结束但指定交付物缺失或无效时，框架在剩余任务时限内补做一次。
+收集产物后，仍缺少有效交付物的任务记录为 `missing_deliverable`。
+单个 worker 异常退出时，该题记录为 `harness_error`，其余任务继续运行。
+
+```bash
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+  --task-num 4 \
+  --base-url http://127.0.0.1:8000 --model YOUR_MODEL \
+  --result-dir results/wsb-jiuwen-host
+```
+
+使用 DSH 时，安装 `0.2.1-rc.2`，并在 `PATH` 中选择满足 `^22.19.0 || >=24` 的 Node。
+`single` 直接生成交付物。`plan-subagent` 由主 Agent 委派只读探索，收齐报告并通过计划审批后再生成文件。
+框架将主、子 Agent 的工具记录合并到官方轨迹，并在 `official/<id>/raw/` 中保存 DSH 原生日志。
+
+```bash
+for profile in single plan-subagent; do
+  vllm bench serve --agentinfer run --config agentinfer/agentbench/configs/workspacebench_vllm.yaml \
+    --agent-type dsh --agent-profile "$profile" --agent-executable dsh \
+    --task-num 4 --max-concurrency 2 --result-dir "results/wsb-dsh-$profile"
+done
+```
+
+### 独立评分与重评
+
+评分固定使用 32 题验证时的上游裁判版本 `3fbd0f1a`，以便复现分数。适配器在该裁判转换分数前校验评分项索引和布尔判定。
+官方评分需要 Docker。使用 `prepare` 下载的官方源码构建裁判镜像。
+已有裁判镜像时，可通过 `AGENTBENCH_WORKSPACEBENCH_IMAGE` 指定。
+
+```bash
+DATA=agentinfer/agentbench/data/workspacebench  # 设置为实际准备好的数据目录
+WSB_UPSTREAM="$DATA/upstream"
+docker build -t workspace-bench:local -f "$WSB_UPSTREAM/evaluation/docker/Dockerfile" "$WSB_UPSTREAM"
+docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Dockerfile .
+```
+
+使用受信任的 Anthropic 兼容裁判服务。裁判可读取题目输入、模型交付物和操作记录。
+单独执行 `evaluate` 时，请保留结果目录中的 `manifest.json`。框架根据其中的 `config.dataset.name` 选择评分流程。
+
+```bash
+vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host
+```
+
+首次在终端运行时，命令提示输入裁判服务根地址、模型 ID 和 API key。密钥输入隐藏。
+配置以仅当前用户可读写的权限保存至 `~/.config/agentinfer/workspacebench-judge.yaml`，后续自动加载。
+设置了 `XDG_CONFIG_HOME` 时，配置使用该目录。已完整设置的 `JUDGE_BASE_URL`、`JUDGE_MODEL` 和
+`JUDGE_API_KEY` 优先于保存的配置，显式传入的 `--config` 优先级最高。
+
+真实 API key 由宿主机上的代理持有。裁判容器通过本题的代理调用配置的模型，宿主机需要能访问裁判服务。
+
+也可以给 `run` 添加 `--with-correctness`。两种方式均在性能采集结束后评分。
+自定义配置使用 `evaluate --config` 或 `run --evaluation-config`，字段与官方 judge YAML 对齐，包括 `baseUrl`、`model`、`apiKey`，可使用
+`${ENV_VAR}` 引用。可选的 `model_name` 用作结果文件名，`timeout_seconds` 控制每题裁判时限。
+
+| 产物 | 用途 |
+| --- | --- |
+| `requests.jsonl`、`summary.json` | 被测模型的请求和运行性能 |
+| `workspacebench.json` | 本次选题、数据来源、执行方式及对应环境 |
+| `tasks/<实例>/official/<题号>/output/` | 实际交付的文件和目录 |
+| 同目录的 `agent.json` 和 `raw/` | 官方执行轨迹及原生 Agent 日志 |
+| `evaluations/<评测ID>/correctness.json` | 分语言评分项通过率、覆盖率和逐题错误 |
+| 各评测实例下的 `rubrics_judge--*.json` | 官方逐项裁判证据 |
+
+每次重评创建独立评测目录，复用原始交付物。请保留准备好的原始输入数据。历史容器运行的产物使用清单记录的镜像重评。
+评分项通过率使用有效评分项作分母，覆盖率使用选中任务数作分母。裁判报错或缺少评分项时，命令返回非零并保留已评分任务的结果。
+[官方评测代码](https://github.com/OpenDataBox/Workspace-Bench/tree/3fbd0f1a136720fece86786545983e26642c3db2/evaluation)
 
 ## 运行一次冷启动对比
 
@@ -224,8 +335,9 @@ total、resolved、unresolved、empty_patch、error 五项。唯一汇总精度�
 resolved_rate = resolved / total，error 不从分母删除。
 该分数表示成功完成任务子集的解决率，不代表整个 Verified 数据集。
 
-没有补丁文件时，只有 result 与 DSH 导出状态共同证明 no_changes 才计为空补丁；
-否则计为 error。失败任务即使有补丁也不入选。F2P/P2P 明细保留在 raw/ 下官方逐题报告中。
+缺少 `model.patch` 时，若 JiuwenSwarm 任务正常完成，结果记录为 `has_patch=false`、`patch_bytes=0`，
+且没有任务或补丁导出错误，则计为 `empty_patch`。DSH 还需要导出状态记录 `patch=no_changes`。
+若结果记录有非空补丁但文件缺失，则计为 `error`。失败任务即使有补丁也不入选。F2P/P2P 明细保留在 raw/ 下官方逐题报告中。
 实际命令、日志、版本、镜像身份和文件哈希全部保留。
 
 退出码：0 表示评测无错误，unresolved 是正常结果；1 表示输入、执行或评测错误；
@@ -252,19 +364,18 @@ vllm bench serve --agentinfer compare-correctness \
 
 ## 选择 Agent 与透明 Router
 
-默认示例 `agentinfer/agentbench/configs/swebench_vllm.yaml` 使用 Claude Code 的 `plan-subagent`。
-该模式的提示词要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
+`agentinfer/agentbench/configs/swebench_vllm.yaml` 默认使用 JiuwenSwarm 的 `agent.code.normal` 单 Agent 模式。
+切换到 Claude Code、DSH 或 ZCode 时，注释当前 Agent 字段并取消目标配置块的注释。
+选择 Claude Code 时，同时将 `backend.endpoint` 切换为 `/v1/messages`。
+Claude Code 的 `plan-subagent` 模式要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
 Claude Code 也支持 `single`，需要 Claude CLI 和 tmux。
 
-同一份 YAML 的注释中提供了 JiuwenSwarm 配置。
 以下命令选择 WorkSwarm 团队模式运行一题，累计最多启动 8 个子 Agent，同时最多 4 个执行模型请求或工具。
-如需使用单 Agent 模式，把参数改为 `--agent-profile agent.code.normal`。
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable jiuwenswarm \
-  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
+  --agent-profile team.code.normal --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-smoke
 ```
 
@@ -298,6 +409,7 @@ DSH_EXECUTABLE="$(command -v dsh)"
 agent:
   type: dsh
   profile: plan-subagent
+  executable: dsh
   context_window: 262144
   max_tokens: 8192
 backend:
@@ -519,9 +631,8 @@ AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwen
 
 ## 精度 CI 配置
 
-精度 E2E 的 Claude、DSH 分别复用 `swebench_vllm.yaml` 和 `swebench_vllm_dsh.yaml`，
-保留共享 YAML 的原值。DSH 精度 case 通过 `--context-window` 与 serve 上限对齐，
-其他入口未传覆盖参数时继续沿用原有默认值。
+四个 Agent 的精度 E2E 共用 `swebench_vllm.yaml`。各用例通过命令行指定 Agent、运行模式、可执行文件和端点。
+DSH 精度用例通过 `--context-window` 与 serve 上限对齐。
 Claude 精度用例通过环境变量传入 serve 上下文上限及 `8192` 的输出预算。
 pytest 按 root 运行时，E2E 公共 helper 在每个 case 开始前收回缓存所有权，运行时交给指定普通用户，
 并在 case 结束的 `finally` 中交回 root；case 失败时同样恢复。

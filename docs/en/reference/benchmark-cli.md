@@ -21,13 +21,14 @@ artifacts and exit codes.
 Prepare benchmark dataset inputs.
 
 ```text
-vllm bench serve --agentinfer prepare swebench --output-dir PATH
+vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 ```
 
 | Argument | Required | Description |
 | --- | --- | --- |
-| `dataset` | Yes | Dataset type: `swebench` or `terminalbench`. |
-| `--output-dir PATH` | No | Task data directory. Terminal-Bench defaults to package-local `agentinfer/agentbench/data/terminalbench`; SWE-bench keeps cwd-relative `data/swebench`. |
+| `dataset` | Yes | `swebench`, `terminalbench`, or `workspacebench`. |
+| `--config PATH` | No | Workspace-Bench run YAML. Reads `dataset.output_dir` relative to the repository root. An explicit `--output-dir` takes precedence. |
+| `--output-dir PATH` | No | Defaults to `agentinfer/agentbench/data/<dataset>` under the repository root. An explicit relative path resolves from the current working directory. |
 | `--with-images` | No | Terminal-Bench only. Prepare task and verifier images, including for an existing complete export of the pinned version. |
 | `--task-nums INT` | No | Terminal-Bench only. Target the first N tasks in `all.txt`, N ≥ 1, with `--with-images`. Defaults to all tasks and preserves indexes. |
 
@@ -48,14 +49,15 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | --- | --- | --- |
 | `--config PATH` | Optional file path | Configuration file |
 | `--with-correctness` | Disabled by default | Enable official correctness checks for the selected dataset |
-| `--evaluation-config PATH` | Optional file path | SWE-bench evaluation configuration, requires `--with-correctness` |
+| `--evaluation-config PATH` | Optional file path | SWE-bench evaluation or Workspace-Bench judge configuration, requires `--with-correctness` |
 | `--task-num INT` | `>= 1` | `experiment.task_num` |
 | `--result-dir PATH` | Directory path | `experiment.result_dir` |
 | `--max-concurrency INT` | `>= 1` | `experiment.max_concurrency` |
 | `--timeout INT` | Seconds, `>= 1` | `experiment.task_timeout_seconds` |
-| `--dataset-name swebench_verified` | Fixed value | `dataset.name` |
+| `--dataset-name NAME` | Dataset name | `dataset.name` |
 | `--index-path PATH` | File path | `dataset.index_path` |
-| `--selection-path PATH` | File path | `dataset.selection_path` |
+| `--output-dir PATH` | Directory path | `dataset.output_dir` (Workspace-Bench prepared data). |
+| `--selection-path PATH` | File path | `dataset.selection_path`. Workspace-Bench uses the first N entries of `task-lists/all.txt` as set by `--task-num N`. |
 | `--agent-type {claude,jiuwenswarm,dsh}` | Enum | `agent.type` |
 | `--agent-profile PROFILE` | Enum | `agent.profile` |
 | `--agent-executable PATH` | Path or command name | `agent.executable` |
@@ -65,8 +67,9 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | String | `backend.model` |
 | `--endpoint PATH` | API path | `backend.endpoint` |
 
-Precedence is built-in defaults, YAML, then explicit CLI overrides. Relative YAML paths resolve from the YAML file;
-CLI paths resolve from the current directory. Unknown YAML fields are rejected. For Router runs, use `--base-url`
+Precedence is built-in defaults, YAML, then explicit CLI overrides. Workspace-Bench resolves `dataset.output_dir`
+from the repository root. Other relative YAML paths resolve from the YAML file. CLI paths resolve from the
+current directory. Unknown YAML fields are rejected. For Router runs, use `--base-url`
 for the transparent upstream and `--metrics-url` for vLLM metrics.
 
 DSH and ZCode use these agent token budgets. Set `--context-window` to the served model's context limit.
@@ -88,6 +91,14 @@ scoring (including unresolved), 1 for evaluation errors, 2 for configuration err
 Failed tasks do not prevent completed tasks from being evaluated; no completed tasks yields exit 1.
 See [Evaluate SWE-bench](../how-to/run-benchmark.md#evaluate-swe-bench-verified-correctness)
 for examples and environment requirements.
+
+## `evaluate` for Workspace-Bench
+
+`evaluate --result-path RUN_DIR [--config YAML] [--output-dir DIR]` selects the judge using
+`manifest.json` → `config.dataset.name`. Workspace-Bench judge YAML accepts `baseUrl`, `model`, `apiKey`,
+optional `model_name` and `timeout_seconds` (default 3600 per task). A complete set of `JUDGE_BASE_URL`,
+`JUDGE_MODEL` and `JUDGE_API_KEY` can supply the credentials and model when no YAML is passed.
+The exit code is 0 when all selected tasks were scored and 1 for an incomplete evaluation.
 
 ## `summarize`
 
@@ -134,8 +145,6 @@ See [Run a benchmark](../how-to/run-benchmark.md) for the procedure and
 ## Additional options and Replay
 
 `run` accepts an omitted `--config` and uses model defaults.
-Terminal-Bench defaults to package-local `agentinfer/agentbench/data/terminalbench`; SWE-bench prepare
-keeps its cwd-relative `data/swebench` default.
 `run --metrics-url URL` selects the complete vLLM metrics endpoint. `summarize --output-figs-dir PATH` writes
 distribution plots.
 
