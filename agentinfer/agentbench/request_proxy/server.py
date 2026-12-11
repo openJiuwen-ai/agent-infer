@@ -34,6 +34,9 @@ from agentinfer.scheduling.identity import (
 from .observers import _normalize_usage
 from .request_trace import RequestFact, RequestTraceWriter, TraceHealth
 
+_ROUTING_RESPONSE_HEADERS = frozenset(
+    {"x-vsr-config-version", "x-vsr-replay-id", "x-vsr-selected-model", "x-vsr-returned-model"}
+)
 _PROTOCOL_REQUEST_HEADERS = frozenset(
     {
         "accept",
@@ -76,6 +79,7 @@ class RequestProxyLaunchConfig:
     stderr_path: Path
     endpoint: str
     upstream_api_key: str | None = field(default=None, repr=False)
+    record_routing_headers: bool = False
 
 
 class RequestProxyServer:
@@ -93,6 +97,7 @@ class RequestProxyServer:
         shutdown_callback: Callable[[], None] | None = None,
         *,
         upstream_api_key: str | None = None,
+        record_routing_headers: bool = False,
     ) -> None:
         self.upstream_url = upstream_url.rstrip("/")
         if endpoint not in _build_usage_observers():
@@ -104,6 +109,7 @@ class RequestProxyServer:
         self.shutdown_timeout_seconds = shutdown_timeout_seconds
         self.shutdown_callback = shutdown_callback
         self._upstream_api_key = upstream_api_key
+        self._record_routing_headers = record_routing_headers
         self.client = httpx.AsyncClient(
             timeout=request_timeout_seconds,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
@@ -164,6 +170,9 @@ class RequestProxyServer:
             content_type = response.headers.get("content-type", "").lower()
             content_encoding = response.headers.get("content-encoding", "").lower()
             response_headers = _response_headers(response.headers)
+            routing_headers = None
+            if self._record_routing_headers:
+                routing_headers = {k: v for k, v in response_headers.items() if k in _ROUTING_RESPONSE_HEADERS}
             if "text/event-stream" not in content_type:
                 try:
                     payload = (
@@ -181,6 +190,7 @@ class RequestProxyServer:
                         None,
                         _usage(observed_payload) if observed_payload is not None else {},
                         None,
+                        routing_headers,
                     )
                     return Response(content=payload, status_code=response.status_code, headers=response_headers)
                 except asyncio.CancelledError:
@@ -193,6 +203,7 @@ class RequestProxyServer:
                         None,
                         {},
                         "request cancelled",
+                        routing_headers,
                     )
                     raise
                 except Exception as exc:
@@ -205,6 +216,7 @@ class RequestProxyServer:
                         None,
                         {},
                         f"{type(exc).__name__}: {exc}",
+                        routing_headers,
                     )
                     raise
 
@@ -232,6 +244,7 @@ class RequestProxyServer:
                             first,
                             usage_parser.usage,
                             error,
+                            routing_headers,
                         )
                     finally:
                         await self._release()
@@ -278,9 +291,10 @@ class RequestProxyServer:
         ttft: float | None,
         usage: Mapping[str, object],
         error: str | None,
+        routing_headers: dict[str, str] | None = None,
     ) -> None:
         try:
-            self._submit(identity, request_id, started, started_clock, status_code, ttft, usage, error)
+            self._submit(identity, request_id, started, started_clock, status_code, ttft, usage, error, routing_headers)
         except RuntimeError:
             pass
 
@@ -294,6 +308,7 @@ class RequestProxyServer:
         ttft: float | None,
         usage: Mapping[str, object],
         error: str | None,
+        routing_headers: dict[str, str] | None,
     ) -> None:
         self.writer.submit(
             RequestFact(
@@ -315,6 +330,7 @@ class RequestProxyServer:
                 cached_tokens=_int_or_none(usage.get("cache_read_input_tokens")),
                 upstream=self.upstream_url,
                 error=error,
+                response_headers=routing_headers,
             )
         )
 
@@ -353,6 +369,7 @@ async def _serve_request_proxy(config: RequestProxyLaunchConfig) -> None:
         shutdown_callback=lambda: setattr(uvicorn_server, "should_exit", True),
         endpoint=config.endpoint,
         upstream_api_key=config.upstream_api_key,
+        record_routing_headers=config.record_routing_headers,
     )
     uvicorn_server = uvicorn.Server(
         uvicorn.Config(proxy.app, host=config.host, port=config.port, log_level="warning", access_log=False)

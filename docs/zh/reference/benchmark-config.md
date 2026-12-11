@@ -105,6 +105,12 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 | `request_timeout_seconds` | `3600` | 转发请求超时，必须 `>= 1`。 |
 | `startup_timeout_seconds` | `120.0` | 代理启动超时，必须 `>= 0`。 |
 | `shutdown_timeout_seconds` | `30.0` | 等待在途请求结束的超时，必须 `> 0`。 |
+| `record_routing_headers` | `false` | 将上游响应中的路由归因信息写入 `requests.jsonl`。 |
+
+启用 `request_proxy.record_routing_headers` 后，可将请求关联到 vLLM Semantic Router 的回放记录。
+可选的 `response_headers` 对象仅保存上游实际返回的 `x-vsr-replay-id`、`x-vsr-config-version`、
+`x-vsr-selected-model` 和 `x-vsr-returned-model`。关闭采集或响应中缺少全部四个字段时，代理省略该对象。
+此设置同时适用于流式和非流式响应。
 
 ## 路径解析
 

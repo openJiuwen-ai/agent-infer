@@ -106,6 +106,7 @@ class BackendConfig(StrictModel):
 
 class RequestProxyConfig(StrictModel):
     listen_url: str = "http://127.0.0.1:0"
+    record_routing_headers: bool = False
     request_timeout_seconds: int = Field(3600, ge=1)
     startup_timeout_seconds: float = Field(120.0, ge=0)
     shutdown_timeout_seconds: float = Field(30.0, gt=0)
