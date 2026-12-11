@@ -48,6 +48,17 @@ def test_terminalbench_with_correctness(
     assert any(request.status == "success" for request in requests), "expected a successful task model request"
 
     correctness = json.loads((run_dir / "correctness.json").read_text(encoding="utf-8"))
+    print(
+        f"[terminalbench] scored={correctness['scored_trials']}/{correctness['planned_trials']}",
+        flush=True,
+    )
+    for trial in correctness["trials"]:
+        exception = trial.get("exception") or {}
+        print(
+            f"[terminalbench] task={trial['instance_id']!r} rewards={trial['rewards']} "
+            f"error={exception.get('exception_type')!r}",
+            flush=True,
+        )
     assert correctness["task_ids"] == [TASK_ID], correctness
     assert correctness["planned_trials"] == correctness["scored_trials"] == 1, correctness
     (trial,) = correctness["trials"]

@@ -172,7 +172,7 @@ steps:
             /opt/jiuwenswarm/bin/python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime
             --output-dir "$$AGENTBENCH_JIUWENSWARM_RUNTIME"
           - >-
-            pytest -v -m "L20 and cards_2 and ready" --correctness-ci
+            pytest -v --capture=tee-sys -m "L20 and cards_2 and ready" --correctness-ci
             tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
             --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
 
