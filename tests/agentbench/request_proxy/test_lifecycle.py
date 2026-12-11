@@ -200,6 +200,15 @@ def test_lifecycle_start_readiness_authenticated_shutdown_join_and_idempotent_cl
         client = FakeClient(responses)
         monkeypatch.setattr("agentinfer.agentbench.request_proxy.lifecycle.httpx.AsyncClient", lambda **_kwargs: client)
         await lifecycle.wait_ready(1)
+        responses.insert(
+            0,
+            httpx.Response(
+                200,
+                json={"submitted": 1, "written": 1, "pending": 0, "writer_error": None},
+                request=httpx.Request("POST", f"{handle.base_url}/flush"),
+            ),
+        )
+        await lifecycle.flush_trace()
         first, second = await asyncio.gather(lifecycle.close(), lifecycle.close())
         close = first
         assert second is first
@@ -208,9 +217,12 @@ def test_lifecycle_start_readiness_authenticated_shutdown_join_and_idempotent_cl
         assert close.process_exit is not None
         assert process.waited is True
         assert process.terminated is False
-        assert client.posts == [(f"{handle.base_url}/shutdown", {"authorization": f"Bearer {lifecycle.token}"})]
+        assert client.posts == [
+            (f"{handle.base_url}/{action}", {"authorization": f"Bearer {lifecycle.token}"})
+            for action in ("flush", "shutdown")
+        ]
         assert await lifecycle.close() is close
-        assert len(client.posts) == 1
+        assert len(client.posts) == 2
 
     asyncio.run(run())
 

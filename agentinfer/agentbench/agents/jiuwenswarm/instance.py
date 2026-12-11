@@ -18,6 +18,7 @@ import signal
 import socket
 import uuid
 from collections.abc import Iterable
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, cast
@@ -64,7 +65,6 @@ class JiuwenInstance:
         self.sandbox_tmp_dir = self.root / "sandbox-tmp"
         self.config_path = self.data_dir / "config" / "config.yaml"
         self.web_port, self.agent_server_port, self.gateway_port = _allocate_ports(3)
-        self.gateway_url = f"ws://127.0.0.1:{self.gateway_port}/tui"
         # jiuwenbox-server owns the per-task SysOperation SANDBOX backend.
         # Its listen port is allocated immediately before spawn to keep the
         # unavoidable bind gap out of Jiuwen initialization/configuration.
@@ -72,9 +72,11 @@ class JiuwenInstance:
         self.jiuwenbox_url = ""
         self.jiuwenbox_policy_path = self.artifact_dir / "jiuwenbox-policy.yaml"
         self.environment = self._environment()
+        self._update_port_environment()
         self._init_process: asyncio.subprocess.Process | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._gateway_claim: socket.socket | None = None
+        self._allocated_ports = ExitStack()
         self._jiuwenbox_process: asyncio.subprocess.Process | None = None
         self._stdout: BinaryIO | None = None
         self._stderr: BinaryIO | None = None
@@ -88,6 +90,10 @@ class JiuwenInstance:
         """Initialize, configure, start, and wait for the task-local Jiuwen services."""
 
         try:
+            self.web_port = self._reserve_port(self.web_port)
+            self.agent_server_port = self._reserve_port(self.agent_server_port)
+            self.gateway_port = self._reserve_port(self.gateway_port)
+            self._update_port_environment()
             # WorkSwarm's worker IPC requires a Unix socket path shorter than 100 bytes.
             self._runtime_dir = TemporaryDirectory(prefix="ab-jw-", dir="/tmp")
             self.environment["AGENTBENCH_JIUWEN_RUNTIME_DIR"] = self._runtime_dir.name
@@ -242,6 +248,7 @@ class JiuwenInstance:
         try:
             await self._stop_services()
         finally:
+            self._allocated_ports.close()
             if self._gateway_claim is not None:
                 self._gateway_claim.close()
                 self._gateway_claim = None
@@ -324,13 +331,23 @@ class JiuwenInstance:
         if process.returncode:
             raise RuntimeError(f"Worker shutdown helper exited with code {process.returncode}")
 
+    def _reserve_port(self, port: int) -> int:
+        # Jiuwen binds after initialization. Keep every role's chosen number
+        # exclusive across concurrent AgentBench instances during that gap.
+        while True:
+            claim = _claim_port(port, "allocation")
+            if claim is not None:
+                self._allocated_ports.enter_context(claim)
+                return port
+            port = _allocate_ports(1)[0]
+
     async def _start_jiuwenbox_server(self) -> None:
         """Launch a task-local jiuwenbox-server bound to the allocated port."""
 
         executable = _companion_executable(self.executable, "jiuwenbox-server")
         if shutil.which(executable) is None:
             raise RuntimeError(f"jiuwenbox-server is required for isolation but is not executable: {executable}")
-        self.jiuwenbox_port = _allocate_ports(1)[0]
+        self.jiuwenbox_port = self._reserve_port(_allocate_ports(1)[0])
         self.jiuwenbox_url = f"http://127.0.0.1:{self.jiuwenbox_port}"
         self._jiuwenbox_stdout = (self.artifact_dir / "jiuwenbox-server.stdout.log").open("wb")
         self._jiuwenbox_stderr = (self.artifact_dir / "jiuwenbox-server.stderr.log").open("wb")
@@ -375,7 +392,7 @@ class JiuwenInstance:
             if all(ports_ready) and await asyncio.to_thread(
                 _owns_runtime_ports, self._process.pid, self.gateway_port, self.agent_server_port
             ):
-                self._gateway_claim = _claim_gateway(self.gateway_port)
+                self._gateway_claim = _claim_port(self.gateway_port, "gateway")
                 if self._gateway_claim is not None:
                     return
             await asyncio.sleep(0.2)
@@ -421,19 +438,22 @@ class JiuwenInstance:
                 self.gateway_port = int(values.get("GATEWAY_PORT", self.gateway_port))
             except ValueError:
                 continue
-            self.gateway_url = f"ws://127.0.0.1:{self.gateway_port}/tui"
-            self.environment.update(
-                {
-                    "WEB_PORT": str(self.web_port),
-                    "AGENT_SERVER_PORT": str(self.agent_server_port),
-                    "GATEWAY_PORT": str(self.gateway_port),
-                    "JIUWENSWARM_WEB_PORT": str(self.web_port),
-                    "JIUWENSWARM_AGENT_SERVER_PORT": str(self.agent_server_port),
-                    "JIUWENSWARM_GATEWAY_PORT": str(self.gateway_port),
-                }
-            )
+            self._update_port_environment()
             self._port_env_signatures[path] = signature
             return
+
+    def _update_port_environment(self) -> None:
+        self.gateway_url = f"ws://127.0.0.1:{self.gateway_port}/tui"
+        self.environment.update(
+            {
+                "WEB_PORT": str(self.web_port),
+                "AGENT_SERVER_PORT": str(self.agent_server_port),
+                "GATEWAY_PORT": str(self.gateway_port),
+                "JIUWENSWARM_WEB_PORT": str(self.web_port),
+                "JIUWENSWARM_AGENT_SERVER_PORT": str(self.agent_server_port),
+                "JIUWENSWARM_GATEWAY_PORT": str(self.gateway_port),
+            }
+        )
 
     def _environment(self) -> dict[str, str]:
         """Build the isolated child-process environment for this benchmark task."""
@@ -447,12 +467,6 @@ class JiuwenInstance:
             "AGENTBENCH_MAX_SUBAGENTS": str(self.max_subagents),
             "AGENTBENCH_MAX_CONCURRENT_SUBAGENTS": str(self.max_concurrent_subagents),
             "AGENTBENCH_LIMITS_LOG": str(self.artifact_dir / "jiuwenswarm-agent-limits.jsonl"),
-            "WEB_PORT": str(self.web_port),
-            "AGENT_SERVER_PORT": str(self.agent_server_port),
-            "GATEWAY_PORT": str(self.gateway_port),
-            "JIUWENSWARM_WEB_PORT": str(self.web_port),
-            "JIUWENSWARM_AGENT_SERVER_PORT": str(self.agent_server_port),
-            "JIUWENSWARM_GATEWAY_PORT": str(self.gateway_port),
         }
         return {**os.environ, **values}
 
@@ -690,12 +704,12 @@ def _owns_runtime_ports(launcher_pid: int, gateway_port: int, agent_server_port:
     return False
 
 
-def _claim_gateway(port: int) -> socket.socket | None:
-    # A Linux abstract socket reserves the final port number across benchmark processes.
+def _claim_port(port: int, purpose: str) -> socket.socket | None:
+    # A Linux abstract socket claims a port number across benchmark processes.
     # The kernel releases the name on close or process exit; no lock file needs cleanup.
     claim = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-        claim.bind(f"\0agentinfer.jiuwenswarm.gateway.{port}")
+        claim.bind(f"\0agentinfer.jiuwenswarm.{purpose}.{port}")
     except OSError as exc:
         claim.close()
         if exc.errno == errno.EADDRINUSE:

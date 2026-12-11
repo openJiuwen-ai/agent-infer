@@ -292,3 +292,100 @@ def test_harbor_host_environment_only_contains_local_credentials(monkeypatch, ag
         }
         & env.keys()
     )
+
+
+def test_early_stop_removes_only_its_remaining_compose_resources(tmp_path, monkeypatch):
+    project = "demo__trial__env"
+    markers = tmp_path / "harbor-projects"
+    markers.mkdir()
+    (markers / project).touch()
+    resources = {"container": ["owned-container"], "network": ["owned-network"], "volume": []}
+    removed = []
+    removal_in_progress = True
+
+    def docker(args):
+        nonlocal removal_in_progress
+        kind, op, *options = args
+        if op == "ls":
+            assert f"label=com.docker.compose.project={project}" in options
+            return "\n".join(resources[kind])
+        assert op == "rm"
+        assert ("--force" in options) == (kind == "container")
+        assert ("--volumes" in options) == (kind == "container")
+        assert options[-1] == resources[kind][0]
+        if kind == "container" and removal_in_progress:
+            removal_in_progress = False
+            raise RuntimeError("removal of container owned-container is already in progress")
+        removed.append(options[-1])
+        resources[kind].clear()
+        return ""
+
+    monkeypatch.setattr(terminalbench_images, "_docker_output", docker)
+    terminalbench._cleanup_harbor_projects(markers)
+    terminalbench._cleanup_harbor_projects(markers)
+    assert removed == ["owned-container", "owned-network"]
+    assert json.loads((tmp_path / "harbor-cleanup.json").read_text())[project]["network"] == ["owned-network"]
+
+
+def test_correctness_coverage_uses_planned_sample_when_interrupted(tmp_path):
+    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.measurement import Admission, TaskMeasurement
+
+    tasks = tuple(Task(key, "owner/repo", "abc", "task") for key in "ABC")
+    measurement = TaskMeasurement(3)
+    measurement.admissions["A"] = Admission(1, True, "start", "end")
+    terminalbench.atomic_write_json(tmp_path / "tasks/A/verifier.json", {"available": True, "rewards": {"reward": 1}})
+    ctx = runner.RunContext(AgentBenchConfig(), tmp_path, tmp_path / "requests.jsonl", tasks, measurement=measurement)
+    terminalbench.write_terminalbench_correctness(ctx)
+    result = json.loads((tmp_path / "correctness.json").read_text())
+    assert (result["planned_trials"], result["admitted_trials"], result["scored_trials"]) == (3, 1, 1)
+    assert result["evaluation_coverage"] == pytest.approx(1 / 3)
+    assert result["task_ids"] == ["A"]
+
+
+def test_second_cancel_joins_harbor_teardown(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    async def exercise():
+        tasks = tuple(Task(key, "owner/repo", "abc", "task") for key in "AB")
+        window = TaskMeasurement(1)
+        ctx = runner.RunContext(
+            AgentBenchConfig(),
+            tmp_path,
+            tmp_path / "requests.jsonl",
+            tasks,
+            preflight=Mock(capabilities={"docker_bridge_gateway": "127.0.0.1"}),
+            measurement=window,
+        )
+        spawned, terminated, exit_process = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def wait():
+            spawned.set()
+            await exit_process.wait()
+
+        process = Mock(wait=wait, terminate=terminated.set)
+        cleanup = Mock()
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+        monkeypatch.setattr(terminalbench, "_harbor_command", lambda *_: ["harbor"])
+        monkeypatch.setattr(terminalbench, "_cleanup_harbor_projects", cleanup)
+
+        async def execute(task, position):
+            if position == 0:
+                await spawned.wait()
+            else:
+                await terminalbench._run_harbor(ctx, task, tmp_path, "http://127.0.0.1:8080", "refill")
+
+        batch = asyncio.create_task(window.run(tasks, 2, execute))
+        await asyncio.wait_for(terminated.wait(), 3)
+        batch.cancel()
+        await asyncio.sleep(0)
+        batch.cancel()
+        await asyncio.sleep(0)
+        assert not batch.done()
+        exit_process.set()
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+        cleanup.assert_called_once_with(tmp_path / "harbor-projects")
+
+    asyncio.run(exercise())

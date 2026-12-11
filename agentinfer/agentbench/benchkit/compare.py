@@ -296,9 +296,10 @@ def compare(
     mode_diagnostics = any(mode is not None for mode in scoring_modes) and (
         len(set(scoring_modes)) > 1 or "unknown" in scoring_modes
     )
-    diagnostic_only = any(
-        summary["lifecycle"]["status"] == "failed" for summary in base_summaries + candidate_summaries
-    )
+    windows = [(s.get("measurement") or {}).get("first_tasks") for s in base_summaries + candidate_summaries]
+    mixed_windows = len(set(windows)) > 1
+    failed_runs = any(summary["lifecycle"]["status"] == "failed" for summary in base_summaries + candidate_summaries)
+    diagnostic_only = mixed_windows or failed_runs
     specs = list(_METRIC_SPECS)
     if any(summary["vllm"].get("available") for summary in base_summaries + candidate_summaries):
         specs.extend(
@@ -320,7 +321,7 @@ def compare(
             ),
             confidence,
         )
-        if scoring_sensitive:
+        if scoring_sensitive or mixed_windows:
             metrics[label]["diagnostic_only"] = True
     cold_confirmed = {path: _cold_confirmed(path) for path in (*base_dirs, *candidate_dirs)}
     warnings = []
@@ -330,7 +331,9 @@ def compare(
             "Terminal-Bench scoring modes differ or are unknown. "
             "Task duration, run wall time and throughput are diagnostic only."
         )
-    if diagnostic_only:
+    if mixed_windows:
+        warnings.append("Measurement windows differ. Metrics and deltas are diagnostic only.")
+    if failed_runs:
         warnings.append(
             "Failed runs included: diagnostic comparison only. Request populations may differ; "
             "metrics and deltas are descriptive, with no confidence intervals or significance conclusions."
@@ -348,6 +351,10 @@ def compare(
         ]
         loaded_runs = base_runs if label == "baseline" else candidate_runs
         for diagnostic, loaded_run in zip(run_diagnostics[label], loaded_runs, strict=True):
+            measurement = loaded_run[0].get("measurement")
+            diagnostic["measurement_window"] = (
+                f"first {measurement['first_tasks']} tasks" if measurement else "full run"
+            )
             if (mode := _terminalbench_scoring_mode(*loaded_run)) is not None:
                 diagnostic["scoring_mode"] = mode
         for run in run_diagnostics[label]:
@@ -384,6 +391,10 @@ def compare(
         return json.dumps(report, indent=2)
     lines = ["AgentCache Benchmark Comparison"]
     lines.extend(f"WARNING: {warning}" for warning in warnings)
+    if any(window is not None for window in windows):
+        for label, runs in run_diagnostics.items():
+            for run in runs:
+                lines.append(f"{label} {run['run_id']}: {run['measurement_window']}")
     if diagnostic_only:
         for label, runs in run_diagnostics.items():
             for run in runs:

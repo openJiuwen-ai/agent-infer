@@ -48,6 +48,7 @@ request_proxy:
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `task_num` | `null` | 选中列表中的前 N 个任务；整数必须 `>= 1`，`null` 表示全部。 |
+| `measure_first_tasks` | `null` | 按取得执行槽位的顺序（`admitted_at`）选前 K 题，持续补位直到这 K 题全部结束。 |
 | `result_dir` | `results` | 新运行的输出目录；目录不得已存在。 |
 | `max_concurrency` | `1` | 并发 Agent 会话数，必须 `>= 1`。 |
 | `task_timeout_seconds` | `3600` | 单任务超时，必须 `>= 1`；CLI 参数为 `--timeout`。 |

@@ -356,7 +356,7 @@ def _write_task_request_breakdown(rows: list[dict[str, str]], path: Path) -> Non
             fontsize="small",
         )
     figure.suptitle(
-        "Task request breakdown — tasks ranked independently within each run",
+        "Task request breakdown — all recorded tasks, including refills, ranked within each run",
         fontsize=16,
         color=_TEXT_COLOR,
         fontweight="bold",
@@ -407,7 +407,12 @@ def _write_summary(rows: list[dict[str, str]], path: Path) -> None:
         "Per-agent latency P50 by role",
         "seconds",
     )
-    figure.suptitle("AgentInfer distribution summary", fontsize=16, color=_TEXT_COLOR, fontweight="bold")
+    figure.suptitle(
+        "AgentInfer distributions — all recorded tasks and requests, including refills",
+        fontsize=16,
+        color=_TEXT_COLOR,
+        fontweight="bold",
+    )
     _save(figure, path)
 
 

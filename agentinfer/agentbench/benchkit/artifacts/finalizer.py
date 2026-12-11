@@ -8,7 +8,7 @@ The runner collects evidence and executes tasks. This module writes
 recording individual failures so the final manifest reflects run status.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -18,13 +18,14 @@ from ...agents.contracts import AgentRunResult
 from ...request_proxy.lifecycle import RequestProxyCloseResult
 from ...request_proxy.request_trace import RequestFact
 from ..common import atomic_write_json
-from ..metrics.request import aggregate_request_metrics
+from ..measurement import TaskMeasurement
+from ..metrics.request import RequestMetrics, aggregate_request_metrics
 from ..metrics.schema import EvidenceCapture
 from ..metrics.source_health import evaluate_captures
-from ..metrics.task import aggregate_task_results
-from ..metrics.vllm import aggregate_vllm_metrics, vllm_capture_reason
+from ..metrics.task import TaskMetrics, aggregate_task_results
+from ..metrics.vllm import VllmMetrics, aggregate_vllm_metrics, vllm_capture_reason
 from .manifest import RunManifest, finalize_run_manifest
-from .summary import build_run_summary
+from .summary import RunSummary, build_run_summary
 from .task_index import build_run_task_index
 
 _T = TypeVar("_T")
@@ -57,6 +58,8 @@ class FinalizationContext:
     run_wall_time_seconds: float
     finished_at: datetime
     cli_metadata: dict[str, object] | None = None
+    measurement: TaskMeasurement | None = None
+    cutoff_summary: RunSummary | None = None
 
 
 class RunFinalizer:
@@ -84,25 +87,58 @@ class RunFinalizer:
             "task_index_build",
             lambda: atomic_write_json(
                 self._ctx.output_dir / "task_index.json",
-                build_run_task_index(self._ctx.run_id, self._ctx.output_dir).to_dict(),
+                build_run_task_index(self._ctx.run_id, self._ctx.output_dir).to_dict(self._ctx.measurement),
             ),
         )
         self._recompute_status()
 
-    def _write_summary(self) -> None:
-        vllm_metrics = self._guard(
+    def publish_cutoff(self) -> RunSummary:
+        """Publish frozen performance while the manifest still describes an active run."""
+        summary = self._write_summary(at_cutoff=True)
+        if summary is None or self._errors:
+            raise RuntimeError("Could not publish cutoff summary: " + ", ".join(self._errors))
+        return summary
+
+    def _performance_metrics(self) -> tuple[TaskMetrics, RequestMetrics, VllmMetrics] | None:
+        frozen = self._ctx.cutoff_summary
+        if frozen is not None:
+            return frozen.tasks, frozen.requests, frozen.vllm
+        measurement = self._ctx.measurement
+        vllm = self._guard(
             "vllm_aggregation",
             lambda: aggregate_vllm_metrics(
                 self._ctx.vllm_start,
                 self._ctx.vllm_end,
                 capture_reason=vllm_capture_reason(self._ctx.captures),
+                includes_unmeasured_tasks=measurement is not None and len(measurement.admissions) > measurement.limit,
             ),
         )
+        if self._ctx.facts is None or vllm is None:
+            return None
+        results = self._ctx.results
+        facts: Iterable[RequestFact] = self._ctx.facts
+        if measurement is not None:
+            results = [result for result in results if measurement.includes(result.instance_id)]
+            sessions = {result.session_id for result in results}
+            cutoff = datetime.fromisoformat(measurement.cutoff_at) if measurement.cutoff_at else None
+            facts = (
+                fact
+                for fact in self._ctx.facts
+                if fact.session_id in sessions
+                and (cutoff is None or datetime.fromisoformat(fact.finished_at) <= cutoff)
+            )
+        return self._guard(
+            "summary_build", lambda: (aggregate_task_results(results), aggregate_request_metrics(facts), vllm)
+        )
+
+    def _write_summary(self, *, at_cutoff: bool = False) -> RunSummary | None:
+        performance = self._performance_metrics()
         self._recompute_status()
-        if self._ctx.facts is None or vllm_metrics is None:
-            return
+        if performance is None:
+            return None
+        measurement = self._ctx.measurement
         lifecycle_payload = {
-            "status": self._status,
+            "status": "finalizing" if at_cutoff else self._status,
             "error": self._exception_text(self._ctx.run_exception),
             "finalization_errors": list(self._errors),
             "proxy_close": asdict(self._ctx.close_result) if self._ctx.close_result else None,
@@ -112,20 +148,27 @@ class RunFinalizer:
             "summary_build",
             lambda: build_run_summary(
                 self._ctx.run_id,
-                aggregate_task_results(self._ctx.results),
-                aggregate_request_metrics(self._ctx.facts),
-                vllm_metrics,
-                self._correctness_summary(),
+                *performance,
+                {"available": False, "reason": "pending_finalization", "metadata": {}}
+                if at_cutoff
+                else self._correctness_summary(),
                 evaluate_captures(self._captured),
                 lifecycle_payload,
                 self._ctx.run_wall_time_seconds,
-            ).to_dict(),
+                measurement=measurement.summary() if measurement else None,
+            ),
         )
         if summary is not None:
-            if self._ctx.cli_metadata:
-                summary["cli"] = self._ctx.cli_metadata
-            self._guard("summary_write", lambda: atomic_write_json(self._ctx.output_dir / "summary.json", summary))
+
+            def write_summary() -> None:
+                payload = summary.to_dict()
+                if self._ctx.cli_metadata:
+                    payload["cli"] = self._ctx.cli_metadata
+                atomic_write_json(self._ctx.output_dir / "summary.json", payload)
+
+            self._guard("summary_write", write_summary)
         self._recompute_status()
+        return summary
 
     def _correctness_summary(self) -> dict[str, object]:
         capture = self._ctx.correctness
@@ -147,6 +190,7 @@ class RunFinalizer:
             "dataset",
             "scope",
             "planned_trials",
+            "admitted_trials",
             "scored_trials",
             "evaluation_coverage",
             "agent_timeout_seconds",
