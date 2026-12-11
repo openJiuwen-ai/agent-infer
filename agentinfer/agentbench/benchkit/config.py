@@ -18,6 +18,12 @@ class StrictModel(BaseModel):
 
 class ExperimentConfig(StrictModel):
     task_num: int | None = Field(None, ge=1, json_schema_extra={"cli": True})
+    measure_first_tasks: int | None = Field(
+        None,
+        ge=1,
+        description="Measure the first K tasks to acquire an execution slot, refilling until all K finish.",
+        json_schema_extra={"cli": True},
+    )
     result_dir: Path = Field(Path("results"), json_schema_extra={"cli": True})
     max_concurrency: int = Field(1, ge=1, json_schema_extra={"cli": True})
     task_timeout_seconds: int = Field(3600, ge=1, json_schema_extra={"cli": {"flag": "--timeout"}})

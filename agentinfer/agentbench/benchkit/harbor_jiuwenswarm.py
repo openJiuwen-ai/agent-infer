@@ -57,7 +57,7 @@ class JiuwenHarborAgent(BaseAgent):
         # runtime's dependencies and load the current launch code.
         relative = "agentinfer/agentbench/agents/jiuwenswarm"
         source = Path(__file__).resolve().parents[3] / relative
-        for name in ("runner.py", "terminalbench_entry.py"):
+        for name in ("instance.py", "runner.py", "terminalbench_entry.py"):
             await environment.upload_file(
                 source / name, f"{REMOTE_RUNTIME}/python/lib/python3.12/site-packages/{relative}/{name}"
             )

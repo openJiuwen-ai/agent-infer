@@ -738,6 +738,10 @@ def test_authenticated_shutdown_waits_for_inflight_and_stops_admission(tmp_path:
             while server._active_requests != 1:
                 await asyncio.sleep(0)
             assert (await client.post("/shutdown", headers={"authorization": "Bearer wrong"})).status_code == 403
+            assert (await client.post("/flush", headers={"authorization": "Bearer wrong"})).status_code == 403
+            flushed = await client.post("/flush", headers={"authorization": "Bearer token"})
+            assert flushed.json()["writer_error"] is None
+            assert not request_task.done()
             shutdown_task = asyncio.create_task(client.post("/shutdown", headers={"authorization": "Bearer token"}))
             while server.accepting:
                 await asyncio.sleep(0)

@@ -235,13 +235,13 @@ def test_wait_ready_rejects_another_tasks_listener_and_follows_fallback(tmp_path
             published = instance.data_dir / "config" / ".env"
             published.parent.mkdir(parents=True)
             published.write_text(f"GATEWAY_PORT={gateway}\n")
-            previous_claim = instance_module._claim_gateway(gateway)
+            previous_claim = instance_module._claim_port(gateway, "gateway")
             assert previous_claim is not None
             with previous_claim, pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(instance._wait_ready(), 0.3)
             await asyncio.wait_for(instance._wait_ready(), 5)
             assert instance.gateway_url == f"ws://127.0.0.1:{gateway}/tui"
-            assert instance_module._claim_gateway(gateway) is None
+            assert instance_module._claim_port(gateway, "gateway") is None
 
         try:
             asyncio.run(check())
@@ -249,7 +249,7 @@ def test_wait_ready_rejects_another_tasks_listener_and_follows_fallback(tmp_path
             monkeypatch.setattr(instance, "_process", None)
             asyncio.run(instance.stop())
 
-        claim = instance_module._claim_gateway(gateway)
+        claim = instance_module._claim_port(gateway, "gateway")
         assert claim is not None
         claim.close()
 
@@ -406,3 +406,20 @@ def test_interrupt_sends_actual_profile(tmp_path, monkeypatch, profile):
     monkeypatch.setattr(websockets, "connect", lambda *args, **kwargs: Connection())
     assert asyncio.run(instance._interrupt_once(5))
     assert sent[0]["params"]["mode"] == profile
+
+
+def test_competing_service_roles_cannot_reserve_the_same_port(tmp_path):
+    first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first = _instance(first_dir)
+    second = _instance(second_dir)
+    candidate = first.web_port
+    try:
+        assert first._reserve_port(candidate) == candidate
+        assert second._reserve_port(candidate) != candidate
+        asyncio.run(first.stop())
+        assert second._reserve_port(candidate) == candidate
+    finally:
+        asyncio.run(first.stop())
+        asyncio.run(second.stop())
