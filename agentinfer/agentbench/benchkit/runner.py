@@ -10,6 +10,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
@@ -22,6 +23,7 @@ from ..request_proxy import RequestFact, create_request_proxy_lifecycle, load_re
 from .artifacts import (
     FinalizationContext,
     RunFinalizer,
+    RunSummary,
     build_run_manifest,
     build_task_result,
     load_task_results,
@@ -33,6 +35,7 @@ from .collectors.vllm import capture_vllm_metrics
 from .common import atomic_write_json, utc_now, write_text
 from .config import AgentBenchConfig
 from .dataset import Task, load_tasks
+from .measurement import TaskMeasurement
 from .metrics.request import derive_session_topology
 from .metrics.schema import EvidenceCapture
 from .session_analysis import write_analysis_artifacts
@@ -49,6 +52,7 @@ class RunContext:
     tasks: tuple[Task, ...]
     preflight: AgentPreflightReport | None = None
     with_correctness: bool = False
+    measurement: TaskMeasurement | None = None
 
 
 async def run_benchmark(
@@ -68,7 +72,8 @@ async def run_benchmark(
     results: list[AgentRunResult] = []
     captures: list[EvidenceCapture] = []
     vllm_start: str | None = None
-    vllm_end: str | None = None
+    end_capture: EvidenceCapture | None = None
+    cutoff_summary: RunSummary | None = None
     close_result = None
     run_exception: BaseException | None = None
     finalization_errors: list[str] = []
@@ -77,7 +82,60 @@ async def run_benchmark(
     setup_owner = WorkspaceProcessOwner(
         time.monotonic() + config.experiment.run_timeout_seconds if config.experiment.run_timeout_seconds else None
     )
-    context = RunContext(config, output_dir, output_dir / "requests.jsonl", ())
+    limit = config.experiment.measure_first_tasks
+
+    async def capture_metrics(name: str) -> EvidenceCapture:
+        capture = await capture_vllm_metrics(config.backend.effective_metrics_url)
+        path = output_dir / "evidence" / f"vllm_metrics_{name}.prom"
+        capture = _capture_with_path(_named_capture(capture, f"vllm_{name}"), path)
+        captures.append(capture)
+        raw = _capture_text(capture)
+        if raw is not None:
+            write_text(path, raw)
+        return capture
+
+    def finalizer(
+        facts: list[RequestFact] | None,
+        correctness_capture: EvidenceCapture | None,
+        run_wall_time_seconds: float,
+        finished_at: datetime,
+    ) -> RunFinalizer:
+        return RunFinalizer(
+            FinalizationContext(
+                run_id=run_id,
+                output_dir=output_dir,
+                manifest=manifest,
+                results=results,
+                facts=facts,
+                vllm_start=vllm_start,
+                vllm_end=_capture_text(end_capture) if end_capture else None,
+                captures=captures,
+                correctness=correctness_capture,
+                close_result=close_result,
+                run_exception=run_exception,
+                prior_finalization_errors=finalization_errors,
+                run_wall_time_seconds=run_wall_time_seconds,
+                finished_at=finished_at,
+                cli_metadata=cli_metadata,
+                measurement=measurement,
+                cutoff_summary=cutoff_summary,
+            )
+        )
+
+    async def publish_cutoff() -> None:
+        nonlocal end_capture, cutoff_summary
+        assert measurement is not None and lifecycle is not None
+        await lifecycle.flush_trace()
+        if len(measurement.admissions) == measurement.limit:
+            end_capture = await capture_metrics("end")
+        # Refill teardown can occupy the default executor. Read the flushed trace
+        # directly so publishing the snapshot never queues behind that cleanup.
+        facts = load_request_facts(context.trace_path)
+        elapsed = time.monotonic() - run_started - image_preparation_seconds
+        cutoff_summary = finalizer(facts, None, elapsed, utc_now()).publish_cutoff()
+
+    measurement = TaskMeasurement(limit, on_cutoff=publish_cutoff) if limit is not None else None
+    context = RunContext(config, output_dir, output_dir / "requests.jsonl", (), measurement=measurement)
     upstream_api_key: str | None = None
 
     async def prepare_inputs() -> None:
@@ -94,21 +152,15 @@ async def run_benchmark(
             captures.append(EvidenceCapture(f"{report.runtime}_runtime", path, True, None, asdict(report)))
         preflight_succeeded = True
         tasks = tuple(load_tasks(config.dataset.index_path, config.dataset.selection_path, config.experiment.task_num))
-        context = RunContext(config, output_dir, output_dir / "requests.jsonl", tasks, report, with_correctness)
+        if limit is not None and limit > len(tasks):
+            raise ValueError(f"measure_first_tasks={limit} exceeds the {len(tasks)} selected tasks")
+        context = replace(context, tasks=tasks, preflight=report, with_correctness=with_correctness)
 
     async def execute() -> None:
         nonlocal lifecycle, vllm_start
         if config.dataset.name != "terminalbench":
             await prepare_inputs()
-        start_capture = await capture_vllm_metrics(config.backend.effective_metrics_url)
-        start_capture = _capture_with_path(
-            _named_capture(start_capture, "vllm_start"),
-            output_dir / "evidence" / "vllm_metrics_start.prom",
-        )
-        captures.append(start_capture)
-        vllm_start = _capture_text(start_capture)
-        if vllm_start is not None:
-            write_text(start_capture.path, vllm_start)
+        vllm_start = _capture_text(await capture_metrics("start"))
         lifecycle = create_request_proxy_lifecycle(
             config.request_proxy,
             config.backend.base_url,
@@ -178,19 +230,12 @@ async def run_benchmark(
                     RuntimeError(error),
                 )
 
-        if preflight_succeeded and (config.dataset.name != "terminalbench" or lifecycle is not None):
-            end_capture = await finalize_async(
-                "vllm_end", lambda: capture_vllm_metrics(config.backend.effective_metrics_url)
-            )
-            if end_capture is not None:
-                end_capture = _capture_with_path(
-                    _named_capture(end_capture, "vllm_end"),
-                    output_dir / "evidence" / "vllm_metrics_end.prom",
-                )
-                captures.append(end_capture)
-                vllm_end = _capture_text(end_capture)
-                if vllm_end is not None:
-                    finalize_sync("vllm_end_write", lambda: write_text(end_capture.path, vllm_end))
+        if (
+            end_capture is None
+            and preflight_succeeded
+            and (config.dataset.name != "terminalbench" or lifecycle is not None)
+        ):
+            end_capture = await finalize_async("vllm_end", lambda: capture_metrics("end"))
 
         environment_capture = finalize_sync("environment", collect_environment)
         if environment_capture is not None:
@@ -253,25 +298,7 @@ async def run_benchmark(
                 captures.extend(
                     EvidenceCapture(source, path, True, None, {}) for source, path in analysis_artifacts.items()
                 )
-        finalization = RunFinalizer(
-            FinalizationContext(
-                run_id=run_id,
-                output_dir=output_dir,
-                manifest=manifest,
-                results=results,
-                facts=facts,
-                vllm_start=vllm_start,
-                vllm_end=vllm_end,
-                captures=captures,
-                correctness=correctness_capture,
-                close_result=close_result,
-                run_exception=run_exception,
-                prior_finalization_errors=finalization_errors,
-                run_wall_time_seconds=run_wall_time_seconds,
-                finished_at=finished_at,
-                cli_metadata=cli_metadata,
-            )
-        ).finalize()
+        finalization = finalizer(facts, correctness_capture, run_wall_time_seconds, finished_at).finalize()
         finalization_errors.extend(finalization.finalization_errors)
 
     if run_exception is not None:
@@ -336,8 +363,14 @@ async def _run_tasks(
                 progress.update(1)
                 progress.set_postfix(last=task.instance_id)
 
-    tasks = [asyncio.create_task(bounded(task, position)) for position, task in enumerate(context.tasks)]
+    tasks = []
     try:
+        if context.measurement is not None:
+            await context.measurement.run(
+                context.tasks, config.experiment.max_concurrency, bounded, owner.terminate_all
+            )
+            return
+        tasks = [asyncio.create_task(bounded(task, position)) for position, task in enumerate(context.tasks)]
         await asyncio.gather(*tasks)
     except BaseException:
         owner.terminate_all()

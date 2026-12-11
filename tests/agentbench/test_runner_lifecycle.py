@@ -94,7 +94,7 @@ def _run_config(tmp_path: Path) -> AgentBenchConfig:
     )
 
 
-def _patch_successful_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def _patch_successful_run(monkeypatch: pytest.MonkeyPatch, *, flush_trace=None) -> None:
     from agentinfer.agentbench.benchkit.metrics.schema import EvidenceCapture
 
     async def vllm(_url):
@@ -110,6 +110,7 @@ def _patch_successful_run(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *_args, **_kwargs: SimpleNamespace(
             start=lambda: asyncio.sleep(0, result=SimpleNamespace(base_url="http://proxy")),
             wait_ready=lambda _timeout: asyncio.sleep(0),
+            flush_trace=flush_trace or (lambda: asyncio.sleep(0)),
             close=lambda: asyncio.sleep(0, result=None),
         ),
     )
@@ -735,3 +736,273 @@ def test_non_graceful_proxy_close_fails_run(tmp_path: Path, monkeypatch: pytest.
         asyncio.run(run_benchmark(_run_config(tmp_path)))
 
     assert _manifest(tmp_path)["status"] == "failed"
+
+
+@pytest.mark.parametrize("dataset", ["swebench_verified", "terminalbench"])
+def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkeypatch, dataset):
+    from dataclasses import asdict, replace
+
+    from agentinfer.agentbench.agents.contracts import TerminationReason
+    from agentinfer.agentbench.benchkit import runner, terminalbench, terminalbench_images
+    from agentinfer.agentbench.benchkit.common import utc_now
+    from agentinfer.agentbench.benchkit.compare import load_summary
+    from agentinfer.agentbench.request_proxy import RequestFact
+
+    config = _run_config(tmp_path)
+    config.dataset.name = dataset
+    config.experiment.max_concurrency = 2
+    config.experiment.measure_first_tasks = 2
+    real_run_tasks = runner._run_tasks
+    _patch_successful_run(monkeypatch)
+    monkeypatch.setattr(runner, "_run_tasks", real_run_tasks)
+    monkeypatch.setattr(runner, "load_tasks", lambda *_: [replace(_task(), instance_id=name) for name in "ABCDE"])
+    monkeypatch.setattr(runner, "ensure_repo_cache", lambda *_: None)
+    monkeypatch.setattr(runner, "prepare_workspace", lambda *_: None)
+    monkeypatch.setattr(terminalbench_images, "prepare_task_images", lambda *_, **__: None)
+    from agentinfer.agentbench.benchkit.collectors.correctness import load_correctness_artifact
+
+    monkeypatch.setattr(runner, "load_correctness_artifact", load_correctness_artifact)
+    output = config.experiment.result_dir
+    filler_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    sample_sessions = {}
+
+    async def execute(task, session):
+        sample_sessions[task.instance_id] = session
+        now = utc_now().isoformat()
+        tokens = 3 if task.instance_id in ("A", "B") else 100
+        fact = RequestFact(
+            "1",
+            output.name,
+            task.instance_id,
+            session,
+            "actor",
+            "main",
+            now,
+            now,
+            "success",
+            200,
+            0.5,
+            0.1,
+            tokens,
+            tokens,
+            None,
+            None,
+            "model",
+            None,
+        )
+        with (output / "requests.jsonl").open("a") as stream:
+            print(json.dumps(asdict(fact)), file=stream)
+        if task.instance_id == "A":
+            await asyncio.wait_for(filler_started.wait(), timeout=5)
+        elif task.instance_id == "D":
+            filler_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await release_cleanup.wait()
+                late_fact = replace(
+                    fact, request_id="late", session_id=sample_sessions["A"], finished_at=utc_now().isoformat()
+                )
+                with (output / "requests.jsonl").open("a") as stream:
+                    print(json.dumps(asdict(late_fact)), file=stream)
+        return task.instance_id == "B"
+
+    async def agent(request):
+        timed_out = await execute(request.task, request.session_id)
+        return replace(
+            _agent_result(request.session_id),
+            instance_id=request.task.instance_id,
+            outcome=AgentRunOutcome.FAILED if timed_out else AgentRunOutcome.COMPLETED,
+            termination_reason=TerminationReason.TIMEOUT if timed_out else None,
+        )
+
+    async def harbor(_context, task, _directory, _url, session):
+        timed_out = await execute(task, session)
+        return 0, {
+            "exception_info": {"exception_type": "AgentTimeoutError"} if timed_out else None,
+            "verifier_result": {"rewards": {"reward": 1}},
+        }
+
+    monkeypatch.setattr(runner, "run_agent", agent)
+    monkeypatch.setattr(terminalbench, "_run_harbor", harbor)
+
+    async def read_during_cleanup():
+        running = asyncio.create_task(runner.run_benchmark(config, with_correctness=dataset == "terminalbench"))
+
+        async def wait_for_summary():
+            while not (output / "summary.json").exists():
+                if running.done():
+                    await running
+                    pytest.fail("run finished before publishing a cutoff summary")
+                await asyncio.sleep(0.005)
+
+        try:
+            await asyncio.wait_for(wait_for_summary(), 5)
+            assert not running.done()
+            assert _manifest(tmp_path)["status"] == "running"
+            early = json.loads((output / "summary.json").read_text())
+            assert early["lifecycle"]["status"] == "finalizing"
+        finally:
+            release_cleanup.set()
+            await running
+        return early
+
+    early = asyncio.run(read_during_cleanup())
+    summary = load_summary(output)
+    for key in (
+        "tasks",
+        "requests",
+        "measurement",
+        "vllm",
+        "request_throughput_per_second",
+        "input_token_throughput_per_second",
+        "output_token_throughput_per_second",
+    ):
+        assert early[key] == summary[key]
+    assert summary["lifecycle"]["status"] == "completed"
+    assert (summary["tasks"]["completed"], summary["tasks"]["failed"]) == (1, 1)
+    assert summary["requests"]["requests"] == 2
+    assert (summary["requests"]["input_tokens"], summary["requests"]["output_tokens"]) == (6, 6)
+    window = summary["measurement"]
+    assert summary["input_token_throughput_per_second"] == pytest.approx(6 / window["duration_seconds"])
+    assert summary["vllm"]["reason"] == "instance_metrics_include_unmeasured_tasks"
+    index = json.loads((output / "task_index.json").read_text())["tasks"]
+    assert [(r["instance_id"], r["start_order"], r["measured"]) for r in index] == [
+        ("A", 1, True),
+        ("B", 2, True),
+        ("C", 3, False),
+        ("D", 4, False),
+    ]
+    assert window["cutoff_at"] == index[0]["ended_at"] < index[3]["ended_at"]
+    assert index[1]["termination_reason"] == "timeout"
+    assert index[3]["termination_reason"] == "cancelled"
+    assert len((output / "requests.jsonl").read_text().splitlines()) == 5
+    if dataset == "terminalbench":
+        correctness = json.loads((output / "correctness.json").read_text())
+        assert correctness["task_ids"] == ["A", "B"]
+        assert summary["correctness"]["metadata"]["planned_trials"] == 2
+
+
+@pytest.mark.parametrize("flush_error", [False, True])
+def test_cutoff_without_refills_and_trace_flush_failure(tmp_path, monkeypatch, flush_error):
+    from unittest.mock import AsyncMock
+
+    from agentinfer.agentbench.benchkit import runner
+    from agentinfer.agentbench.benchkit.metrics.schema import EvidenceCapture
+
+    flush = AsyncMock(side_effect=RuntimeError("trace flush failed") if flush_error else None)
+    _patch_successful_run(monkeypatch, flush_trace=flush)
+    config = _run_config(tmp_path)
+    config.experiment.measure_first_tasks = 1
+    monkeypatch.setattr(runner, "load_tasks", lambda *_: [_task()])
+    snapshots = AsyncMock(return_value=EvidenceCapture("vllm", None, False, "test_end_capture", {}))
+    monkeypatch.setattr(runner, "capture_vllm_metrics", snapshots)
+
+    async def run_tasks(context, _url, results, _owner):
+        context.trace_path.touch()
+
+        async def execute(_task, _position):
+            results.append(_agent_result("session"))
+
+        await context.measurement.run(context.tasks, 1, execute)
+
+    monkeypatch.setattr(runner, "_run_tasks", run_tasks)
+    if flush_error:
+        with pytest.raises(RuntimeError, match="trace flush failed"):
+            asyncio.run(runner.run_benchmark(config))
+    else:
+        asyncio.run(runner.run_benchmark(config))
+    flush.assert_awaited_once()
+    assert snapshots.await_count == 2
+    summary = json.loads((config.experiment.result_dir / "summary.json").read_text())
+    assert summary["tasks"]["completed"] == 1
+    assert summary["lifecycle"]["status"] == ("failed" if flush_error else "completed")
+    assert "test_end_capture" in summary["vllm"]["reason"]
+
+
+def test_measure_first_rejects_insufficient_candidates_before_dispatch(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    config.experiment.measure_first_tasks = 1
+    with pytest.raises(ValueError, match="exceeds the 0 selected tasks"):
+        asyncio.run(runner.run_benchmark(config))
+    assert _manifest(tmp_path)["status"] == "failed"
+
+
+@pytest.mark.parametrize("limit, candidates, concurrency", [(1, 3, 3), (3, 3, 2)])
+def test_measurement_allows_more_slots_than_samples_or_an_exhausted_pool(limit, candidates, concurrency):
+    from dataclasses import replace
+
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    window = TaskMeasurement(limit)
+    tasks = [replace(_task(), instance_id=str(index)) for index in range(candidates)]
+    batch_started = asyncio.Event()
+
+    async def execute(_task, position):
+        if position == concurrency - 1:
+            batch_started.set()
+        await batch_started.wait()
+        if position >= limit:
+            await asyncio.Future()
+
+    asyncio.run(asyncio.wait_for(window.run(tasks, concurrency, execute), 5))
+    assert len(window.admissions) == candidates
+    assert sum(entry.measured for entry in window.admissions.values()) == limit
+    assert window.duration_seconds > 0
+
+
+def test_measurement_drains_active_tasks_after_external_timeout():
+    from dataclasses import replace
+
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    window = TaskMeasurement(2)
+    tasks = [replace(_task(), instance_id=str(index)) for index in range(4)]
+    cleaned = []
+
+    async def execute(task, _position):
+        try:
+            await asyncio.Future()
+        finally:
+            cleaned.append(task.instance_id)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(window.run(tasks, 2, execute), 0.02))
+    assert sorted(cleaned) == ["0", "1"]
+    assert window.cutoff_at is None and window.duration_seconds is None
+
+
+def test_cutoff_can_terminate_workspace_when_default_executor_is_full():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        setup_started = asyncio.Event()
+        stop = threading.Event()
+        terminated = []
+
+        def prepare():
+            loop.call_soon_threadsafe(setup_started.set)
+            terminated.append(stop.wait(timeout=3))
+
+        async def execute(_task, position):
+            if position == 0:
+                await setup_started.wait()
+            else:
+                await asyncio.to_thread(prepare)
+
+        tasks = [_task(), replace(_task(), instance_id="refill")]
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            loop.set_default_executor(workers)
+            await TaskMeasurement(1).run(tasks, 2, execute, stop.set)
+        assert terminated == [True]
+
+    asyncio.run(exercise())

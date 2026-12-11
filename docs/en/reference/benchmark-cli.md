@@ -50,6 +50,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--with-correctness` | Disabled by default | Enable official correctness checks for the selected dataset |
 | `--evaluation-config PATH` | Optional file path | SWE-bench evaluation configuration, requires `--with-correctness` |
 | `--task-num INT` | `>= 1` | `experiment.task_num` |
+| `--measure-first-tasks K` | `1 ≤ K ≤ selected tasks` | Measure the first K tasks to acquire execution slots, including workspace setup. Sets `experiment.measure_first_tasks`. |
 | `--result-dir PATH` | Directory path | `experiment.result_dir` |
 | `--max-concurrency INT` | `>= 1` | `experiment.max_concurrency` |
 | `--timeout INT` | Seconds, `>= 1` | `experiment.task_timeout_seconds` |

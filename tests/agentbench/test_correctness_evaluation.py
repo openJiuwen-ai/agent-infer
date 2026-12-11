@@ -819,3 +819,23 @@ def test_cli_delegation_and_evaluation(source, fake_harness, tmp_path, capsys):
         )
         == 0
     )
+
+
+def test_evaluation_excludes_completed_refill_task(source):
+    index = json.loads((source / "task_index.json").read_bytes())
+    index["tasks"][1]["measured"] = False
+    atomic_write_json(source / "task_index.json", index)
+    summary = json.loads((source / "summary.json").read_bytes())
+    summary["tasks"]["completed"] = 1
+    atomic_write_json(source / "summary.json", summary)
+    prepared = prepare_inputs(source)
+    assert [task["instance_id"] for task in prepared["tasks"]] == [index["tasks"][0]["instance_id"]]
+
+
+@pytest.mark.parametrize("limit,expected", [(None, "passed"), (2, "insufficient_evidence")])
+def test_compare_legacy_generation_with_optional_measurement(source, fake_harness, tmp_path, limit, expected):
+    baseline, _ = runner.evaluate(source, config(), tmp_path / "baseline")
+    update(source / "manifest.json", lambda m: m["config"]["experiment"].update(measure_first_tasks=limit))
+    candidate, _ = runner.evaluate(source, config(), tmp_path / "candidate")
+    report = compare_correctness(baseline / "correctness.json", candidate / "correctness.json")
+    assert report["status"] == expected

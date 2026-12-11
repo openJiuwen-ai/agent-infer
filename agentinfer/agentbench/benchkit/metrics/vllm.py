@@ -77,6 +77,7 @@ def aggregate_vllm_metrics(
     end_text: str | None,
     *,
     capture_reason: str | None = None,
+    includes_unmeasured_tasks: bool = False,
 ) -> VllmMetrics:
     """Compute instance-wide vLLM deltas from comparable Prometheus snapshots.
 
@@ -87,6 +88,8 @@ def aggregate_vllm_metrics(
     placeholder; otherwise the previous ``missing_metrics_snapshot`` is kept.
     """
 
+    if includes_unmeasured_tasks:
+        return _unavailable("instance_metrics_include_unmeasured_tasks")
     if not start_text or not end_text:
         if capture_reason:
             return _unavailable(f"metrics_capture_failed: {capture_reason}")

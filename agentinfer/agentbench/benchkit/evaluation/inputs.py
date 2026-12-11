@@ -57,7 +57,7 @@ def prepare_inputs(run: Path) -> dict:
             result.task_position,
         ):
             raise ValueError("task_index and task result identity/status differ")
-    selected = [row["instance_id"] for row in rows if row["outcome"] == "completed"]
+    selected = [row["instance_id"] for row in rows if row["outcome"] == "completed" and row.get("measured", True)]
     if len(selected) != summary["tasks"]["completed"]:
         raise ValueError("completed task count differs from summary")
     if not selected:
