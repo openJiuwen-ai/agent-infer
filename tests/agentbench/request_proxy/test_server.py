@@ -223,13 +223,17 @@ def test_trace_records_only_requested_routing_headers(tmp_path: Path, enabled: b
             "x-vsr-returned-model": "returned",
         }
 
+        class ChunkStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"data: {}\n\n"
+
         def upstream(request: httpx.Request):
             headers = {"Set-Cookie": "private", "X-Vsr-Secret": "private"}
             if request.headers.get(CLAUDE_SESSION_HEADER) == "routed":
                 headers.update({name.title(): value for name, value in routing.items()})
             if streaming:
                 headers["Content-Type"] = "text/event-stream"
-                return httpx.Response(200, headers=headers, stream=httpx.ByteStream(b"data: {}\n\n"))
+                return httpx.Response(200, headers=headers, stream=ChunkStream())
             return httpx.Response(200, headers=headers, json={})
 
         server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
