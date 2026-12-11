@@ -3,6 +3,23 @@
 BenchKit 将每次运行写入一个全新的结果目录。原始请求事实、服务采集、任务结果、补丁和环境证据是权威数据；
 `summary.json` 是这些事实的标准化汇总。
 
+启用 `--measure-first-tasks` 后，摘要只汇总最先启动的 K 个任务及其会话请求。
+吞吐分母为 `measurement.duration_seconds`，从首题启动计至最后一个样本结束。
+任务索引记录启动顺序、时间和是否入选。
+原始任务与请求文件保留补位记录。
+存在补位任务时，实例级 vLLM 指标在摘要中标记为不可用。
+
+启动以取得执行槽位为准，对应 `task_index.json` 中的 `admitted_at`，早于工作区或 Harbor 环境准备。
+全部 K 个样本结束后，BenchKit 等待已记录的请求写入磁盘，随即原子写入 `summary.json`。
+此时 `lifecycle.status=finalizing`，任务、请求、vLLM 和吞吐指标已冻结，整轮耗时为当时的已用时间。
+清理结束后，最终摘要补全整轮耗时、正确性和运行状态。Terminal-Bench 评分以 K 为计划分母，
+`admitted_trials` 表示已启动的样本数。分布图涵盖全部已记录的任务与请求，包含补位。
+全量与前 K 模式之间、不同 K 之间的性能对比仅报告描述性差异。
+
+成功、任务自身失败和任务超时都计入 K。全部 K 个样本结束后停止派发，取消仍在运行的补位任务，清理耗时不计入吞吐。
+Harbor 在 `tasks/<instance_id>/harbor-projects/` 标记本题使用的 Compose 项目。取消后如需额外清理，
+题目目录下的 `harbor-cleanup.json` 会列出显式回收的资源。删除容器时一并回收其匿名卷。
+
 ## 目录结构
 
 ```text

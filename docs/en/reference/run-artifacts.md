@@ -3,6 +3,24 @@
 BenchKit writes every run to a new result directory. Raw request facts, service captures, task outcomes, patches, and
 environment evidence are authoritative; `summary.json` is their normalized aggregation.
 
+With `--measure-first-tasks`, the summary includes only the first K tasks admitted and requests attributed to their
+sessions. Throughput uses `measurement.duration_seconds`, from the first admission to the last measured task
+finishing. The task index records admission order, timestamps and sample membership. Raw request and task files
+include refill work. Instance-wide vLLM metrics are unavailable when refill tasks ran.
+
+Admission (`task_index.json` field `admitted_at`) marks acquisition of an execution slot, before workspace or
+Harbor setup. At cutoff, BenchKit flushes recorded requests and atomically publishes `summary.json` with
+`lifecycle.status=finalizing`. Task, request, vLLM and throughput metrics are frozen. Run wall time at this stage
+is elapsed time so far. After cleanup, the final summary includes final wall time, correctness and lifecycle status.
+For Terminal-Bench scoring, `planned_trials` is K and `admitted_trials` counts measured tasks that started.
+Distribution figures include all recorded tasks and requests, including refills. Performance comparisons between
+different K values or between first-K and full runs report descriptive differences only.
+
+Successes, failures and task timeouts count toward K. When all K finish, the runner stops dispatching, cancels active
+refill tasks and excludes their cleanup from measured throughput. A cancelled Harbor trial records its Compose projects
+in `tasks/<instance_id>/harbor-projects/`. When additional cleanup is needed, `harbor-cleanup.json` lists the
+resources explicitly removed from those projects. Removing a container also releases its anonymous volumes.
+
 ## Directory Layout
 
 ```text

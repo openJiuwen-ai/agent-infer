@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
+from ..measurement import TaskMeasurement
 from .task_result import TaskResultArtifact
 
 _TASK_RESULT_ADAPTER = TypeAdapter(TaskResultArtifact)
@@ -49,8 +50,12 @@ class TaskIndex:
     tasks: tuple[TaskIndexRow, ...]
     failure_summary: FailureSummary
 
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+    def to_dict(self, measurement: TaskMeasurement | None = None) -> dict[str, object]:
+        data = asdict(self)
+        if measurement is not None:
+            for row in data["tasks"]:
+                row.update(asdict(measurement.admissions[row["instance_id"]]))
+        return data
 
 
 def build_task_index(run_id: str, rows: Iterable[tuple[int, TaskResultArtifact]]) -> TaskIndex:

@@ -157,6 +157,30 @@ def test_terminalbench_compare_marks_scoring_sensitive_metrics(
     assert result["metrics"]["ttft_p95_seconds"]["delta_ci"] is not None
 
 
+@pytest.mark.parametrize("limits,mixed", [((None, 2), True), ((2, 3), True), ((2, 2), False)])
+def test_compare_measurement_windows(tmp_path, limits, mixed):
+    paths = [tmp_path / "baseline", tmp_path / "candidate"]
+    for path, limit in zip(paths, limits, strict=True):
+        write_run(path)
+        if limit is not None:
+            target = path / "summary.json"
+            summary = json.loads(target.read_bytes())
+            summary["measurement"] = {
+                "first_tasks": limit,
+                "started_at": None,
+                "cutoff_at": None,
+                "duration_seconds": 1,
+            }
+            target.write_text(json.dumps(summary))
+    report = json.loads(compare(*paths, as_json=True))
+    metric = report["metrics"]["request_throughput_per_second"]
+    assert report["metadata"]["diagnostic_only"] is mixed
+    assert (metric["significant"] is None) is mixed
+    assert (metric["delta_ci"] is None) is mixed
+    assert any("Measurement windows differ" in w for w in report["warnings"]) is mixed
+    assert f"first {limits[1]} tasks" in compare(*paths)
+
+
 def test_compare_accepts_cli_metadata_in_finalized_summary(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     write_run(run_dir)
