@@ -176,18 +176,6 @@ steps:
             tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
             --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
 
-  # cpu_small is another machine, so it builds the same Dockerfile itself.
-  - label: ":docker: Build CI image (cpu)"
-    key: ci-image-cpu
-    mirror_hardwares: cpu_small
-    host_only: true
-    commands:
-      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu" || true
-      - |
-        COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
-          docker compose -f docker/docker-compose.yml build --pull agentinfer-cpu
-      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-cpu-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu"
-
   - group: ":card_index_dividers: ut"
     depends_on: ci-image-cpu
     steps:
@@ -205,14 +193,3 @@ steps:
             /opt/agentbench/harbor-venv/bin/python -m pytest -q tests/agentbench/test_terminalbench_offline.py
         timeout_in_minutes: 10
         mirror_hardwares: cpu_small
-
-  - label: ":broom: Cleanup CPU agent"
-    depends_on:
-      - unit-tests
-      - terminalbench-adapters
-    allow_dependency_failure: true
-    mirror_hardwares: cpu_small
-    host_only: true
-    timeout_in_minutes: 5
-    commands:
-      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu" || true

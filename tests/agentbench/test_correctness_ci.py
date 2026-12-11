@@ -538,7 +538,11 @@ def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config
     assert checked
 
 
-def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
+@pytest.mark.parametrize(
+    ("kind", "services", "expected_consumers"),
+    [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 7), ("cpu", ("agentinfer-cpu",), 3)],
+)
+def test_ci_images_are_built_once_and_retained_until_both_pipelines_finish(kind, services, expected_consumers):
     import runpy
     import shlex
 
@@ -570,7 +574,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
     builds = [
         job
         for job, _ in all_jobs
-        if any("build --pull agentinfer-ci" in command for command in job.get("commands", []))
+        if any(f"build --pull {services[0]}" in command for command in job.get("commands", []))
     ]
     assert len(builds) == 1
     producer = builds[0]
@@ -584,22 +588,22 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
         for plugin in job.get("plugins", []):
             for config in plugin.values():
                 service = config.get("run")
-                if service not in {"agentinfer-ci", "agentinfer-accuracy"}:
+                if service not in services:
                     continue
                 key = f"docker-compose-plugin-built-image-tag-{service}-docker/docker-compose.yml"
-                assert key in metadata, "a GPU consumer has no prebuilt image metadata"
+                assert key in metadata, "a consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
                 consumers += 1
-    assert consumers == 7  # serve smoke, MORI, functional E2E, two ready accuracy jobs, two nightly jobs
+    assert consumers == expected_consumers
     assert len(set(metadata.values())) == 1
-    cleanup = next(job for job, _ in all_jobs if job.get("key") == "cleanup-gpu-image")
+    cleanup = next(job for job, _ in all_jobs if job.get("key") == f"cleanup-{kind}-image")
     uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}
     assert set(cleanup["depends_on"]) == uploads | {producer["key"]}
     assert cleanup["allow_dependency_failure"] is True
     # A child pipeline must not remove the image while the other lane still uses it.
     for name in ("test-ready.yml", "test-nightly.yml"):
         for job, _ in jobs(pipelines[name]["steps"]):
-            assert not any("docker rmi" in command and "-gpu" in command for command in job.get("commands", []))
+            assert not any("docker rmi" in command and f"-{kind}" in command for command in job.get("commands", []))
 
 
 def test_ci_test_jobs_use_container_workspaces():

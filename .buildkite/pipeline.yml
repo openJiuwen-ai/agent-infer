@@ -29,6 +29,19 @@ steps:
       - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-ci-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
       - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-accuracy-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
 
+  # The CPU queue runs on a separate Docker daemon. Share its image across both lanes.
+  - label: ":docker: Build CI image (cpu)"
+    key: ci-image-cpu
+    if: build.pull_request.labels includes "ready" || build.env("NIGHTLY") == "1"
+    agents:
+      queue: L20-cpu-small
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu" || true
+      - |
+        COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
+          docker compose -f docker/docker-compose.yml build --pull agentinfer-cpu
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-cpu-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu"
+
   - label: ":pipeline: Upload ready pipeline"
     key: upload-ready-pipeline
     if: build.pull_request.labels includes "ready"
@@ -44,7 +57,7 @@ steps:
       queue: L20-cpu-small
 
   # Upload dependencies include their dynamically uploaded jobs. Keep the shared
-  # image until ready and nightly consumers finish, including after test failures.
+  # images until ready and nightly consumers finish, including after test failures.
   - label: ":broom: Cleanup GPU image"
     key: cleanup-gpu-image
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
@@ -58,3 +71,17 @@ steps:
     timeout_in_minutes: 5
     commands:
       - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu" || true
+
+  - label: ":broom: Cleanup CPU image"
+    key: cleanup-cpu-image
+    if: build.pull_request.labels includes "ready" || build.env("NIGHTLY") == "1"
+    depends_on:
+      - ci-image-cpu
+      - upload-ready-pipeline
+      - upload-nightly-pipeline
+    allow_dependency_failure: true
+    agents:
+      queue: L20-cpu-small
+    timeout_in_minutes: 5
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu" || true

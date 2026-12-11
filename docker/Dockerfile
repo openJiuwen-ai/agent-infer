@@ -62,7 +62,7 @@ RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; pri
 RUN pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' \
       datasets 'pyarrow>=14.0.1' matplotlib 'psutil>=6' zstandard \
-      pytest pytest-timeout pytest-html pytest-xdist \
+      pytest 'pytest-cov>=4.0' pytest-timeout pytest-html pytest-xdist \
       'setuptools>=68,<85' wheel \
  && pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' --force-reinstall
