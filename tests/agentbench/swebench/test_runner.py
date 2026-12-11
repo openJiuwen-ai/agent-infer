@@ -145,9 +145,16 @@ class Harness:
 class Batch:
     """Run a container batch against an in-memory table of container owners."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, output_dir: Path, tasks: tuple[Task, ...]) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        output_dir: Path,
+        tasks: tuple[Task, ...],
+        *,
+        engine: dict[str, str] | None = None,
+    ) -> None:
         self.context = context("arm64", output_dir, tasks)
-        self.containers: dict[str, str] = {}
+        self.containers = engine if engine is not None else {}
         self.cleaned: list[str] = []
         self.stop_error: Exception | None = None
         self.task = Harness(monkeypatch, output_dir)
@@ -230,6 +237,33 @@ def test_timeout_during_dsh_keeps_the_collected_patch(tmp_path, monkeypatch):
     assert harness.captured[0]["deadline"] > 0
     assert 0 < files["container"]["inspect"]["timeout"] <= 10
     assert harness.stopped == [10]
+
+
+def test_exhausted_log_copy_keeps_the_exported_patch(tmp_path, monkeypatch):
+    harness = Harness(monkeypatch, tmp_path)
+    harness.lineage = None
+    clock, observed = [0.0], {}
+
+    def copy_home(_runtime, artifact_dir, *, timeout):
+        observed["timeout"] = timeout
+        observed["patch"] = (Path(artifact_dir) / "model.patch").read_bytes()
+        # The copy consumes the whole cleanup budget (10s in this context).
+        clock[0] += 11
+
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runner.dsh, "copy_home", copy_home)
+
+    result, files = harness.run_task()
+
+    assert observed["patch"] == PATCH.data
+    assert observed["timeout"] > 0
+    assert (result.outcome, result.termination_reason, result.has_patch) == (
+        AgentRunOutcome.FAILED,
+        TerminationReason.HARNESS_ERROR,
+        True,
+    )
+    assert (files["status"]["patch"], files["status"]["patch_bytes"]) == ("exported", len(PATCH.data))
+    assert (files["result"]["has_patch"], files["result"]["patch_bytes"]) == (True, len(PATCH.data))
 
 
 @pytest.mark.parametrize("plan_mode", [False, True])
@@ -504,13 +538,22 @@ def test_stop_timeout_keeps_the_result_and_other_tasks(tmp_path, monkeypatch):
 
 def test_cleanup_only_removes_containers_of_its_own_run(tmp_path, monkeypatch):
     """Two CI jobs can share one Docker engine and one visible result path."""
-    batch = Batch(monkeypatch, tmp_path, tasks=(FIRST,))
-    batch.containers["another-job"] = "other-run-id"
+    engine: dict[str, str] = {}
+    first = Batch(monkeypatch, tmp_path, tasks=(FIRST,), engine=engine)
+    second = Batch(monkeypatch, tmp_path, tasks=(FIRST,), engine=engine)
+    identifiers = iter(uuid.UUID(int=index) for index in range(100, 110))
+    monkeypatch.setattr(runner.uuid, "uuid4", lambda: next(identifiers))
 
-    batch.run()
+    first.run()
+    first_run = first.evidence("swebench-images.json")["run_id"]
 
-    assert "another-job" in batch.containers
-    assert batch.cleaned == [batch.evidence("swebench-images.json")["run_id"]]
+    second.run()
+    second_run = second.evidence("swebench-images.json")["run_id"]
+
+    assert first_run != second_run
+    engine["second-job"] = second_run
+    assert first.cleanup(first_run) == []
+    assert engine["second-job"] == second_run
 
 
 @pytest.mark.parametrize("fault", ["missing", "contradictory"])

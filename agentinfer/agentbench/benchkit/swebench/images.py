@@ -241,17 +241,26 @@ def ensure_image(
         raise RuntimeError(f"image preparation cancelled: {plan.image}")
     with tempfile.TemporaryDirectory(prefix="agentbench-docker-") as config_dir:
         environment = None
-        if username_env or password_env:
-            _seed_docker_engine(Path(config_dir), deadline=deadline)
-            registry_login(
-                username_env, password_env, docker_config=Path(config_dir), timeout=remaining_timeout(deadline, 60)
-            )
-            environment = {**os.environ, "DOCKER_CONFIG": config_dir}
         sources = [*mirrors, None] if mirrors else [None]
         errors = []
         for mirror in sources:
             if stop_event is not None and stop_event.is_set():
                 raise RuntimeError(f"image preparation cancelled: {plan.image}")
+            if mirror is None and (username_env or password_env) and environment is None:
+                # Hub credentials are only needed for the Hub fallback. A
+                # broken login must not decide whether configured mirrors work.
+                try:
+                    _seed_docker_engine(Path(config_dir), deadline=deadline)
+                    registry_login(
+                        username_env,
+                        password_env,
+                        docker_config=Path(config_dir),
+                        timeout=remaining_timeout(deadline, 60),
+                    )
+                except Exception as exc:
+                    errors.append(f"{plan.image}: {type(exc).__name__}: {exc}")
+                    break
+                environment = {**os.environ, "DOCKER_CONFIG": config_dir}
             reference = f"{mirror}/{plan.image}" if mirror else plan.image
             pull_timeout = remaining_timeout(deadline, timeout)
             logger.info("pulling %s (%s)", reference, plan.platform)

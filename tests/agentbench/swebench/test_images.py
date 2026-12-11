@@ -75,27 +75,66 @@ def test_preflight_reports_the_shared_arch_and_rejects_mismatches(tmp_path, monk
             images.check_container_preflight(_preflight(path, monkeypatch, **change))
 
 
-def test_ensure_image_shares_the_task_budget_and_uses_one_config(monkeypatch):
+def test_ensure_image_shares_the_task_budget_across_sources(monkeypatch):
     plan = images.plan_images([task()], arch="arm64")[0]
-    clock, calls, environments = [0.0], [], []
+    clock, calls = [0.0], []
     monkeypatch.setattr(images.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(images, "local_image", lambda image, **kwargs: False)
 
     def run(arguments, *, timeout, environment=None, **kwargs):
         calls.append((arguments[1], timeout))
-        environments.append(environment)
         clock[0] += 1
-        failed = arguments[1] == "image" or "first/" in arguments[-1]
+        failed = "first/" in arguments[-1]
         return SimpleNamespace(returncode=int(failed), stdout="", stderr="")
 
     monkeypatch.setattr(images, "_run", run)
     monkeypatch.setattr(images, "_run_cancellable", run)
-    monkeypatch.setattr(images, "_seed_docker_engine", lambda *a, **k: None)
-    monkeypatch.setattr(images, "registry_login", lambda *a, **k: calls.append(("login", 0)))
+    monkeypatch.setattr(images, "registry_login", lambda *a, **k: pytest.fail("a mirror must not need Hub login"))
     images.ensure_image(plan, mirrors=["first", "second"], username_env="USER", password_env="PASSWORD", deadline=5)
 
-    assert calls == [("login", 0), ("pull", 5), ("pull", 4), ("tag", 3)]
-    assert all(environment and environment["DOCKER_CONFIG"] for environment in environments)
+    assert calls == [("pull", 5), ("pull", 4), ("tag", 3)]
+
+
+def test_working_mirror_does_not_need_the_hub_login(monkeypatch):
+    plan = images.plan_images([task()], arch="arm64")[0]
+    calls = []
+    monkeypatch.setattr(images, "local_image", lambda image, **kwargs: False)
+
+    def run(arguments, *, timeout=30.0, environment=None, **kwargs):
+        calls.append(arguments[1])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def login(*_args, **_kwargs):
+        raise RuntimeError("docker login failed")
+
+    monkeypatch.setattr(images, "_run", run)
+    monkeypatch.setattr(images, "_run_cancellable", run)
+    monkeypatch.setattr(images, "registry_login", login)
+
+    images.ensure_image(plan, mirrors=["mirror"], username_env="USER", password_env="PASSWORD")
+
+    assert calls == ["pull", "tag"]
+
+
+def test_hub_login_is_deferred_until_the_fallback(monkeypatch):
+    plan = images.plan_images([task()], arch="arm64")[0]
+    seen = []
+    monkeypatch.setattr(images, "local_image", lambda image, **kwargs: False)
+
+    def run(arguments, *, timeout=30.0, environment=None, **kwargs):
+        seen.append((arguments[1], environment))
+        failed = arguments[1] == "pull" and "mirror/" in arguments[-1]
+        return SimpleNamespace(returncode=int(failed), stdout="", stderr="")
+
+    monkeypatch.setattr(images, "_seed_docker_engine", lambda *a, **k: None)
+    monkeypatch.setattr(images, "_run", run)
+    monkeypatch.setattr(images, "_run_cancellable", run)
+    monkeypatch.setattr(images, "registry_login", lambda *a, **k: seen.append(("login", None)))
+
+    images.ensure_image(plan, mirrors=["mirror"], username_env="USER", password_env="PASSWORD")
+
+    assert [call[0] for call in seen] == ["pull", "login", "pull"]
+    assert [environment is not None for _call, environment in seen] == [False, False, True]
 
 
 def test_image_check_accepts_the_batch_cancellation_signal(monkeypatch):

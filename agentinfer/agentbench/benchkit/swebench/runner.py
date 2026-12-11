@@ -410,49 +410,57 @@ def _run_task(
             deadline=task_deadline,
         )
         remaining = remaining_timeout(task_deadline)
+        cleanup_deadline: float | None = None
         try:
-            executed = dsh.run(
-                runtime,
-                artifact_dir=output_dir,
-                profile=profile,
-                session_id=session_id,
-                timeout=remaining,
-                workdir=config.agent.container.workdir,
-            )
-        except ContainerTimeout:
-            # The container is still alive here. Capture the work done so far
-            # before the finally block removes it, matching the local DSH
-            # runner's timeout behavior.
-            timed_out = True
-        finally:
-            # One cleanup deadline covers transcript copy, decoding and patch
-            # export once the agent process has ended.
+            try:
+                executed = dsh.run(
+                    runtime,
+                    artifact_dir=output_dir,
+                    profile=profile,
+                    session_id=session_id,
+                    timeout=remaining,
+                    workdir=config.agent.container.workdir,
+                )
+            except ContainerTimeout:
+                # The container is still alive here. Capture the work done so far
+                # before the finally block removes it, matching the local DSH
+                # runner's timeout behavior.
+                timed_out = True
+            # One cleanup deadline covers patch export, transcript copy and
+            # decoding once the agent process has ended.
             cleanup_deadline = time.monotonic() + config.experiment.cleanup_timeout_seconds
-            dsh.copy_home(
+            if executed is not None and dsh.deadline_triggered(executed):
+                # The in-container supervisor reports the deadline explicitly;
+                # exit code 137 alone is also produced by an early SIGKILL.
+                timed_out = True
+            # Export the patch before spending the same budget on transcripts:
+            # a slow log copy must not discard work already written in the
+            # container.
+            collected = patch.capture(
                 runtime,
-                output_dir,
-                timeout=cleanup_deadline - time.monotonic(),
+                base=base_commit,
+                workdir=config.agent.container.workdir,
+                deadline=cleanup_deadline,
             )
-        if executed is not None and dsh.deadline_triggered(executed):
-            # The in-container supervisor reports the deadline explicitly;
-            # exit code 137 alone is also produced by an early SIGKILL.
-            timed_out = True
-        collected = patch.capture(
-            runtime,
-            base=base_commit,
-            workdir=config.agent.container.workdir,
-            deadline=cleanup_deadline,
-        )
-        (output_dir / "model.patch").write_bytes(collected.data)
-        atomic_write_json(
-            output_dir / "patch.json",
-            {
-                "bytes": collected.bytes,
-                "sha256": collected.sha256,
-                "files": list(collected.files),
-                "warnings": list(collected.warnings),
-            },
-        )
+            (output_dir / "model.patch").write_bytes(collected.data)
+            atomic_write_json(
+                output_dir / "patch.json",
+                {
+                    "bytes": collected.bytes,
+                    "sha256": collected.sha256,
+                    "files": list(collected.files),
+                    "warnings": list(collected.warnings),
+                },
+            )
+        finally:
+            # Transcripts are evidence, never the task result: copy them with
+            # whatever cleanup budget remains after the patch is safe on disk.
+            copy_budget = (
+                config.experiment.cleanup_timeout_seconds
+                if cleanup_deadline is None
+                else cleanup_deadline - time.monotonic()
+            )
+            dsh.copy_home(runtime, output_dir, timeout=copy_budget)
         lineage = dsh.read_lineage(output_dir)
         reason: TerminationReason | None
         if timed_out:
