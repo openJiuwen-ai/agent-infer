@@ -479,6 +479,46 @@ def test_dsh_root_session_can_differ_from_the_task_id(tmp_path):
     assert (reason, failure) == (None, None)
 
 
+def test_classification_writes_the_root_transcript(tmp_path):
+    root, child = "session-root", "session-child"
+    sessions = tmp_path / "dsh-home-container" / "sessions" / "--testbed--"
+    root_dir = sessions / root
+    root_dir.mkdir(parents=True)
+    (root_dir / "session.jsonl").write_text(
+        json.dumps({"type": "session", "id": root, "delegationDepth": 0}) + "\n" + COMPLETE
+    )
+    child_dir = sessions / child
+    child_dir.mkdir(parents=True)
+    (child_dir / "session.jsonl").write_text(
+        json.dumps({"type": "session", "id": child, "parentSession": root})
+        + "\n"
+        + json.dumps({"type": "tool/call", "data": {"name": "child-only"}})
+        + "\n"
+    )
+    stdout = json.dumps({"type": "session", "sessionId": root}) + "\n" + COMPLETE
+    lineage = {
+        "task_id": root,
+        "sessions": [
+            {"session_id": root, "agent_role": "lead"},
+            {"session_id": child, "agent_role": "subagent", "parent_program_id": root},
+        ],
+        "auto_plan_approvals": 0,
+    }
+
+    reason, failure = runner._classify_execution(
+        ExecResult(0, stdout, ""),
+        lineage,
+        SimpleNamespace(enforce_plan_mode=False),
+        tmp_path,
+        session_id=root,
+    )
+
+    assert (reason, failure) == (None, None)
+    text = (tmp_path / "transcript.jsonl").read_text()
+    assert root in text
+    assert "child-only" not in text
+
+
 @pytest.mark.parametrize(
     ("approvals", "expected"),
     [

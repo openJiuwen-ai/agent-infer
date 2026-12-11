@@ -153,6 +153,7 @@ def registry_login(
     registry: str = "docker.io",
     docker_config: Path | None = None,
     timeout: float = 60.0,
+    stop_event: threading.Event | None = None,
 ) -> None:
     """Log in with credentials from the environment into a temporary Docker config."""
 
@@ -168,17 +169,44 @@ def registry_login(
     if docker_config is not None:
         docker_config.mkdir(parents=True, exist_ok=True)
         environment["DOCKER_CONFIG"] = str(docker_config)
-    result = subprocess.run(
+    process = subprocess.Popen(
         ["docker", "login", "--username", username, "--password-stdin", registry],
-        input=password,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         env=environment,
-        check=False,
     )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()
+    deadline = time.monotonic() + timeout
+    try:
+        assert process.stdin is not None
+        try:
+            process.stdin.write(password)
+        except OSError:
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        while process.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                process.kill()
+                process.wait()
+                raise RuntimeError(f"docker login to {registry} cancelled")
+            if time.monotonic() >= deadline:
+                process.kill()
+                process.wait()
+                raise RuntimeError(f"docker login to {registry} timed out after {timeout}s")
+            time.sleep(0.05)
+        stdout = process.stdout.read() if process.stdout is not None else ""
+        stderr = process.stderr.read() if process.stderr is not None else ""
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+    if process.returncode != 0:
+        detail = (stderr or stdout).strip()
         raise RuntimeError(f"docker login to {registry} failed: {detail[-300:]}")
 
 
@@ -256,11 +284,17 @@ def ensure_image(
                         password_env,
                         docker_config=Path(config_dir),
                         timeout=remaining_timeout(deadline, 60),
+                        stop_event=stop_event,
                     )
                 except Exception as exc:
+                    if stop_event is not None and stop_event.is_set():
+                        raise RuntimeError(f"image preparation cancelled: {plan.image}") from exc
                     errors.append(f"{plan.image}: {type(exc).__name__}: {exc}")
                     break
                 environment = {**os.environ, "DOCKER_CONFIG": config_dir}
+                if stop_event is not None and stop_event.is_set():
+                    # The login may have completed after cancellation arrived.
+                    raise RuntimeError(f"image preparation cancelled: {plan.image}")
             reference = f"{mirror}/{plan.image}" if mirror else plan.image
             pull_timeout = remaining_timeout(deadline, timeout)
             logger.info("pulling %s (%s)", reference, plan.platform)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -135,6 +136,82 @@ def test_hub_login_is_deferred_until_the_fallback(monkeypatch):
 
     assert [call[0] for call in seen] == ["pull", "login", "pull"]
     assert [environment is not None for _call, environment in seen] == [False, False, True]
+
+
+def test_registry_login_stops_when_the_batch_is_cancelled(monkeypatch):
+    monkeypatch.setenv("REGISTRY_USER", "user")
+    monkeypatch.setenv("REGISTRY_PASSWORD", "secret")
+    processes = []
+
+    class FakeLogin:
+        def __init__(self, *_args, **_kwargs):
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO()
+            self.stderr = io.StringIO()
+            self.returncode = None
+            self.killed = False
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def popen(*_args, **_kwargs):
+        process = FakeLogin()
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(images.subprocess, "Popen", popen)
+    stop_event = threading.Event()
+    stop_event.set()
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        images.registry_login("REGISTRY_USER", "REGISTRY_PASSWORD", stop_event=stop_event)
+
+    assert processes[0].killed
+
+
+def test_cancel_during_login_stops_before_the_hub_pull(monkeypatch):
+    plan = images.plan_images([task()], arch="arm64")[0]
+    stop_event = threading.Event()
+    logged_in = threading.Event()
+    pulls, errors = [], []
+    monkeypatch.setattr(images, "local_image", lambda image, **kwargs: False)
+    monkeypatch.setattr(images, "_seed_docker_engine", lambda *a, **k: None)
+
+    def login(*_args, **_kwargs):
+        logged_in.set()
+        assert stop_event.wait(10)
+        raise RuntimeError("docker login cancelled")
+
+    def run(arguments, *, timeout=30.0, environment=None, **kwargs):
+        pulls.append(arguments)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(images, "registry_login", login)
+    monkeypatch.setattr(images, "_run", run)
+    monkeypatch.setattr(images, "_run_cancellable", run)
+
+    def target():
+        try:
+            images.ensure_image(plan, username_env="USER", password_env="PASSWORD", stop_event=stop_event)
+        except Exception as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target=target)
+    worker.start()
+    assert logged_in.wait(10)
+    stop_event.set()
+    worker.join(10)
+
+    assert not worker.is_alive()
+    assert pulls == []
+    assert any("cancelled" in error for error in errors)
 
 
 def test_image_check_accepts_the_batch_cancellation_signal(monkeypatch):

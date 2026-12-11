@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import logging
@@ -18,6 +19,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ...agents.contracts import AgentRunOutcome, AgentRunResult, TerminationReason
+from ...agents.dsh.runner import _write_events
 from ...agents.dsh.transcript import (
     DshStuckDetector,
     DshTranscriptNormalizer,
@@ -217,6 +219,39 @@ def _classify_exit(returncode: int, stderr: bytes, events: list[dict]) -> Termin
     return DshStuckDetector().detect(DshTranscriptNormalizer().normalize(events)) or TerminationReason.INTERRUPTED
 
 
+def _write_transcript(artifact_dir: Path, events: list[dict], deadline: float | None) -> None:
+    """Persist the selected root session at the standard artifact path."""
+
+    path = artifact_dir / "transcript.jsonl"
+    temporary = path.with_suffix(".tmp")
+    try:
+        _write_events(temporary, events, float("inf") if deadline is None else deadline)
+        temporary.replace(path)
+    except (OSError, TimeoutError) as exc:
+        # The transcript is an artifact convention; it never changes the task
+        # classification once the patch is already on disk.
+        logger.warning("unable to write %s: %s", path, exc)
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+
+
+def _record_transcript(artifact_dir: Path, executed, *, deadline: float | None) -> None:
+    """Best-effort root transcript for paths that skip classification."""
+
+    if executed is None:
+        return
+    try:
+        events, _headers = _session_snapshot(
+            artifact_dir,
+            executed.stdout,
+            allow_partial=True,
+            deadline=deadline,
+        )
+    except (OSError, ValueError, TimeoutError):
+        return
+    _write_transcript(artifact_dir, events, deadline)
+
+
 def _classify_execution(
     executed,
     lineage: dict | None,
@@ -244,6 +279,7 @@ def _classify_execution(
         # Missing or contradictory session evidence is a harness failure, not
         # a completed task. The exported patch is still retained.
         return TerminationReason.HARNESS_ERROR, None
+    _write_transcript(artifact_dir, events, deadline)
     reason = _classify_exit(executed.returncode, executed.stderr.encode(), events)
     if lineage is None:
         # Both single and plan-subagent runs need the bridge lineage: without
@@ -466,6 +502,7 @@ def _run_task(
         if timed_out:
             reason = TerminationReason.TIMEOUT
             failure = None
+            _record_transcript(output_dir, executed, deadline=cleanup_deadline)
         else:
             reason, failure = _classify_execution(
                 executed,
