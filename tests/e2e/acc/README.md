@@ -134,6 +134,14 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
+The CPU UT coverage job runs when `NIGHTLY=1`. Its log shows coverage and missing lines, and Buildkite
+stores the compressed XML report as `test-results/nightly-ut/coverage.xml.gz`.
+
+Buildkite Output shows benchmark task progress, run summaries and accuracy scores. On failure,
+the job prints short excerpts from the latest vLLM, proxy and worker or scoring logs that match
+its artifact patterns. The exit upload keeps the complete reports and diagnostic files available
+at their workspace-relative paths.
+
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
 both pipelines run in the same build; execution order follows their dependencies and agent availability.

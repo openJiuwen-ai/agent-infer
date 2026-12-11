@@ -9,6 +9,9 @@ unset BUILDKITE_AGENT_ACCESS_TOKEN
 upload_test_artifacts() {
   status=$?
   trap - EXIT
+  if [ "$status" -ne 0 ]; then
+    python3 -m tests.e2e.helpers.ci_output || true
+  fi
   paths=$(printf '%s\n' "${AGENTINFER_CI_ARTIFACT_PATHS:?}" | paste -sd ';' -)
   if ! BUILDKITE_AGENT_ACCESS_TOKEN="$artifact_token" \
     buildkite-agent artifact upload --upload-skip-symlinks "$paths"; then
