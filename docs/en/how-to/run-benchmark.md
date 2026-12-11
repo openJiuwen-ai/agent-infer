@@ -46,6 +46,62 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+## Run SWE-bench in the Official Instance Container
+
+Set `agent.sandbox: container` to run DSH inside the official per-instance image instead of a host
+workspace. The host starts one container per task, injects Node and DSH, runs DSH in `/testbed`, and
+collects the staged diff as the model patch. The image already contains the repository and its conda
+environment, so the agent does not spend turns bootstrapping Python or dependencies.
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm install root, not only the dsh package
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+Notes:
+
+- Docker must be able to see `swebench/sweb.eval.<arch>.<instance>:latest`. Configure
+  `agent.container.registry.mirrors`, `username_env`, and `password_env` to use a mirror or Docker Hub
+  credentials; credentials are used from a throwaway Docker config.
+- `network: host` is required because DSH reaches the loopback Request Proxy. With host networking,
+  code in the task can also reach any other service the host exposes on a loopback address; enable
+  container mode only where that boundary is acceptable.
+- The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
+  and provide a matching x86_64 Node. There is no automatic architecture fallback.
+- Container mode fixes the first `task_num` selected IDs (all IDs when unset). Each must occur
+  exactly once in the dataset index. An empty selection fails before execution.
+- Batch image preparation precedes task execution and counts toward `run_timeout_seconds` when set.
+  Each worker shares `task_timeout_seconds` across its image check, launch lock, startup, baseline
+  verification, Node/DSH setup and execution. A shorter startup timeout is a setup failure.
+  Evidence collection and container removal each have a separate `cleanup_timeout_seconds` budget.
+- Check `evidence/swebench-cleanup.json` after the workers exit. It records removal errors in
+  `errors` and missing or inconsistent task results in `worker_errors` by instance ID. An incomplete
+  batch exits with an error and retains the results of other workers.
+- Both scoring commands check the dataset base against the verified instance in `container.json`.
+  The bytes of `model.patch` must match the length and SHA-256 in both `container.json` and
+  `dsh-run-status.json`. Regenerate older container runs that lack this evidence.
+- Both commands infer the scoring architecture from the recorded generation settings and image
+  evidence for the graded tasks. Resolve conflicting evidence or explicitly set `arch` in the
+  evaluation YAML. AgentBench adapts the SWE-bench 4.1.0 entrypoint to use the selected architecture.
+- Local workspace mode remains the default (`sandbox: local`).
+- Inside the container, DSH runs unconfined (`danger-full-access`): the disposable container is the
+  isolation boundary, while the official images usually lack a bubblewrap/Landlock backend and headless
+  mode has no approval channel. The image's `testbed` conda environment is prepended to `PATH`, so
+  `python` and `pytest` use the preinstalled environment.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0

@@ -249,6 +249,143 @@ def test_inconsistent_source_rejected(source, change):
         prepare_inputs(source)
 
 
+def _container_run(source: Path) -> None:
+    update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
+    for iid in ("astropy__astropy-0", "astropy__astropy-1"):
+        task = source / "tasks" / iid
+        patch = (task / "model.patch").read_bytes()
+        # Scoring requires both receipts to name the session recorded in result.json.
+        session_id = json.loads((task / "result.json").read_bytes())["session_id"]
+        atomic_write_json(
+            task / "container.json",
+            {
+                "session_id": session_id,
+                "task_base_commit": "abc",
+                "base_commit": "e" * 40,
+                "exit_code": 0,
+                "timed_out": False,
+                "base_commit_verified": True,
+                "arch": "x86_64",
+                "image": f"swebench/sweb.eval.x86_64.{iid.replace('__', '_1776_')}:latest",
+                "patch": {"sha256": digest(patch), "bytes": len(patch)},
+            },
+        )
+        atomic_write_json(
+            task / "dsh-run-status.json",
+            {
+                "session_id": session_id,
+                "exit_code": 0,
+                "timed_out": False,
+                "patch": "exported" if patch else "no_changes",
+                "patch_sha256": digest(patch),
+                "patch_bytes": len(patch),
+            },
+        )
+        atomic_write_json(task / "patch.json", {"sha256": digest(patch), "bytes": len(patch)})
+
+
+@pytest.mark.parametrize("command", ["run", "evaluate"])
+def test_only_explicit_evaluation_arch_can_override_conflicting_image(source, fake_harness, monkeypatch, command):
+    from agentinfer.agentbench.benchkit import runner as benchmark_runner
+
+    _container_run(source)
+    # Both tasks claim ARM but were generated using x86 images.
+    for iid in fake_harness:
+        update(source / "tasks" / iid / "container.json", lambda d: d.update(arch="arm64"))
+    override = source / "evaluation.yaml"
+    override.write_text(config().model_copy(update={"arch": "x86_64"}).model_dump_json())
+    if command == "run":
+        monkeypatch.setattr(benchmark_runner, "run_benchmark", AsyncMock(return_value=source))
+        args = ["run", "--with-correctness"]
+        flag = "--evaluation-config"
+    else:
+        args = ["evaluate", "--result-path", str(source)]
+        flag = "--config"
+
+    assert main(args) == 1
+    assert not (source / "evaluations").exists()
+    assert main([*args, flag, str(override)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("filename", "change"),
+    [
+        ("container.json", {"exit_code": 1}),
+        ("dsh-run-status.json", {"timed_out": True}),
+        ("result.json", {"termination_reason": "harness_error"}),
+    ],
+)
+def test_container_execution_evidence_must_confirm_completed_task(source, filename, change):
+    _container_run(source)
+    update(source / "tasks" / "astropy__astropy-0" / filename, lambda d: d.update(change))
+
+    with pytest.raises(ValueError, match="conflicts with completed task"):
+        prepare_inputs(source)
+
+
+@pytest.mark.parametrize("fault", ["same_length", "wrong_image", "missing_status", "another_session"])
+def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing(source, fault):
+    _container_run(source)
+    task = source / "tasks" / "astropy__astropy-0"
+    if fault == "same_length":
+        path = task / "model.patch"
+        path.write_bytes(path.read_bytes().replace(b"quoted", b"edited"))
+    elif fault == "wrong_image":
+        update(task / "container.json", lambda d: d.update(image="swebench/sweb.eval.x86_64.other:latest"))
+    elif fault == "missing_status":
+        (task / "dsh-run-status.json").unlink()
+    else:
+        # Restore one whole receipt group of another run of this instance. Its
+        # patch has the same length and every digest in the group agrees.
+        other = source / "tasks" / "astropy__astropy-1"
+        for name in ("model.patch", "patch.json", "container.json", "dsh-run-status.json"):
+            (task / name).write_bytes((other / name).read_bytes())
+
+    with pytest.raises(ValueError, match="container (patch|image|evidence)"):
+        runner.evaluate(source, config())
+    assert not (source / "evaluations").exists()
+
+
+def test_container_evaluation_freezes_verified_bytes_including_empty_patch(source, fake_harness):
+    task = source / "tasks" / "astropy__astropy-1"
+    (task / "model.patch").write_bytes(b"")
+    update(task / "result.json", lambda d: d.update(has_patch=False, patch_bytes=0))
+    _container_run(source)
+
+    output, code = runner.evaluate(source, config())
+
+    assert code == 0
+    _, manifest, results = load_evaluation(output / "correctness.json")
+    assert results["astropy__astropy-0"]["status"] == "resolved"
+    assert results["astropy__astropy-1"]["status"] == "empty_patch"
+    for iid in results:
+        for name in ("container.json", "dsh-run-status.json", "patch.json"):
+            relative = f"tasks/{iid}/{name}"
+            assert manifest["source_hashes"][relative] == digest((source / relative).read_bytes())
+
+
+@pytest.mark.parametrize("change", [None, "missing_base", "missing_head", "mismatch", "unverified"])
+def test_container_base_evidence_is_required_and_verified(source, change):
+    if change is None:
+        update(source / "manifest.json", lambda d: d["config"]["agent"].update(sandbox="container"))
+        message = "container evidence is missing"
+    else:
+        _container_run(source)
+        path = source / "tasks" / "astropy__astropy-0" / "container.json"
+        if change == "missing_base":
+            update(path, lambda d: d.pop("task_base_commit"))
+        elif change == "missing_head":
+            update(path, lambda d: d.pop("base_commit"))
+        elif change == "mismatch":
+            update(path, lambda d: d.update(task_base_commit="def"))
+        else:
+            update(path, lambda d: d.update(base_commit_verified=False))
+        message = "container base commit"
+
+    with pytest.raises(ValueError, match=message):
+        prepare_inputs(source)
+
+
 @pytest.mark.parametrize("fault", ["missing", "invalid_utf8"])
 def test_invalid_patch_is_error_and_does_not_shrink_total(source, fake_harness, fault):
     task = source / "tasks/astropy__astropy-0"
@@ -680,6 +817,23 @@ def test_cli_evaluation_without_config_uses_current_python(source, fake_harness,
     assert seen[0].max_workers == 2
 
 
+def test_cli_historical_local_evaluation_uses_x86_64_on_arm64(source, fake_harness, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(runner.platform, "machine", lambda: "aarch64")
+    seen = []
+    probe = runner.harness_identity
+
+    def capture(config, *args):
+        seen.append(config)
+        return probe(config, *args)
+
+    monkeypatch.setattr(runner, "harness_identity", capture)
+    output = tmp_path / "historical-local"
+
+    assert main(["evaluate", "--result-path", str(source), "--output-dir", str(output)]) == 0
+    assert seen[0].arch == "x86_64"
+    assert runner._resolve_arch(seen[0]) == "x86_64"
+
+
 @pytest.mark.parametrize("outcome", ["unresolved", "report_error", "no_completed"])
 def test_run_with_correctness_preserves_source_and_completed_scope(
     source, fake_harness, monkeypatch, capsys, caplog, outcome
@@ -760,6 +914,17 @@ def test_image_identity_capture_batches_verified_scale_and_deduplicates_aliases(
     assert calls[0][1]["timeout"] == 30
     assert result["task-499"]["id"] == "sha256:499"
     assert result["task-0"] == result["same-image"]
+
+
+def test_generation_identity_normalizes_local_and_keeps_container_distinct():
+    from agentinfer.agentbench.benchkit.evaluation.compare import _normalized_generation
+
+    old = {"generation": {"agent": {"type": "dsh"}}}
+    new = {"generation": {"agent": {"type": "dsh", "sandbox": "local", "container": {"arch": None}}}}
+    container = {"generation": {"agent": {"type": "dsh", "sandbox": "container", "container": {"arch": "x86_64"}}}}
+
+    assert _normalized_generation(old) == _normalized_generation(new)
+    assert _normalized_generation(old) != _normalized_generation(container)
 
 
 def test_image_identity_capture_keeps_partial_results_without_position_assumptions(monkeypatch):

@@ -44,6 +44,55 @@ vllm bench serve --agentinfer prepare swebench \
 
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 
+## 在官方 instance 容器内运行 SWE-bench
+
+设置 `agent.sandbox: container` 后，DSH 不再使用宿主工作区，而是在官方 per-instance 镜像内运行。
+宿主只负责：为每个任务启动一个容器、注入 Node 和 DSH、在 `/testbed` 内运行 DSH、收集 staged diff
+作为 model patch。镜像已包含仓库和 conda 环境，agent 不需要花轮次安装 Python 或依赖。
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm 安装根，而不是只给 dsh 包目录
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+说明：
+
+- Docker 必须能获取 `swebench/sweb.eval.<arch>.<instance>:latest`。可用
+  `agent.container.registry.mirrors`、`username_env`、`password_env` 配置 mirror 或 Docker Hub 凭据；
+  凭据只写入临时 Docker config。
+- 必须使用 `network: host`，DSH 才能访问宿主 loopback 上的 Request Proxy。启用 host 网络后，
+  任务内代码也能访问宿主机 loopback 上监听的其他服务；请仅在可接受该网络边界的场景启用容器模式。
+- 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
+  x86_64 Node。不做自动架构回退。
+- 容器模式先固定选择列表中的前 `task_num` 个实例，未设置时取全部。列表为空、选中实例缺失或
+  在数据集索引中重复时，批次在执行前报错。
+- 批量准备镜像发生在单任务启动之前，受已配置的 `run_timeout_seconds` 约束。每个 worker 的镜像
+  复查、等待启动锁、启动容器、基线核验、Node/DSH 注入和执行共享 `task_timeout_seconds`。
+  若更短的启动时限先到，则记为启动失败。收集证据和删除容器各自使用一份 `cleanup_timeout_seconds` 预算。
+- 所有 worker 退出后，查看 `evidence/swebench-cleanup.json`。其中 `errors` 记录清理错误，
+  `worker_errors` 按实例列出缺失或不一致的任务结果。批次结果不完整时命令返回非零，其他任务的结果仍保留。
+- 两个评分入口均核验 `container.json` 中的实例及已验证基线与数据集是否一致，并将 `model.patch`
+  的实际长度和 SHA-256 与 `container.json`、`dsh-run-status.json` 两份记录比对。缺少证据的旧容器任务需重新生成。
+- 两个入口都根据生成配置和待评分实例的镜像记录推断架构。遇到冲突时，请核实记录或在评分 YAML 中显式设置
+  `arch`。AgentBench 会包装 SWE-bench 4.1.0 的评分入口以使用选定架构。
+- 本地 workspace 模式仍是默认值（`sandbox: local`）。
+- 容器内 DSH 以 `danger-full-access` 运行：一次性容器本身就是隔离边界，官方镜像通常没有
+  bubblewrap/Landlock 后端，headless 也没有审批通道。镜像的 `testbed` conda 环境会被加入 `PATH`
+  前部，`python`/`pytest` 直接使用预装环境。
+
 ## 运行 Terminal-Bench 4.1.0
 
 使用 Linux 宿主机，准备 Docker Compose、本机可达的 Docker 网桥和安装在 Python 3.12 环境中的

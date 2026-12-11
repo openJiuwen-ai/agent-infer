@@ -36,10 +36,60 @@ class DatasetConfig(StrictModel):
     cache_dir: Path = Path("data/swebench/repo-cache")
 
 
+class ContainerRegistryConfig(StrictModel):
+    """Optional registry access used only while preparing images."""
+
+    mirrors: list[str] = Field(
+        default_factory=list,
+        description="Docker registry mirror tried before the official image name",
+        json_schema_extra={"cli": {"flag": "--container-mirror"}},
+    )
+    username_env: str | None = Field(
+        None,
+        description="Environment variable holding the registry username",
+        json_schema_extra={"cli": {"flag": "--docker-username-env"}},
+    )
+    password_env: str | None = Field(
+        None,
+        description="Environment variable holding the registry password",
+        json_schema_extra={"cli": {"flag": "--docker-password-env"}},
+    )
+
+
+class ContainerConfig(StrictModel):
+    """SWE-bench instance-container execution settings."""
+
+    arch: Literal["arm64", "x86_64"] | None = Field(
+        None, description="SWE-bench container architecture", json_schema_extra={"cli": {"flag": "--container-arch"}}
+    )
+    network: Literal["host", "bridge"] = Field("host", json_schema_extra={"cli": {"flag": "--container-network"}})
+    node_executable: Path | None = Field(
+        None,
+        description="Node binary copied into the container",
+        json_schema_extra={"cli": {"flag": "--container-node-executable"}},
+    )
+    dsh_package: Path | None = Field(
+        None,
+        description="DSH package directory copied into the container",
+        json_schema_extra={"cli": {"flag": "--container-dsh-package"}},
+    )
+    workdir: str = Field(
+        "/testbed",
+        description="Repository path inside the container",
+        json_schema_extra={"cli": {"flag": "--container-workdir"}},
+    )
+    startup_timeout_seconds: float = Field(
+        120.0, gt=0, allow_inf_nan=False, json_schema_extra={"cli": {"flag": "--container-startup-timeout-seconds"}}
+    )
+    registry: ContainerRegistryConfig = Field(default_factory=ContainerRegistryConfig)
+
+
 class AgentConfig(StrictModel):
     type: Literal["claude", "jiuwenswarm", "dsh", "zcode"] = Field(
         "claude", json_schema_extra={"cli": {"flag": "--agent-type", "dest": "agent_type"}}
     )
+    sandbox: Literal["local", "container"] = Field("local", json_schema_extra={"cli": {"flag": "--agent-sandbox"}})
+    container: ContainerConfig = Field(default_factory=ContainerConfig)
     profile: str = Field("single", json_schema_extra={"cli": {"flag": "--agent-profile", "dest": "agent_profile"}})
     executable: Path = Field(
         Path("claude"), json_schema_extra={"cli": {"flag": "--agent-executable", "dest": "agent_executable"}}
@@ -86,6 +136,9 @@ class AgentConfig(StrictModel):
             raise ValueError(
                 f"agent.profile {self.profile!r} for agent.type {self.type!r} does not support subagent limits"
             )
+        if self.sandbox == "container":
+            if self.type != "dsh":
+                raise ValueError("agent.sandbox=container is only supported for agent.type=dsh")
         return self
 
 
@@ -163,6 +216,8 @@ class AgentBenchConfig(StrictModel):
                 f"agent.type {self.agent.type!r} does not yet support backend.api_key_env; "
                 "use an unauthenticated local backend"
             )
+        if self.agent.sandbox == "container" and self.dataset.name != "swebench_verified":
+            raise ValueError("agent.sandbox=container is only supported for dataset.name=swebench_verified")
         return self
 
 
@@ -181,10 +236,26 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     executable = config.agent.executable
     if not executable.is_absolute() and len(executable.parts) > 1:
         config.agent.executable = (base_dir / executable).resolve()
+    for name in ("node_executable", "dsh_package"):
+        value = getattr(config.agent.container, name)
+        if value is not None and not value.is_absolute():
+            setattr(config.agent.container, name, (base_dir / value).resolve())
     return config
 
 
-def load_config(path: Path | None = None) -> AgentBenchConfig:
+def merge_config(base: dict, overrides: dict) -> dict:
+    """Merge explicit fields while preserving malformed sections for schema validation."""
+
+    merged = dict(base)
+    for key, value in overrides.items():
+        if key not in base or not isinstance(value, dict):
+            merged[key] = value
+        elif isinstance(base[key], dict):
+            merged[key] = merge_config(base[key], value)
+    return merged
+
+
+def load_config(path: Path | None = None, *, overrides: dict | None = None) -> AgentBenchConfig:
     """Load, validate, and resolve a benchmark YAML configuration.
 
     When ``path`` is ``None``, build the config from model defaults and resolve
@@ -193,11 +264,11 @@ def load_config(path: Path | None = None) -> AgentBenchConfig:
     directory.
     """
 
-    if path is not None:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        config = AgentBenchConfig.model_validate(raw)
-        base_dir = path.resolve().parent
-    else:
-        config = AgentBenchConfig()
-        base_dir = Path.cwd()
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path is not None else None
+    if raw is None:
+        raw = {}
+    if overrides and isinstance(raw, dict):
+        raw = merge_config(raw, overrides)
+    config = AgentBenchConfig.model_validate(raw)
+    base_dir = path.resolve().parent if path is not None else Path.cwd()
     return resolve_config_paths(config, base_dir)

@@ -5,6 +5,7 @@
 
 import json
 import os
+import platform
 import signal
 import subprocess
 import time
@@ -17,7 +18,7 @@ from ..collectors.correctness import collect_swebench_reports
 from ..common import atomic_write_json, utc_now
 from ..metrics.correctness import correctness_metrics
 from .config import EvaluationConfig
-from .inputs import digest, freeze_inputs, json_digest, prepare_inputs
+from .inputs import container_image_arch, digest, freeze_inputs, json_digest, prepare_inputs, read_object
 
 _PROBE = """
 import hashlib, importlib.metadata as m, json, pathlib, platform, sys
@@ -37,14 +38,93 @@ print(json.dumps({
     'version': version, 'source_sha256': h.hexdigest(),
     'python': platform.python_version(),
     'packages': {d.metadata['Name']: d.version for d in m.distributions()},
-    'images': {r['instance_id']: make_test_spec(r, namespace='swebench').instance_image_key for r in rows}
+    'images': {r['instance_id']: make_test_spec(r, namespace='swebench', arch=sys.argv[3]).instance_image_key
+               for r in rows}
 }))
 """
+
+_HARNESS_ARCH_SHIM = Path(__file__).with_name("harness_arch.py")
+
+
+def _resolve_arch(config: EvaluationConfig) -> str:
+    if config.arch:
+        return config.arch
+    return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
+
+
+def _recorded_arch(run: Path, prepared: dict) -> str | None:
+    """Return the architecture recorded for the exact instances being graded."""
+
+    generation = prepared.get("generation") or {}
+    agent = generation.get("agent") if isinstance(generation, dict) else None
+    if not isinstance(agent, dict) or agent.get("sandbox") != "container":
+        # A local run carries no instance image and keeps the historical
+        # x86_64 harness default.
+        return None
+    instance_ids = [str(value) for value in prepared.get("instance_ids") or []]
+    if not instance_ids:
+        raise ValueError("container run has no instance IDs; set evaluation.arch explicitly")
+    generation_arch = None
+    container = agent.get("container")
+    if isinstance(container, dict) and container.get("arch") in ("arm64", "x86_64"):
+        generation_arch = container["arch"]
+    plan_arches: dict[str, set[str]] = {}
+    try:
+        document = json.loads((run / "evidence" / "swebench-images.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        document = {}
+    for plan in document.get("plans") or []:
+        if not isinstance(plan, dict):
+            continue
+        iid = plan.get("instance_id")
+        arch = plan.get("arch") or plan.get("requested_arch")
+        if iid in instance_ids and arch in ("arm64", "x86_64"):
+            plan_arches.setdefault(str(iid), set()).add(arch)
+    found: dict[str, set[str]] = {}
+    for iid in instance_ids:
+        values: set[str] = set(plan_arches.get(iid, set()))
+        if generation_arch:
+            values.add(generation_arch)
+        path = run / "tasks" / iid / "container.json"
+        if path.is_file():
+            receipt = read_object(path)
+            if "image" in receipt:
+                values.add(container_image_arch(iid, receipt["image"]))
+            if receipt.get("arch") in ("arm64", "x86_64"):
+                values.add(receipt["arch"])
+        if not values:
+            raise ValueError(f"container architecture evidence is missing for {iid}; set evaluation.arch explicitly")
+        found[iid] = values
+    architectures = set().union(*found.values())
+    if len(architectures) > 1:
+        raise ValueError("container architecture evidence conflicts; set evaluation.arch explicitly")
+    return architectures.pop()
+
+
+def _effective_arch(run: Path, config: EvaluationConfig, prepared: dict) -> str:
+    """Resolve the grading arch once for image probing and harness launch."""
+
+    if config.arch:
+        return config.arch
+    recorded = _recorded_arch(run, prepared)
+    if recorded is not None:
+        return recorded
+    # Historical local manifests carry no generation arch. The official
+    # SWE-bench 4.1.0 harness defaults to x86_64 when --arch is omitted, so a
+    # re-evaluation must keep that default even on an arm64 host.
+    return "x86_64"
 
 
 def harness_identity(config: EvaluationConfig, dataset: Path, timeout: float) -> dict:
     result = subprocess.run(
-        [str(config.harness_python), "-c", _PROBE, str(dataset), config.expected_harness_version],
+        [
+            str(config.harness_python),
+            "-c",
+            _PROBE,
+            str(dataset),
+            config.expected_harness_version,
+            _resolve_arch(config),
+        ],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -134,7 +214,11 @@ def cleanup_containers(run_id: str, timeout: int) -> list[str]:
 
 
 def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None) -> tuple[Path, int]:
-    prepared = prepare_inputs(run.resolve())
+    run = run.resolve()
+    prepared = prepare_inputs(run)
+    # A standalone evaluate must grade with the architecture the run was
+    # generated on; only an explicit evaluation config overrides it.
+    config = config.model_copy(update={"arch": _effective_arch(run, config, prepared)})
     evaluation_id = "eval-" + uuid.uuid4().hex
     output = (output_dir or run / "evaluations" / evaluation_id).absolute()
     output.mkdir(parents=True, exist_ok=False)
@@ -169,6 +253,7 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
     has_patches = any(p["model_patch"] for p in prepared["predictions"])
     try:
         manifest["harness"] = harness_identity(config, output / "inputs/dataset.json", config.overall_timeout_seconds)
+        arch = _resolve_arch(config)
         if has_patches:
             command = [
                 str(config.harness_python),
@@ -191,6 +276,8 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
                 "--run_id",
                 evaluation_id,
             ]
+            if arch != "x86_64":
+                command = [str(config.harness_python), str(_HARNESS_ARCH_SHIM), arch, *command[3:]]
             manifest.update(command=command, status="running")
             atomic_write_json(manifest_path, manifest)
             launched = True

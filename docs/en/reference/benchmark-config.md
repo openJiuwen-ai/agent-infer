@@ -74,6 +74,7 @@ successful completion still requires validated session evidence.
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
 | `type` | `claude` | `claude`, `jiuwenswarm`, `dsh`, or `zcode`. |
+| `sandbox` | `local` | `local` or `container`. `container` currently supports only `dataset.name: swebench_verified` with `type: dsh`. |
 | `profile` | `single` | Claude/DSH/ZCode: `single` or `plan-subagent`; JiuwenSwarm: `agent.code.normal` or `team.code.normal` (aliases: `code.normal`, `code.team`). |
 | `executable` | `claude` | Agent CLI command name or path. |
 | `tmux_startup_seconds` | `2.0` | tmux session startup wait; must be `>= 0`. |
@@ -82,6 +83,14 @@ successful completion still requires validated session evidence.
 | `max_tokens` | `8192` | DSH/ZCode output capacity; match the actual backend. YAML only. |
 | `max_subagents` | `1` | ZCode plan-subagent counts accepted child launches, including failed launches. JiuwenSwarm counts successful child launches per task, including teammates and descendants. |
 | `max_concurrent_subagents` | `1` | Concurrent child limit for ZCode plan-subagent and JiuwenSwarm. JiuwenSwarm counts children executing model or tool work. Must not exceed `max_subagents`. |
+| `container.arch` | host | `arm64` or `x86_64`; must match `container.node_executable`. No automatic fallback: switch both explicitly when the arm64 image is unavailable. |
+| `container.network` | `host` | Must be `host` so the container reaches the loopback Request Proxy. |
+| `container.node_executable` | unset | Required for `sandbox: container` before preflight; Node binary copied into the container. May be supplied by CLI. |
+| `container.dsh_package` | unset | Required for `sandbox: container` before preflight; DSH npm install root (or package directory). May be supplied by CLI. |
+| `container.workdir` | `/testbed` | Repository path inside the official instance image. |
+| `container.startup_timeout_seconds` | `120` | Container startup timeout; must be `> 0`. |
+| `container.registry.mirrors` | `[]` | Registry mirrors tried before the official image name. |
+| `container.registry.username_env` / `password_env` | `null` | Env vars holding Docker credentials; set both or neither. |
 
 The Claude `plan-subagent` profile uses `bypassPermissions`. Enable it only as a non-root user
 or with an approved Claude Code permission setup.
