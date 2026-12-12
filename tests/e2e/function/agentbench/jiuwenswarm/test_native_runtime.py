@@ -6,6 +6,7 @@
 import asyncio
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -518,13 +519,10 @@ def test_task_local_services_start_and_stop_with_real_cli(native, backend, profi
     asyncio.run(scenario())
 
 
-def test_parallel_services_follow_owned_fallback_gateways(native, backend, tmp_path, monkeypatch):
-    """Two real runtimes starting on the same ports must keep separate gateways."""
+def test_parallel_services_follow_owned_fallback_gateways(native, backend, tmp_path):
+    """Two real runtimes must resolve a live Web port conflict and keep separate owned gateways."""
     from agentinfer.agentbench.agents.jiuwenswarm import instance as module
 
-    allocate = module._allocate_ports
-    initial_ports = allocate(3)
-    monkeypatch.setattr(module, "_allocate_ports", lambda count: list(initial_ports) if count == 3 else allocate(count))
     instances = []
     for index in range(2):
         root = tmp_path / f"task-{index}"
@@ -544,19 +542,30 @@ def test_parallel_services_follow_owned_fallback_gateways(native, backend, tmp_p
         )
 
     async def scenario():
+        initial_web_port = instances[1].web_port
         try:
-            # Keep the first runtime alive so the second must resolve a real conflict.
-            for instance in instances:
-                await asyncio.wait_for(instance.start(), 180)
+            # Hold the second instance's initial Web port until start() returns so conflict fallback runs for real.
+            with socket.create_server(("127.0.0.1", initial_web_port)):
+                await asyncio.wait_for(asyncio.gather(*(instance.start() for instance in instances)), 180)
+            assert instances[1].web_port != initial_web_port
+            assert len({instance.web_port for instance in instances}) == 2
             assert len({instance.gateway_url for instance in instances}) == 2
             for instance in instances:
-                assert instance._process.returncode is None
+                assert instance._process is not None and instance._process.returncode is None
                 assert module._owns_runtime_ports(
                     instance._process.pid, instance.gateway_port, instance.agent_server_port
                 )
+                assert instance._runtime_worker is not None and module._worker_alive(instance._runtime_worker[0])
         finally:
             await asyncio.gather(*(instance.stop() for instance in instances))
-        assert all(instance._process is None and instance._runtime_dir is None for instance in instances)
+        assert all(
+            instance._process is None
+            and instance._jiuwenbox_process is None
+            and instance._runtime_dir is None
+            and not instance._service_port_leases
+            and instance._jiuwenbox_port_lease is None
+            for instance in instances
+        )
 
     asyncio.run(scenario())
 

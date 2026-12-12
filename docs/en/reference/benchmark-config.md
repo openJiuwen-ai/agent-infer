@@ -96,6 +96,10 @@ or with an approved Claude Code permission setup.
 | `endpoint` | `/v1/messages` | Claude uses `/v1/messages`; JiuwenSwarm/DSH/ZCode use `/v1/chat/completions`. |
 | `api_key_env` | `null` | Optional API-key environment variable name; never put the secret value in YAML. |
 
+On Linux, run concurrent JiuwenSwarm tasks under the same OS account with a shared `/tmp`.
+The runner holds a byte-range lock for each port until release. File descriptor exhaustion rolls back
+the batch and raises an error. If the OS denies process termination, correct the permissions and retry `stop()`.
+
 When `backend.api_key_env` is set for Claude Code or JiuwenSwarm, BenchKit reads the named environment variable.
 The model availability check and the Request Proxy use that value as a Bearer token. The proxy uses the configured
 credential for upstream requests in place of the client's authentication headers. A missing or empty variable fails

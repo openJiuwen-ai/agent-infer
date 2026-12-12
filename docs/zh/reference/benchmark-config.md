@@ -93,6 +93,8 @@ Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户
 | `endpoint` | `/v1/messages` | Claude 使用 `/v1/messages`；JiuwenSwarm/DSH/ZCode 使用 `/v1/chat/completions`。 |
 | `api_key_env` | `null` | 可选的 API Key 环境变量名；配置中不得写入密钥值。 |
 
+在 Linux 上，并发的 JiuwenSwarm 任务应使用同一系统账号并共享 `/tmp`。运行器为每个端口保留字节锁直到任务释放租约。文件描述符耗尽时，本批申请会回滚并报告错误。停止进程被拒绝时，修正权限后可再次调用 `stop()`。
+
 Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读取指定的环境变量。
 模型可用性检查与 Request Proxy 都将该值作为 Bearer 密钥使用，代理向后端发送请求时以此替换客户端的认证请求头。
 环境变量缺失或为空时，运行在启动任务前报错。DSH 和 ZCode 不支持此字段。

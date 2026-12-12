@@ -353,6 +353,7 @@ def test_jiuwenbox_server_uses_supported_listen_flag(
     captured = {}
 
     class Process:
+        pid = 123
         returncode = None
 
     async def create_process(*command, **kwargs):
@@ -363,6 +364,7 @@ def test_jiuwenbox_server_uses_supported_listen_flag(
     monkeypatch.setattr(instance_module, "_companion_executable", lambda *_args: "/venv/bin/jiuwenbox-server")
     monkeypatch.setattr(instance_module.shutil, "which", lambda name: name)
     monkeypatch.setattr(instance_module.asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(instance_module, "_owns_jiuwenbox_port", lambda _pid, _port: True)
     monkeypatch.setattr(instance_module, "_jiuwenbox_healthy", lambda _url: True)
 
     asyncio.run(instance._start_jiuwenbox_server())
