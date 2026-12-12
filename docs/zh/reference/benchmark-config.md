@@ -80,8 +80,32 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | `max_tokens` | `8192` | DSH/ZCode 输出容量；须与实际后端一致，仅支持 YAML 配置。 |
 | `max_subagents` | `1` | ZCode plan-subagent 统计每任务接受的子 Agent 启动次数，失败也计入。JiuwenSwarm 统计每任务成功启动的子 Agent 次数，包含队员和后代。 |
 | `max_concurrent_subagents` | `1` | ZCode plan-subagent 和 JiuwenSwarm 每任务子 Agent 并发上限。JiuwenSwarm 只统计正在执行模型或工具工作的子 Agent。不得超过 `max_subagents`。 |
+| `plugins` | `[]` | 仅 DSH 支持。在每个任务独立 `DSH_HOME` 初始化阶段自动准备并加载的插件列表。 |
 
 Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户或经过批准的 Claude Code 权限环境中启用。
+
+### DSH 任务级插件（`agent.plugins`）
+
+`agent.plugins` 的每项支持字符串简写或结构化对象（严格校验字段 `id`、`path`、`package`、`install`、`config`）：
+
+- `path`：本地 `.mjs`/`.js`/`.cjs` 文件或插件目录（按 `package.json` 的 `exports`/`module`/`main` 或
+  `index.{mjs,js,cjs}` 解析入口）。BenchKit 会把插件复制到 `<task_dir>/dsh-home/plugins/<id>/`，
+  并通过 `agentbench.patch.yml` 的 Cordis `- insert:` 挂载，保证并发任务互不干扰。
+- `package`：可直接解析的 Node/DSH 包名，通过 Cordis `- insert:` 挂载。
+- `install`：初始化阶段在任务独立 `DSH_HOME` 内执行 `dsh plugin --profile headless add <spec>` 安装的插件规格
+  （如 `link:./my-plugin`、`file:./pkg.tgz`、`github:owner/repo#ref` 或带版本号的 npm 包规格）。
+  本地 `link:` 与 `file:` 目标同样按任务隔离复制后再安装。可与 `package` 组合使用，或在显式提供 `id` 时配合
+  `config` 覆盖已安装插件的配置。`install` 模式要求 `PATH` 中存在 `pnpm`：本地运行在 `pnpm` 缺失时会在启动 DSH 前
+  快速失败；Harbor/Terminal-Bench 运行会在容器初始化阶段自动部署宿主机 `pnpm`（依次查找 `DSH_PNPM_EXECUTABLE`、
+  Node/DSH 同级目录与 `PATH`），若容器内仍缺少 `pnpm` 则立即失败。
+- `id`：可选的唯一 Cordis 插件 ID（`[A-Za-z0-9][A-Za-z0-9._-]*`），省略时按来源确定性派生。
+  禁止重复 ID 及内部保留 ID（`agentbench-bridge`、`agent-default-model`、`llm-pi-ai`、`session-title-llm`）。
+- 字符串简写规则：显式协议前缀（`link:`、`file:`、`github:`、`npm:`、`git+`、`http://`、`https://`）和带版本规格
+  （`pkg@ver`）识别为 `install`；路径（`.`/`/`/`~` 开头、含路径分隔符或 `.mjs`/`.js`/`.cjs` 后缀）识别为 `path`；
+  其余普通或带作用域包名（`@scope/pkg`、`pkg`）识别为 `package`。
+
+非 DSH 运行时会拒绝非空的 `agent.plugins`。缺失本地路径、入口无效、本地插件目录包含悬空/绝对/越界软链接、
+`install` 模式缺少 `pnpm`、安装失败或插件未出现在有效配置中（或被禁用）均会立即失败。
 
 ## `backend`
 
@@ -108,8 +132,9 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 
 ## 路径解析
 
-YAML 中的 `result_dir`、数据集路径和包含目录的 `agent.executable` 相对于 YAML 文件所在目录解析。仅包含命令名
-的 `agent.executable` 由 `PATH` 查找。CLI 覆盖中的路径相对于调用命令时的当前目录解析。
+YAML 中的 `result_dir`、数据集路径、包含目录的 `agent.executable` 以及 DSH 插件的相对 `path` 和本地
+`link:`/`file:` 目标均相对于 YAML 文件所在目录解析。仅包含命令名的 `agent.executable` 由 `PATH` 查找。
+CLI 覆盖中的路径相对于调用命令时的当前目录解析。
 
 可覆盖字段及参数名见[基准命令行参考](benchmark-cli.md)。
 
