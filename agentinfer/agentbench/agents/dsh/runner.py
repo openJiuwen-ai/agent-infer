@@ -12,11 +12,21 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
-
 from ...benchkit.workspace import WorkspaceProcessOwner, export_patch
-from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from ..contracts import AgentPluginSpec, AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from .instance import DshInstance
+from .plugins import (
+    DshPluginError,
+    ResolvedPluginEntry,
+    enrich_installed_bundle_entries,
+    parse_effective_config_yaml,
+    read_profile_bundles,
+    require_pnpm_on_path,
+    validate_plugin_specs,
+    verify_effective_config_plugins,
+    verify_plugin_load_report,
+    write_required_plugins_manifest,
+)
 from .profiles import get_profile
 from .transcript import (
     DshStuckDetector,
@@ -60,17 +70,41 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
         enforce_plan_mode=profile.enforce_plan_mode,
         context_window=request.context_window,
         max_tokens=request.max_tokens,
+        plugins=request.plugins,
     )
-    status = {"phase": "initialization", "collection": "not_started", "patch": "not_started"}
+    status: dict[str, object] = {
+        "phase": "initialization",
+        "plugins": "not_started" if request.plugins else "none",
+        "collection": "not_started",
+        "patch": "not_started",
+    }
     cancellation = None
     return_code = None
     try:
         prompt = profile.build_prompt(request.task)
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+        if request.plugins:
+            status["plugins"] = "validating"
+            _validate_request_plugins(
+                request.plugins,
+                instance.environment().get("PATH"),
+                output_dir=request.artifact_dir,
+            )
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
+        if instance.provisioned_plugins:
+            status["plugins"] = "staged"
+            status["configured_plugins"] = [item.to_evidence() for item in instance.provisioned_plugins]
+            if any(item.install_spec is not None for item in instance.provisioned_plugins):
+                status["phase"] = "plugin_installation"
+                status["plugins"] = "installing"
+                await _install_plugins(request, instance, deadline)
+                status["plugins"] = "installed"
         status["phase"] = "configuration"
-        await _dump_config(request, instance, deadline)
+        resolved_plugins = await _dump_config(request, instance, deadline)
+        if instance.provisioned_plugins:
+            write_required_plugins_manifest(instance.required_plugins_path, resolved_plugins)
+            status["plugins"] = "loading"
         status["phase"] = "execution"
         command = [
             str(request.executable),
@@ -81,7 +115,7 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
             "--json",
         ]
         (request.artifact_dir / "dsh-launch-command.json").write_text(json.dumps(command, indent=2) + "\n")
-        return_code = await _execute(
+        exec_rc = await _execute(
             request,
             instance,
             command,
@@ -90,15 +124,30 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
             "dsh.stderr.log",
             prompt=prompt,
         )
+        if instance.provisioned_plugins:
+            stderr_tail = _read_tail(request.artifact_dir / "dsh.stderr.log").decode(errors="replace").strip()
+            verify_plugin_load_report(
+                instance.plugin_load_status_path,
+                resolved_plugins,
+                stderr_tail=stderr_tail,
+            )
+            status["plugins"] = "ready"
+        return_code = exec_rc
     except asyncio.CancelledError as exc:
         cancellation = exc
         result.termination_reason = TerminationReason.CANCELLED
-    except _ProfileInitializationTimeout:
+        _sync_plugin_status_from_report(status, instance)
+    except _ProfileInitializationTimeout as exc:
         result.termination_reason = TerminationReason.AGENT_STARTUP_TIMEOUT
+        if request.plugins and status["plugins"] not in {"none", "ready"}:
+            status["plugins"] = f"failed: {type(exc).__name__}: {exc}"
     except (TimeoutError, asyncio.TimeoutError):
         result.termination_reason = TerminationReason.TIMEOUT
-    except (_ProfileInitializationError, FileNotFoundError, PermissionError):
+        _sync_plugin_status_from_report(status, instance)
+    except (_ProfileInitializationError, DshPluginError, FileNotFoundError, PermissionError) as exc:
         result.termination_reason = TerminationReason.AGENT_STARTUP_FAILED
+        if request.plugins and status["plugins"] not in {"none", "ready"}:
+            status["plugins"] = f"failed: {type(exc).__name__}: {exc}"
         (request.artifact_dir / "dsh-runner-error.log").write_text(traceback.format_exc())
     except Exception:
         result.termination_reason = TerminationReason.HARNESS_ERROR
@@ -197,7 +246,74 @@ async def _initialize_profile(request: AgentRunRequest, instance: DshInstance, d
         )
 
 
-async def _dump_config(request: AgentRunRequest, instance: DshInstance, deadline: float) -> None:
+def _sync_plugin_status_from_report(status: dict[str, object], instance: DshInstance) -> None:
+    if not instance.provisioned_plugins or status.get("plugins") in {"none", "ready"}:
+        return
+    report_path = instance.plugin_load_status_path
+    if not report_path.is_file():
+        return
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    if payload.get("ok") is True:
+        status["plugins"] = "ready"
+    elif payload.get("ok") is False:
+        error = str(payload.get("error") or "plugin load verification failed")
+        status["plugins"] = f"failed: DshPluginError: {error}"
+
+
+def _validate_request_plugins(
+    plugins: tuple[AgentPluginSpec, ...],
+    env_path: str | None,
+    *,
+    output_dir: Path | None = None,
+) -> None:
+    validate_plugin_specs(plugins, check_filesystem=True, output_dir=output_dir)
+    if any(plugin.install is not None for plugin in plugins):
+        require_pnpm_on_path(env_path)
+
+
+async def _install_plugins(request: AgentRunRequest, instance: DshInstance, deadline: float) -> None:
+    """Install configured ``install``-mode plugins into the task-local DSH home."""
+
+    require_pnpm_on_path(instance.environment().get("PATH"))
+    updated = list(instance.provisioned_plugins)
+    for index, plugin in enumerate(updated):
+        if plugin.install_spec is None:
+            continue
+        before_bundles = read_profile_bundles(instance.home_dir)
+        command = [
+            str(request.executable),
+            "plugin",
+            "--profile",
+            "headless",
+            "add",
+            plugin.install_spec,
+        ]
+        stdout_name = f"dsh-plugin-install-{index}-{plugin.id}.stdout.log"
+        stderr_name = f"dsh-plugin-install-{index}-{plugin.id}.stderr.log"
+        try:
+            code = await _execute(request, instance, command, deadline, stdout_name, stderr_name)
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise _ProfileInitializationTimeout(
+                f"Timed out installing DSH plugin {plugin.id!r} ({plugin.install_spec})"
+            ) from exc
+        if code != 0:
+            detail = _read_tail(request.artifact_dir / stderr_name).decode(errors="replace").strip()
+            if not detail:
+                detail = _read_tail(request.artifact_dir / stdout_name).decode(errors="replace").strip()
+            message = f"Failed to install DSH plugin {plugin.id!r} ({plugin.install_spec}) (exit {code})"
+            raise DshPluginError(f"{message}\n{detail}" if detail else message)
+        updated[index] = enrich_installed_bundle_entries(instance.home_dir, plugin, before_bundles)
+    instance.provisioned_plugins = tuple(updated)
+
+
+async def _dump_config(
+    request: AgentRunRequest, instance: DshInstance, deadline: float
+) -> tuple[ResolvedPluginEntry, ...]:
     command = [
         str(request.executable),
         "--profile",
@@ -211,13 +327,18 @@ async def _dump_config(request: AgentRunRequest, instance: DshInstance, deadline
         raise _ProfileInitializationError(
             _read_tail(request.artifact_dir / "dsh-config.stderr.log").decode(errors="replace")
         )
-    rows = yaml.load((request.artifact_dir / "dsh-effective-config.yaml").read_text(), Loader=yaml.BaseLoader)
-    configs = {row["id"]: row.get("config", {}) for row in rows}
+    raw_yaml = (request.artifact_dir / "dsh-effective-config.yaml").read_text(encoding="utf-8")
+    try:
+        rows = parse_effective_config_yaml(raw_yaml)
+    except DshPluginError as exc:
+        raise _ProfileInitializationError(str(exc)) from exc
+    configs = {row["id"]: row.get("config", {}) for row in rows if isinstance(row, dict) and "id" in row}
     if configs.get("agent-default-model") != {"provider": "agentbench-vllm", "model": request.model}:
         raise _ProfileInitializationError("DSH effective default model does not match the benchmark route")
     provider = configs.get("llm-pi-ai", {}).get("providers", {}).get("agentbench-vllm", {})
     if provider.get("baseURL") != f"{request.api_base_url.rstrip('/')}/v1":
         raise _ProfileInitializationError("DSH effective pi-ai route bypasses the Request Proxy")
+    return verify_effective_config_plugins(rows, instance.provisioned_plugins)
 
 
 async def _execute(

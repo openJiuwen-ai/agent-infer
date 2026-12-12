@@ -6,7 +6,7 @@
 AGENTBENCH_BRIDGE = """\
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 export const inject = ['llm', 'planMode', 'userQuestions', 'tools', 'systemPrompt', 'subagents']
 
@@ -16,6 +16,7 @@ const SUBAGENT_STEP_LIMIT = 100
 const AGENT_STEP_LIMIT = 200
 const TOOL_WINDOW = 8
 const REPEAT_LIMIT = 4
+const CORDIS_FIBER_ACTIVE = 2
 
 function activeFetch(fetch) {
   const state = fetch?.[fetchWrapperState]
@@ -80,6 +81,90 @@ export function apply(ctx, config = {}) {
   let planRecoveries = 0
   let failure
   let unansweredQuestion
+  let pluginVerificationDone = false
+  let pluginVerificationError
+  const persistPluginStatus = (payload) => {
+    if (config.pluginStatusPath) {
+      writeFileSync(config.pluginStatusPath, JSON.stringify(payload, null, 2) + '\\n')
+    }
+  }
+  const verifyRequiredPlugins = () => {
+    if (pluginVerificationError) throw new Error(pluginVerificationError)
+    if (pluginVerificationDone || !config.requiredPluginsPath) return
+    if (!existsSync(config.requiredPluginsPath)) {
+      pluginVerificationError = 'agentbench-bridge: required plugins manifest is missing: ' + config.requiredPluginsPath
+      persistPluginStatus({ ok: false, plugins: [], error: pluginVerificationError })
+      throw new Error(pluginVerificationError)
+    }
+    const required = JSON.parse(readFileSync(config.requiredPluginsPath, 'utf8'))
+    if (!Array.isArray(required) || required.length === 0) {
+      pluginVerificationDone = true
+      return
+    }
+    const loader = ctx.get('loader')
+    if (!loader || typeof loader.entries !== 'function') {
+      pluginVerificationError = 'agentbench-bridge: Cordis loader service unavailable; cannot verify configured plugins'
+      persistPluginStatus({ ok: false, plugins: [], error: pluginVerificationError })
+      throw new Error(pluginVerificationError)
+    }
+    const entries = [...loader.entries()]
+    const claimedEntries = new Set()
+    const reservedExplicitIds = new Set(
+      required.filter((req) => req.hasExplicitId !== false && req.id).map((req) => req.id)
+    )
+    const results = []
+    const failures = []
+    const activeByPlugin = new Map()
+    for (const req of required) {
+      const hasExplicitId = req.hasExplicitId !== false
+      let match = entries.find((e) => !claimedEntries.has(e) && e.options?.id === req.id && (!req.name || e.options?.name === req.name))
+      if (!match && hasExplicitId) {
+        match = entries.find((e) => !claimedEntries.has(e) && e.options?.id === req.id)
+      }
+      if (!match && !hasExplicitId && req.name) {
+        match = entries.find(
+          (e) => !claimedEntries.has(e) && !reservedExplicitIds.has(e.options?.id) && e.options?.name === req.name
+        )
+      }
+      if (match) claimedEntries.add(match)
+      const disabled = Boolean(match?.disabled)
+      const fiberState = match?.fiber?.state ?? null
+      const active = Boolean(match && !disabled && fiberState === CORDIS_FIBER_ACTIVE)
+      const pluginId = req.pluginId ?? req.id
+      const row = {
+        pluginId,
+        id: match?.options?.id ?? req.id,
+        expectedName: req.name ?? null,
+        actualName: match?.options?.name ?? null,
+        found: Boolean(match),
+        disabled,
+        fiberState,
+        active,
+      }
+      results.push(row)
+      if (active) {
+        activeByPlugin.set(pluginId, (activeByPlugin.get(pluginId) ?? 0) + 1)
+      } else if (!(req.conditionalDisabled && disabled)) {
+        failures.push(row)
+      }
+    }
+    for (const req of required) {
+      const pluginId = req.pluginId ?? req.id
+      if ((activeByPlugin.get(pluginId) ?? 0) < 1 && !failures.some((f) => f.pluginId === pluginId)) {
+        failures.push({ pluginId, id: req.id, actualName: req.name ?? null, fiberState: 'no-active-entry' })
+      }
+    }
+    const ok = failures.length === 0
+    if (!ok) {
+      const summary = failures
+        .map((f) => f.id + ' (' + (f.actualName ?? f.expectedName ?? 'unknown') + ', state=' + String(f.fiberState) + ')')
+        .join(', ')
+      pluginVerificationError = 'agentbench-bridge: required DSH plugin(s) failed to load: ' + summary
+    }
+    persistPluginStatus({ ok, plugins: results, error: pluginVerificationError ?? null })
+    if (!ok) throw new Error(pluginVerificationError)
+    pluginVerificationDone = true
+  }
   const persistLineage = () => {
     if (config.lineagePath) writeFileSync(config.lineagePath, JSON.stringify({
       task_id: rootSessionId,
@@ -115,6 +200,7 @@ export function apply(ctx, config = {}) {
   }
 
   const disposeAgentCreated = ctx.on('agent/created', ({ agent }) => {
+    verifyRequiredPlugins()
     const lineage = sessionLineage(agent.session.header, rootSessionId)
     if (lineage !== undefined) {
       lineages.set(lineage.session_id, lineage)
@@ -224,6 +310,7 @@ export function apply(ctx, config = {}) {
   })
 
   const disposeStream = ctx.on('llm/stream', async function* (options, next) {
+    verifyRequiredPlugins()
     if (unansweredQuestion) throw new Error(unansweredQuestion)
     const lineage = lineages.get(String(options.sessionId))
     if (lineage === undefined) throw new Error('agentbench-bridge: unknown model session ' + options.sessionId)
