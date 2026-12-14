@@ -133,7 +133,7 @@ class MoriCPUOffloadConnector(SimpleCPUOffloadConnector):
             self.worker_handler = SimpleCPUOffloadWorker(vllm_config, kv_cache_config, self.cpu_capacity_per_rank)
             settings = vllm_config.additional_config.get("agentcache", {})
             if settings.get("mori_joint_flashinfer_sampling"):
-                from agentinfer.agentcache.mori.sampling import mori_joint_flashinfer_sampling
+                from agentinfer.agentcache.mori.engine.sampling import mori_joint_flashinfer_sampling
 
                 self._worker_settings = ExitStack()
                 self._worker_settings.enter_context(mori_joint_flashinfer_sampling(vllm_config.use_v2_model_runner))
@@ -182,7 +182,7 @@ class MoriCPUOffloadConnector(SimpleCPUOffloadConnector):
                 num_layers=1,
             )
         if self._layer_load_params and self._vllm_config.use_v2_model_runner:
-            from agentinfer.agentcache.mori.vllm_compat import install_mori_layerwise_graph_dispatch
+            from agentinfer.agentcache.mori.engine.vllm_compat import install_mori_layerwise_graph_dispatch
 
             install_mori_layerwise_graph_dispatch()
         cpu_caches = worker.cpu_kv_caches

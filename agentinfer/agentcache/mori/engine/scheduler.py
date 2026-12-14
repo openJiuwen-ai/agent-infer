@@ -17,13 +17,13 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-from agentinfer.agentcache.mori.decision_trace import DecisionTrace
-from agentinfer.agentcache.mori.hiradix import LOAD_BACK_THRESHOLD, HiRadix
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-from agentinfer.agentcache.mori.programs import request_program
-from agentinfer.agentcache.mori.schedule_batch import ScheduleBatch
-from agentinfer.agentcache.mori.vllm_compat import (
+from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+from agentinfer.agentcache.mori.engine.decision_trace import DecisionTrace
+from agentinfer.agentcache.mori.engine.kv.hiradix import LOAD_BACK_THRESHOLD, HiRadix
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.kv.programs import request_program
+from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
+from agentinfer.agentcache.mori.engine.vllm_compat import (
     install_mori_inline_eviction_writeback,
     install_mori_request_preprocessing,
     mori_gpu_constructors,

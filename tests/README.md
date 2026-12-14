@@ -124,14 +124,19 @@ E2E JSON uses the same fields in one object:
 ```json
 "mark": {
   "hardware": "A3",
-  "num_cards": 16
+  "num_cards": 16,
+  "ci": "local"
 }
 ```
 
-Add `"ci": "ready"` or `"ci": "nightly"` inside this object when needed;
-omitting `ci` assigns no CI lane. This produces standard independent markers
-`A3`, `cards_16`, and an optional lane, using exactly the same converter as Python.
-`-m` selection is unchanged. Each E2E item gets its declaration from its JSON case.
+Use `"ci": "ready"` or `"ci": "nightly"` to put a case in Buildkite, or `"ci": "local"`
+for local runs. JSON and Python use the same converter for hardware, card count, and lane markers.
+Each E2E item gets its declaration from its JSON case.
+
+The `check-test-marks` hook checks changed Python tests and case JSON together with their related test suites
+without importing them. Changes to the shared marker rules or Buildkite configuration trigger a full scan.
+The hook requires an explicit lane and checks `ready` and `nightly` declarations against the pytest paths,
+node selectors, `-m` and `-k` filters in Buildkite. Run `pre-commit run check-test-marks --all-files` for a full scan.
 
 Python and JSON declarations both support optional per-case timeouts in seconds:
 
@@ -169,7 +174,7 @@ pytest --collect-only -q -m "A3 and cards_16" tests/e2e/function/tracereplay/
 pytest --collect-only -q -m "A3 and cards_16" tests/e2e/perf/run_benchmark.py
 ```
 
-The 12 replay and nine perf cases have no lane and stay out of ready CI.
+The 12 replay and nine perf cases use `ci="local"`.
 The two DSH cases from PR #75 declare `L20`, `cards_2`, and `ready`; their
 GPU CI step selects `L20 and cards_2 and ready` from `tests/e2e/function/`. No nightly pipeline is introduced.
 `inferrsi/tests/` remains outside this marker policy. A single-case override
@@ -205,13 +210,22 @@ The core tests can also run on their own in a local vLLM environment.
 pytest tests/agentcache/core -sv -m "cpu and ready"
 ```
 
+MORI tests marked `cpu and ready` run in the standard Ready `ut` job.
+The dedicated `MORI` job runs the two CUDA-dependent test functions on one L20 using the shared GPU image
+and the existing `L20 and cards_1 and ready` markers. It selects the functions by their pytest node IDs.
+The full command is in [test-ready.yml](../.buildkite/test-ready.yml). To run the CPU directory locally:
+
+```bash
+pytest tests/agentcache/mori -sv -m "cpu and ready"
+```
+
 ### Implementation differences from the initial RFC #81 proposal
 
 The implementation uses separate model and card-count labels (`L20` + `cards_2`,
 `A3` + `cards_16`) instead of composite names such as `L20_2` or `A3_16`.
 Scenes are selected by directory, without `function`, `perf`, or `acc` markers.
 Declarations are explicit: Python modules call `test_marks(...)`; JSON cases use
-one flat `mark` object with `hardware`, `num_cards`, and optional `ci` fields.
+one flat `mark` object with `hardware`, `ci`, and `num_cards` for accelerators.
 The earlier nested `res` / `num_cards` schema is not supported.
 
 For example, select ready functional cases with

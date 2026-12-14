@@ -20,18 +20,52 @@ vllm serve "$MODEL" --agentinfer --agentinfer-strategy mori \
   }'
 ```
 
+默认异步调度，也可显式使用 `--no-async-scheduling` 选择同步调度。
+
+## MORI 启动配置
+
+例如使用 `--additional-config '{"agentcache":{"mori":{"interval_seconds":2.5}}}'` 设置 Program 调度间隔。
+以下参数放在 `agentcache.mori` 下。
+
+| 参数 | 取值和默认值 | 作用 |
+| --- | --- | --- |
+| `interval_seconds` | 有限正数，默认 `5` | Program 周期调度的间隔，单位为秒。兼容旧键 `scheduler_interval`，同时指定时两值须一致。 |
+| `max_prefill_tokens` | 正整数，默认 `16384` | MORI 选批的 prefill 预算，仍受 vLLM 单步总预算约束。 |
+| `sglang_text_chat` | 布尔值，默认 `false` | 使用与 SGLang 兼容的文本模板。 |
+| `sglang_unseeded_chat` | 布尔值，默认 `false` | 使用兼容模板并忽略请求 seed。两种模板模式均开启时，以此模式为准。 |
+| `joint_flashinfer_sampling` | 布尔值，unseeded 模式默认 `true`，其他模式默认 `false` | 使用 FlashInfer 联合 top-k/top-p 过滤。显式取值优先于模式默认值。 |
+
+也可使用平铺的 `agentcache.mori_max_prefill_tokens` 和 `agentcache.mori_joint_flashinfer_sampling`。
+同一个参数写在两处时取值须一致。`agentcache.mori` 下的未知参数会在启动时报错。
+
+MORI 只在缺省时补默认值。显式配置与 MORI 的要求冲突时，服务会在启动前报错。
+通过 vLLM 的 `--config` 文件提供的配置也适用这些规则。
+
+- 前缀缓存和 prompt token 明细默认启用。显式传入
+  `--no-enable-prefix-caching` 或 `--no-enable-prompt-tokens-details` 会报错。
+- `--kv-transfer-config` 默认使用 `MoriCPUOffloadConnector`、`kv_role=kv_both`
+  和模块路径 `agentinfer.agentcache.mori.engine.connector`。在 JSON 里显式指定 connector 时，
+  vLLM 同时要求写明 `kv_role=kv_both`。旧命令中的 `SimpleCPUOffloadConnector` 须改成
+  `MoriCPUOffloadConnector`。指定其他 connector、角色或模块路径会报错。
+- Host 卸载容量可只传 extras，例如
+  `--kv-transfer-config '{"kv_connector_extra_config":{"cpu_bytes_to_use":1073741824}}'`。
+  vLLM 0.31.0 的默认容量为 8 GiB。显式配置 extras 时，`kv_offload_backend` 须为 `cpu`，
+  `lazy_offload` 须为 `false`。使用 extras 配置 MORI 卸载，传入
+  `--kv-offloading-size` 或 `--kv-offloading-backend` 会报错。
+- AgentInfer 按运行模式选择 scheduler 类，`--scheduler-cls` 与 `--agentinfer` 冲突。
+  手动配置 `MoriSchedulingMiddleware` 时须只配置一次并放在最后，省略时会自动追加。
+
+逐层 H2D 通过 connector extra `mori_layerwise_loads` 启用。分阶段选择 attention backend 可通过
+`--worker-cls agentinfer.agentcache.mori.engine.attention.MORIFlashAttentionPrefillWorker` 显式启用。
+如保存的启动命令使用了该 worker 的旧模块路径，请更新为上述路径。
+
+## 发送和释放 Program
+
 客户端在 Chat 请求体中提供 `program_id`，结束时向同一地址的 `/programs/release` 提交 `{"program_id":"…"}`。
 启用 API key 时，Chat、释放和查询请求均须携带 vLLM 的 `Authorization: Bearer …`。
 同 ID 在释放成功后重用会创建新代次。
 `GET /programs` 查询 Program 状态，`GET /agentinfer/mori/metrics` 查询容量，
 `GET /agentinfer/mori/cache` 查询每个 Program 代次的页归属。
-默认异步调度，也可显式使用 `--no-async-scheduling` 选择同步调度。
-需要对齐 SGLang 文本模板时设置 `agentcache.mori.sglang_text_chat`；
-`sglang_unseeded_chat` 同时启用文本归一化、忽略请求 seed 并默认开启联合采样。
-可通过 `agentcache.mori.joint_flashinfer_sampling` 单独开启或关闭 FlashInfer 的联合 top-k/top-p 过滤。
-逐层 H2D 通过 connector 的 `mori_layerwise_loads` 配置；分阶段选择 attention backend 可通过
-`--worker-cls agentinfer.agentcache.mori.attention.MORIFlashAttentionPrefillWorker` 显式启用。
-服务自动启动 Core 调度时钟。可以通过 `additional_config.agentcache.mori.interval_seconds` 设置间隔，默认 5 秒。
 
 ## 和 ThunderAgent 的对应关系
 
@@ -63,7 +97,7 @@ Core 空闲等待输入时可以被唤醒。Core 正等待 GPU batch 的 future 
 `ProgramCacheAdapter` 提供本地健康及有效 HBM／DRAM，并提交有序的 Program 放置与释放。
 它对应外置 ThunderAgent 的后端容量读取和 KV 操作接口。
 策略和 Bridge 测试注入独立的记录型 adapter，生产服务由所选 KV 后端提供实现。
-MORI 引擎在构造 HiRadix 后装配 adapter。用 `--kv-transfer-config` 指定 CPU 卸载和 `kv_role=kv_both`，有效容量取两级池扣除保留页后可容纳的 token 数。
+MORI 引擎在构造 HiRadix 后装配 adapter。有效容量取两级池扣除保留页后可容纳的 token 数。
 
 对暂时失败的 placement，Bridge 保留有序操作并重试，相关准入等待确认。
 adapter 应允许按同一 Program 代次重放操作。
@@ -73,7 +107,7 @@ adapter 应允许按同一 Program 代次重放操作。
 
 原版规则的对应方法标在 [策略](../../../agentinfer/scheduling/mori/strategy.py)、
 [预算](../../../agentinfer/scheduling/mori/ledger.py)、
-[API 观察](../../../agentinfer/agentcache/mori/admission_api.py) 和
+[API 观察](../../../agentinfer/agentcache/mori/serving/admission_api.py) 和
 [IPC](../../../agentinfer/agentcache/mori/ipc.py) 的函数注释中。
 
 `MoriProgramAdmissionController` 处理 Program 准入。Chat 和 `POST /programs/release`

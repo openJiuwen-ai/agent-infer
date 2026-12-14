@@ -3,7 +3,8 @@
   "scenario": "baseline",
   "mark": {
     "hardware": "A3",
-    "num_cards": 16
+    "num_cards": 16,
+    "ci": "local"
   },
   "description": "GLM-5.2 TraceLab normalized JSONL replay, 24 sessions x 12 concurrency",
   "serve_env": {
