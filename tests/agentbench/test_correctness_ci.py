@@ -261,8 +261,12 @@ def test_ci_model_download_supports_optional_hf_cache(ci_environment, cache):
     ci.prepare(case)
     ci.prepare(case)
     assert ci.downloads == [((case.deploy.model.as_posix(),), {"cache_dir": cache, "max_workers": 4})]
-    ci.runtime.preflight.assert_awaited_once()
     agent = case.benchmark_params["agent-type"]
+    probes = [cmd for cmd in ci.commands if cmd[-2:] == [agent, case.benchmark_params["agent-executable"]]]
+    assert len(probes) == 1
+    assert probes[0][:3] == ["sudo", "-u", "test-user"]
+    assert "check_agent_preflight" in probes[0][-3]
+    ci.runtime.preflight.assert_not_awaited()
     assert ci.requirements == [
         ci.artifacts / agent / "bench-requirements.txt",
         ci.artifacts / agent / "evaluation-requirements.txt",

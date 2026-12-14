@@ -22,6 +22,7 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 @pytest.fixture(autouse=True)
 def mock_cli_launch(monkeypatch):
     # These tests substitute tmux and never start a Claude process.
+    monkeypatch.setattr(runner, "prepare_baseline", lambda *args: "base")
     monkeypatch.setattr(runner, "task_cli_command", lambda exe, *args, **kwargs: [str(exe)])
 
 
@@ -72,7 +73,7 @@ def _patch_runtime(
     monkeypatch.setattr(runner, "load_and_paste_file", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runner, "send_keys", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runner, "kill_server", lambda target: cleanup.append(target.socket_name))
-    monkeypatch.setattr(runner, "export_patch", lambda _workspace: patch)
+    monkeypatch.setattr(runner, "export_task_patch", lambda *args: patch.encode())
     monkeypatch.setattr(runner, "_find_transcript_path", lambda *_args: Path("transcript.jsonl"))
     monkeypatch.setattr(runner.TranscriptLoader, "load", lambda *_args: transcript)
     monkeypatch.setattr(runner, "_file_signature_async", lambda _path: asyncio.sleep(0, result=(1, 1)))
@@ -133,10 +134,10 @@ def test_patch_failure_keeps_diagnostics(tmp_path, monkeypatch):
         transcript=[{"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}}],
     )
 
-    def fail(workspace):
+    def fail(*args):
         raise OSError("patch export failed")
 
-    monkeypatch.setattr(runner, "export_patch", fail)
+    monkeypatch.setattr(runner, "export_task_patch", fail)
     request = _request(tmp_path)
     result = asyncio.run(runner.run_claude(request))
 
@@ -154,7 +155,6 @@ def test_idle_after_patch_is_failure_with_patch_evidence(tmp_path: Path, monkeyp
         patch=patch,
         action=InteractionAction(kind="check_workspace"),
     )
-    monkeypatch.setattr(runner, "workspace_has_changes", lambda _workspace: True)
 
     result = asyncio.run(runner.run_claude(_request(tmp_path)))
 
@@ -178,7 +178,7 @@ def test_early_agent_exit_is_startup_failure(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(runner, "pane_has_exited", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(runner, "capture_pane", lambda *_args, **_kwargs: "agent startup error")
     monkeypatch.setattr(runner, "kill_server", lambda *_args: None)
-    monkeypatch.setattr(runner, "export_patch", lambda _workspace: "")
+    monkeypatch.setattr(runner, "export_task_patch", lambda *args: b"")
     monkeypatch.setattr(runner, "_sleep_with_deadline", lambda *_args: asyncio.sleep(0, result=True))
 
     result = asyncio.run(runner.run_claude(_request(tmp_path)))
@@ -310,6 +310,7 @@ def test_final_evidence_stops_claude_before_patch_flush(tmp_path: Path, monkeypa
             runner.TranscriptLoader(),
             tmp_path,
             tmp_path / "transcript.jsonl",
+            tmp_path / "baseline",
         )
     )
     assert events == ["send:C-d", "interrupt-wait", "send:C-d", "flush"]

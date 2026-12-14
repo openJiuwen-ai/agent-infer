@@ -226,8 +226,8 @@ def test_explore_returns_report_after_tool_budget(tmp_path, zcode_executable):
 
 def test_serial_tasks_isolate_workspaces_and_patches(tmp_path, zcode_executable):
     """Both sibling checkouts exist throughout the run, including the first task's export."""
-    from agentinfer.agentbench.agents.zcode.patch import export_task_patch, prepare_baseline
     from agentinfer.agentbench.agents.zcode.runtime import ZCodeRuntime
+    from agentinfer.agentbench.benchkit.patch import export_task_patch, prepare_baseline
     from agentinfer.agentbench.benchkit.workspace import WorkspaceProcessOwner, prepare_workspace
 
     report = asyncio.run(ZCodeRuntime().preflight(Path(zcode_executable)))

@@ -7,7 +7,9 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -33,7 +35,7 @@ class ZCodeRuntime:
 
     async def preflight(self, executable: Path) -> AgentPreflightReport:
         with tempfile.TemporaryDirectory() as directory:
-            cwd = Path(directory)
+            cwd = Path(directory).resolve()
             home = cwd / "zcode-home"
             temporary = home / "tmp"
             temporary.mkdir(parents=True)
@@ -82,6 +84,8 @@ class ZCodeRuntime:
                         f"ZCode preflight failed: expected={ZCODE_VERSION}, path={path}\n{detail}"
                     ) from exc
 
+            # Keep argv[0] for launchers that locate their bundle relative to it.
+            path = Path(shutil.which(str(executable)) or path).absolute()
             version = await probe([str(path), "--version"])
             if version.stdout.strip() != ZCODE_VERSION:
                 raise RuntimeError(f"Expected ZCode CLI {ZCODE_VERSION}, got {version.stdout.strip()}")
@@ -89,8 +93,20 @@ class ZCodeRuntime:
             prompt.write_text("AgentBench prompt transport probe")
             workspace = cwd / "workspace"
             workspace.mkdir()
+            command = sandbox_command(path, workspace, prompt, home)
             await probe(
-                [*sandbox_command(path, workspace, prompt, home), "--prompt", str(prompt), "--help"],
+                [
+                    *command[:-1],
+                    str(Path(sys.executable).resolve()),
+                    "-I",
+                    "-c",
+                    "import runpy,sys; runpy.run_path(sys.argv[1])",
+                    str(Path(__file__).with_name("hook.py")),
+                ],
+                working_directory=workspace,
+            )
+            await probe(
+                [*command, "--prompt", str(prompt), "--help"],
                 env={**environment, **prompt_environment(prompt)},
                 working_directory=workspace,
             )

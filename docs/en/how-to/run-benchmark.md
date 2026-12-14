@@ -484,7 +484,7 @@ count, peak concurrency and delegation statuses, retaining unfinished calls on t
 
 Task artifacts include raw `transcript.jsonl`, `zcode.stderr.log`, `zcode-hooks.jsonl`, `zcode-lineage.json`,
 `zcode-config.json` and `zcode-run-status.json`. Patches use the existing `model.patch` format and exclude
-the session's generated plan file. Before launching ZCode, the runner saves the initial checkout commit
+the session's generated plan file. For ZCode, Claude Code and DSH, the runner saves the initial checkout commit
 in a private Git repository. A separate sandbox exports the final worktree against that commit, including
 edits committed during the task. The baseline SHA is recorded as `patch_base_commit` in `zcode-run-status.json`.
 Execution completion is separate from independent scoring.

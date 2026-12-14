@@ -114,7 +114,7 @@ def bootstrap(request: AgentRunRequest, bridge_url: str, token: str) -> dict[str
         hook_args.append(str(request.workspace.resolve()))
     hook = {
         "type": "process",
-        "command": sys.executable,
+        "command": str(Path(sys.executable).resolve(strict=True)),
         "args": hook_args,
         "timeoutMs": 15000,
         "onError": "deny",
