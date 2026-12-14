@@ -83,6 +83,37 @@ def test_nested_identity_only_blocks_a_waiting_parent(monkeypatch):
     assert identity()["blocks_parent"] is False
 
 
+def _tool(name):
+    return {"type": "function", "function": {"name": name}}
+
+
+@pytest.mark.parametrize("child", [False, True])
+def test_normal_mode_hides_mode_tools_without_mutating_shared_definitions(monkeypatch, child):
+    budget = TaskBudget("root", 1, 1)
+    actor = budget.admit("member", budget.root) if child else budget.root
+    module, _ = _load_extension(monkeypatch, actor)
+    allowed = [_tool("write_file"), _tool("send_message"), _tool("ask_user_question")]
+    tools = [*allowed, _tool("switch_mode"), _tool("enter_plan_mode"), _tool("exit_plan_mode")]
+    params = module.AgentBenchAffinityModelClient()._build_request_params(
+        tools=tools, tool_choice=_tool("write_file"), parallel_tool_calls=True
+    )
+    assert params["tools"] == allowed
+    assert params["tool_choice"] == _tool("write_file")
+    assert params["parallel_tool_calls"] is True
+    assert len(tools) == 6
+
+
+def test_mode_only_request_drops_dependent_options_and_stale_choices(monkeypatch):
+    module, _ = _load_extension(monkeypatch, TaskBudget("root", 1, 1).root)
+    client = module.AgentBenchAffinityModelClient()
+    switch = _tool("switch_mode")
+    params = client._build_request_params(tools=[switch], tool_choice="auto", parallel_tool_calls=True)
+    assert not {"tools", "tool_choice", "parallel_tool_calls"}.intersection(params)
+    params = client._build_request_params(tools=[switch, _tool("read_file")], tool_choice=switch)
+    assert params["tools"] == [_tool("read_file")]
+    assert "tool_choice" not in params
+
+
 def test_mcp_exec_command_remains_disabled(monkeypatch):
     _, obj = _load_extension(monkeypatch, TaskBudget("root", 1, 1).root)
     result = asyncio.run(obj._func(command="ignored"))
