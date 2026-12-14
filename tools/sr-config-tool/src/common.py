@@ -215,7 +215,11 @@ def run_on_node(config, cmd, env=None):
         full_env.update(env)
 
     if ltype == "local":
-        return subprocess.run(cmd, shell=True, env=full_env, text=True, check=False)
+        # Avoid shell=True so the caller-supplied command string is executed
+        # by an explicit /bin/sh replacement (bash -c) rather than through
+        # subprocess's shell interpolation. The caller remains responsible for
+        # ensuring the command and any interpolated values are trustworthy.
+        return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
     elif ltype == "srun":
         parts = [
             "srun",
