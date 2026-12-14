@@ -6,11 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentinfer.agentcache.mori.admission import (
-    BackendObservation,
-    InvalidMoriAdmission,
-    MoriProgramAdmissionController,
-)
 from agentinfer.agentcache.mori.ipc import (
     ATTEMPT_ARG,
     CHILD_COUNT_ARG,
@@ -19,6 +14,11 @@ from agentinfer.agentcache.mori.ipc import (
     PREPARATION_NS_ARG,
     PROGRAM_ARG,
     chat_facts,
+)
+from agentinfer.agentcache.mori.runtime.controller import (
+    BackendObservation,
+    InvalidMoriAdmission,
+    MoriProgramAdmissionController,
 )
 from agentinfer.scheduling import runtime
 from agentinfer.scheduling.mori import MoriConfig
@@ -467,8 +467,8 @@ def test_api_preserves_add_progress_end_and_release_order():
     from vllm.v1.request import Request as NativeRequest
     from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
 
-    from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
     from agentinfer.agentcache.mori.ipc import UTILITY_METHOD, handle_event
+    from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddleware
 
     host = RecordingHost(300, 10)
     bridge = MoriProgramAdmissionController(host, MoriConfig())
@@ -538,7 +538,7 @@ def test_idle_owner_timer_dispatches_newly_admitted_work_and_closes_retained_req
 
     from vllm.v1.engine.core import EngineCoreProc
 
-    from agentinfer.agentcache.mori.timer import install_mori_timer
+    from agentinfer.agentcache.mori.runtime.timer import install_mori_timer
 
     host = RecordingHost(200, 400)
     admission = MoriProgramAdmissionController(host, MoriConfig(interval_seconds=0.01))
@@ -628,7 +628,7 @@ def test_authenticated_program_routes_share_id_resolution_before_core(configured
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    from agentinfer.agentcache.mori.admission_api import MoriSchedulingMiddleware
+    from agentinfer.agentcache.mori.serving.admission_api import MoriSchedulingMiddleware
 
     events = []
     submitted = []

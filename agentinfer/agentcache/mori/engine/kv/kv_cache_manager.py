@@ -14,15 +14,15 @@ from vllm.v1.core.kv_cache_utils import KVCacheBlock, make_block_hash_with_group
 from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.request import Request, RequestStatus
 
-from agentinfer.agentcache.mori.block_pool import MoriBlockPool
-from agentinfer.agentcache.mori.hiradix import HiRadix
-from agentinfer.agentcache.mori.programs import request_program
+from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.programs import request_program
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
     from vllm.v1.kv_cache_interface import KVCacheConfig
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
 logger = init_logger("vllm.agentinfer.mori.kv_cache_manager")
 

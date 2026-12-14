@@ -10,8 +10,8 @@ from collections.abc import Callable
 from functools import wraps
 from threading import Timer
 
-from agentinfer.agentcache.mori.admission import InvalidMoriAdmission, MoriProgramAdmissionController
 from agentinfer.agentcache.mori.ipc import native_finished_requests, send_retained_aborts
+from agentinfer.agentcache.mori.runtime.controller import InvalidMoriAdmission, MoriProgramAdmissionController
 
 logger = logging.getLogger(__name__)
 _DEADLINE = "agentinfer.mori.deadline"

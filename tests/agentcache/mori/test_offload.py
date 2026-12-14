@@ -21,11 +21,11 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import RequestStatus
 
-from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
+from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 from tests.agentcache.mori.helpers import _request, _test_controller, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
-pytestmark = test_marks(hardware="cpu")
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 def test_writeback_keeps_gpu_victim_order_and_assigns_host_slots_in_prefix_order(cache):

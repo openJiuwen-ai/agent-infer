@@ -63,6 +63,12 @@ repos:
     stages: [manual]
 - repo: local
   hooks:
+  - id: check-test-marks
+    name: Check pytest CI labels
+    entry: python tools/pre_commit/check_test_marks.py
+    language: python
+    additional_dependencies: [pytest>=7, pytest-timeout, pyyaml]
+    files: '^(tests/.*\.(py|json)|pyproject\.toml|\.buildkite/.*\.ya?ml|tools/pre_commit/check_test_marks\.py)$'
   - id: mypy-added
     name: Mypy for staged Python additions
     entry: python tools/pre_commit/check_added_mypy.py

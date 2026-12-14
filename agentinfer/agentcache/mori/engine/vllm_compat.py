@@ -134,8 +134,8 @@ def install_mori_request_preprocessing() -> None:
     """Validate MORI inputs before native ADD and install the Program block hasher."""
     from vllm.v1.engine.core import EngineCore
 
-    from agentinfer.agentcache.mori.prefix_hash import MORIProgramBlockHasher
-    from agentinfer.agentcache.mori.scheduler import MoriScheduler
+    from agentinfer.agentcache.mori.engine.kv.prefix_hash import MORIProgramBlockHasher
+    from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler
 
     _require_members(EngineCore, "preprocess_add_request")
     _require_keywords(EngineCore.preprocess_add_request, "request")
@@ -167,7 +167,7 @@ def install_mori_inline_eviction_writeback() -> None:
     from vllm.v1.simple_kv_offload.copy_backend import DmaCopyBackend
     from vllm.v1.simple_kv_offload.worker import SimpleCPUOffloadWorker
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     _require_members(EngineCore, "_initialize_effective_attention_block_size")
     native = EngineCore._initialize_effective_attention_block_size
@@ -237,7 +237,7 @@ def install_mori_layerwise_graph_dispatch() -> None:
     from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor, CudaGraphManager
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     _require_members(CUDAGraphMode, "FULL", "NONE", "PIECEWISE")
     _require_members(CudaGraphManager, "dispatch")
@@ -356,7 +356,7 @@ def mori_block_pool_constructor() -> Iterator[None]:
     """Use the MORI pool while a coordinator constructs its physical slots."""
     from vllm.v1.core import kv_cache_coordinator
 
-    from agentinfer.agentcache.mori.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
 
     with _mori_constructors(((kv_cache_coordinator, "BlockPool", MoriBlockPool),)):
         yield
@@ -367,7 +367,7 @@ def mori_gpu_constructors(vllm_config, kv_cache_config) -> Iterator[None]:
     """Adapt the native scheduler's request manager for this KV configuration."""
     from vllm.v1.core.sched import scheduler
 
-    from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
+    from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 
     with _CONSTRUCTION_LOCK:
         require_mori_engine_abi()

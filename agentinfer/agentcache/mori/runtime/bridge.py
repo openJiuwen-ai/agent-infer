@@ -8,11 +8,11 @@ from vllm.v1.request import RequestStatus
 
 from agentinfer.agentcache.core.scheduler import add_to_native_waiting, admission_settings
 from agentinfer.agentcache.core.vllm_logging import attach_agentinfer_to_vllm_logging
-from agentinfer.agentcache.mori.admission import MoriProgramAdmissionController
+from agentinfer.agentcache.mori.engine.scheduler import MoriAsyncScheduler, MoriScheduler
 from agentinfer.agentcache.mori.ipc import install_core_utility, native_finished_requests
-from agentinfer.agentcache.mori.program_cache import HiRadixProgramCache
-from agentinfer.agentcache.mori.scheduler import MoriAsyncScheduler, MoriScheduler
-from agentinfer.agentcache.mori.timer import install_mori_timer
+from agentinfer.agentcache.mori.runtime.controller import MoriProgramAdmissionController
+from agentinfer.agentcache.mori.runtime.program_cache import HiRadixProgramCache
+from agentinfer.agentcache.mori.runtime.timer import install_mori_timer
 
 
 class _MoriProgramAdmissionMixin:
