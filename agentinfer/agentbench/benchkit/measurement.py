@@ -35,6 +35,7 @@ class TaskMeasurement:
     limit: int
     on_cutoff: Callable[[], Awaitable[None]] | None = None
     admissions: dict[str, Admission] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list, init=False)
     started_at: str | None = None
     cutoff_at: str | None = None
     duration_seconds: float | None = None
@@ -71,6 +72,10 @@ class TaskMeasurement:
                 started = time.monotonic()
             try:
                 await execute(task, position)
+            except Exception as exc:
+                if entry.measured:
+                    raise
+                self.warnings.append(f"Refill {task.instance_id}: {type(exc).__name__}: {exc}")
             finally:
                 entry.ended_at = utc_now().isoformat()
             if entry.measured:
@@ -78,6 +83,14 @@ class TaskMeasurement:
                 if finished == self.limit:
                     self.cutoff_at = entry.ended_at
                     self.duration_seconds = time.monotonic() - started
+
+        async def publish() -> None:
+            if self.on_cutoff is not None:
+                try:
+                    await self.on_cutoff()
+                except Exception as exc:
+                    # The finalizer retries from the closed trace if the early snapshot failed.
+                    self.warnings.append(f"Cutoff snapshot: {type(exc).__name__}: {exc}")
 
         try:
             while self.cutoff_at is None:
@@ -95,7 +108,7 @@ class TaskMeasurement:
                 job.cancel()
             pending: list[Awaitable[None]] = list(active)
             if self.cutoff_at is not None and self.on_cutoff is not None:
-                pending.append(self.on_cutoff())
+                pending.append(publish())
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="workspace-stop") as cleanup:
                 if active and cancel_setup is not None:
                     # Workspace preparation can occupy every default executor worker.

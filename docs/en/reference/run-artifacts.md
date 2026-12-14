@@ -7,6 +7,9 @@ With `--measure-first-tasks`, the summary includes only the first K tasks admitt
 sessions. Throughput uses `measurement.duration_seconds`, from the first admission to the last measured task
 finishing. The task index records admission order, timestamps and sample membership. Raw request and task files
 include refill work. Instance-wide vLLM metrics are unavailable when refill tasks ran.
+Refill failures and early snapshot errors appear in the manifest evidence and final summary under
+`source_health`. If early publication fails, finalization recomputes the sample from the closed trace.
+A measured task exception still aborts the run. An unclosed window has no throughput estimate.
 
 Admission (`task_index.json` field `admitted_at`) marks acquisition of an execution slot, before workspace or
 Harbor setup. At cutoff, BenchKit flushes recorded requests and atomically publishes `summary.json` with

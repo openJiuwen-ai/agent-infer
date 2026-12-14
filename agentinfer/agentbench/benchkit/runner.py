@@ -298,6 +298,12 @@ async def run_benchmark(
                 captures.extend(
                     EvidenceCapture(source, path, True, None, {}) for source, path in analysis_artifacts.items()
                 )
+        if measurement is not None:
+            if measurement.cutoff_at is None:
+                measurement.warnings.append("Measurement window did not close; throughput is unavailable")
+            captures.extend(
+                EvidenceCapture("measurement", None, False, warning, {}) for warning in measurement.warnings
+            )
         finalization = finalizer(facts, correctness_capture, run_wall_time_seconds, finished_at).finalize()
         finalization_errors.extend(finalization.finalization_errors)
 

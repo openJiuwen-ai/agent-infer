@@ -17,9 +17,6 @@ from ..agents.dsh.instance import DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, bu
 from ..agents.dsh.profiles import get_profile
 from ..agents.dsh.runtime import DSH_NODE_VERSION_RANGE, DSH_VERSION, node_version_supported
 
-# DSH's shebang resolves Node through PATH; task images can put an older
-# interpreter ahead of /usr/local/bin.
-_DSH_COMMAND = 'PATH="/opt/agentbench-node/bin:$PATH" /usr/local/bin/dsh'
 _REMOTE_HOME = "/tmp/agentbench-dsh-home"
 _REMOTE_LOGS = "/logs/agent/agentbench-dsh"
 
@@ -70,7 +67,7 @@ class DshHarborAgent(BaseAgent):
             "chmod 755 /opt/agentbench-node/bin/node; "
             "ln -sfn /opt/agentbench-node/bin/node /usr/local/bin/node; "
             "ln -sfn /opt/agentbench-dsh/lib/bin.js /usr/local/bin/dsh; "
-            "/opt/agentbench-node/bin/node --version"
+            "node --version"
         )
         node_check = await environment.exec(command, timeout_sec=60, user="root")
         if node_check.return_code:
@@ -78,7 +75,7 @@ class DshHarborAgent(BaseAgent):
         node_version = node_check.stdout.strip()
         if not node_version_supported(node_version):
             raise RuntimeError(f"DSH requires Node.js {DSH_NODE_VERSION_RANGE}; found {node_version} in the container")
-        dsh_check = await environment.exec(f"{_DSH_COMMAND} --version", timeout_sec=60, user="root")
+        dsh_check = await environment.exec("dsh --version", timeout_sec=60, user="root")
         if dsh_check.return_code:
             raise RuntimeError(f"DSH setup failed: {dsh_check.stderr or dsh_check.stdout}")
 
@@ -105,7 +102,7 @@ class DshHarborAgent(BaseAgent):
             "GIT_PAGER": "cat",
         }
         init = await environment.exec(
-            f"mkdir -p {_REMOTE_HOME} {_REMOTE_LOGS} && {_DSH_COMMAND} --profile headless --dump-config"
+            f"mkdir -p {_REMOTE_HOME} {_REMOTE_LOGS} && dsh --profile headless --dump-config"
             f" > {_REMOTE_LOGS}/init-config.yaml 2> {_REMOTE_LOGS}/init.stderr.log",
             env=env,
             timeout_sec=120,
@@ -154,7 +151,7 @@ class DshHarborAgent(BaseAgent):
         await self._upload_text(environment, "prompt.txt", prompt + instruction + "\n")
         patch = shlex.quote(f"{_REMOTE_HOME}/agentbench.patch.yml")
         checked = await environment.exec(
-            f"{_DSH_COMMAND} --profile headless --patch {patch} --dump-config"
+            f"dsh --profile headless --patch {patch} --dump-config"
             f" > {_REMOTE_LOGS}/effective-config.yaml 2> {_REMOTE_LOGS}/config.stderr.log",
             env=env,
             timeout_sec=120,
@@ -162,7 +159,7 @@ class DshHarborAgent(BaseAgent):
         if checked.return_code:
             raise RuntimeError(f"DSH profile configuration failed: {checked.stderr or checked.stdout}")
         completed = await environment.exec(
-            f"{_DSH_COMMAND} --profile headless --patch {patch} --json < {_REMOTE_HOME}/prompt.txt"
+            f"dsh --profile headless --patch {patch} --json < {_REMOTE_HOME}/prompt.txt"
             f" > {_REMOTE_LOGS}/stdout.jsonl 2> {_REMOTE_LOGS}/stderr.log",
             env=env,
         )

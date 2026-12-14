@@ -545,3 +545,45 @@ def test_compare_requires_prefix_query_evidence_for_cold_confirmation(tmp_path: 
 
     assert result["metadata"]["baseline_cold_confirmed"] is False
     assert result["metadata"]["candidate_cold_confirmed"] is False
+
+
+def test_regression_report_uses_matching_measurement_windows(tmp_path):
+    import runpy
+
+    skill = runpy.run_path(
+        str(
+            Path(__file__).resolve().parents[2]
+            / "skills/agentbench-investigate-regression/analyze_benchmark_regression.py"
+        )
+    )
+
+    def run(k, duration, wall):
+        return {
+            "path": str(tmp_path),
+            "manifest": {"config": {"experiment": {"measure_first_tasks": k}}},
+            "summary": {
+                "measurement": {"first_tasks": k, "duration_seconds": duration} if k else None,
+                "run_wall_time_seconds": wall,
+                "execution": {"available": True},
+                "requests": {"input_tokens": 10, "latency_seconds": {"mean": duration}},
+            },
+            "task_index": {},
+            "cold_confirmed": False,
+        }
+
+    base = run(2, 5, 100)
+    full = run(None, 5, 100)
+    for other in (full, run(3, 5, 100)):
+        comparable = skill["comparability"](base, other, allow_commit_mismatch=True)
+        assert not comparable["configuration_comparable"]
+        assert {c["field"] for c in comparable["configuration_checks"] if c["match"] is False} >= {
+            "experiment.measure_first_tasks",
+            "measurement.first_tasks",
+        }
+    candidate = run(2, 10, 80)
+    comparable = skill["comparability"](base, candidate, allow_commit_mismatch=True)
+    assert comparable["configuration_comparable"]
+    deltas = skill["summary_deltas"](base, candidate)
+    assert deltas["measurement_duration_seconds"]["delta_percent"] == 100
+    assert deltas["run_wall_time_seconds"]["delta_percent"] == -20
+    assert skill["_classify"](comparable, deltas)[0] == "SERVING_REGRESSION"

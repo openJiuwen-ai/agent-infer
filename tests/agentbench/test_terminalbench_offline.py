@@ -157,8 +157,8 @@ def test_dsh_container_checks_node_before_running_dsh(tmp_path, version, support
 
     if supported:
         asyncio.run(agent.setup(Environment()))
-        assert commands[-2].endswith("/opt/agentbench-node/bin/node --version")
-        assert commands[-1] == 'PATH="/opt/agentbench-node/bin:$PATH" /usr/local/bin/dsh --version'
+        assert commands[-2].endswith("node --version")
+        assert commands[-1] == "dsh --version"
     else:
         with pytest.raises(RuntimeError, match="DSH requires Node.js"):
             asyncio.run(agent.setup(Environment()))

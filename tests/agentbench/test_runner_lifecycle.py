@@ -793,6 +793,10 @@ def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkey
         )
         with (output / "requests.jsonl").open("a") as stream:
             print(json.dumps(asdict(fact)), file=stream)
+            if task.instance_id == "A":
+                # Already on disk at snapshot time, but timestamped beyond the cutoff.
+                future = replace(fact, request_id="future", finished_at="2099-01-01T00:00:00+00:00")
+                print(json.dumps(asdict(future)), file=stream)
         if task.instance_id == "A":
             await asyncio.wait_for(filler_started.wait(), timeout=5)
         elif task.instance_id == "D":
@@ -874,10 +878,11 @@ def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkey
         ("C", 3, False),
         ("D", 4, False),
     ]
+    assert window["started_at"] == index[0]["admitted_at"]
     assert window["cutoff_at"] == index[0]["ended_at"] < index[3]["ended_at"]
     assert index[1]["termination_reason"] == "timeout"
     assert index[3]["termination_reason"] == "cancelled"
-    assert len((output / "requests.jsonl").read_text().splitlines()) == 5
+    assert len((output / "requests.jsonl").read_text().splitlines()) == 6
     if dataset == "terminalbench":
         correctness = json.loads((output / "correctness.json").read_text())
         assert correctness["task_ids"] == ["A", "B"]
@@ -908,16 +913,13 @@ def test_cutoff_without_refills_and_trace_flush_failure(tmp_path, monkeypatch, f
         await context.measurement.run(context.tasks, 1, execute)
 
     monkeypatch.setattr(runner, "_run_tasks", run_tasks)
-    if flush_error:
-        with pytest.raises(RuntimeError, match="trace flush failed"):
-            asyncio.run(runner.run_benchmark(config))
-    else:
-        asyncio.run(runner.run_benchmark(config))
+    asyncio.run(runner.run_benchmark(config))
     flush.assert_awaited_once()
     assert snapshots.await_count == 2
     summary = json.loads((config.experiment.result_dir / "summary.json").read_text())
     assert summary["tasks"]["completed"] == 1
-    assert summary["lifecycle"]["status"] == ("failed" if flush_error else "completed")
+    assert summary["lifecycle"]["status"] == "completed"
+    assert any("trace flush failed" in reason for reason in summary["source_health"]["reasons"]) == flush_error
     assert "test_end_capture" in summary["vllm"]["reason"]
 
 
@@ -1006,3 +1008,76 @@ def test_cutoff_can_terminate_workspace_when_default_executor_is_full():
         assert terminated == [True]
 
     asyncio.run(exercise())
+
+
+def test_measurement_duration_starts_at_first_admission(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from agentinfer.agentbench.benchkit import measurement
+
+    window = measurement.TaskMeasurement(2)
+    clock = Mock(side_effect=[100.0, 102.5])
+    monkeypatch.setattr(measurement, "time", SimpleNamespace(monotonic=clock))
+    tasks = [_task(), replace(_task(), instance_id="second")]
+    asyncio.run(window.run(tasks, 1, lambda *_: asyncio.sleep(0)))
+    assert window.started_at == window.admissions[tasks[0].instance_id].admitted_at
+    assert window.cutoff_at == window.admissions["second"].ended_at
+    assert window.duration_seconds == 2.5
+
+
+@pytest.mark.parametrize("teardown", [False, True])
+def test_refill_exception_preserves_the_measured_window(teardown):
+    from dataclasses import replace
+
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    async def run():
+        refill = asyncio.Event()
+        window = TaskMeasurement(1)
+
+        async def execute(task, position):
+            if position == 0:
+                await refill.wait()
+                return
+            refill.set()
+            if teardown:
+                try:
+                    await asyncio.Future()
+                finally:
+                    raise RuntimeError("cleanup failed")
+            raise RuntimeError("startup failed")
+
+        await window.run([_task(), replace(_task(), instance_id="extra")], 2, execute)
+        assert window.cutoff_at and window.admissions["extra"].ended_at
+        message = "cleanup failed" if teardown else "startup failed"
+        assert window.warnings == [f"Refill extra: RuntimeError: {message}"]
+
+    asyncio.run(run())
+
+
+def test_measured_exception_leaves_throughput_unavailable(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import runner
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    config.experiment.measure_first_tasks = 1
+    monkeypatch.setattr(runner, "load_tasks", lambda *_: [_task()])
+
+    async def run_tasks(context, *_args):
+        context.trace_path.touch()
+
+        async def execute(*_args):
+            raise RuntimeError("measured startup failed")
+
+        await context.measurement.run(context.tasks, 1, execute)
+
+    monkeypatch.setattr(runner, "_run_tasks", run_tasks)
+    with pytest.raises(RuntimeError, match="measured startup failed"):
+        asyncio.run(runner.run_benchmark(config))
+    summary = json.loads((config.experiment.result_dir / "summary.json").read_text())
+    assert summary["lifecycle"]["status"] == "failed"
+    assert summary["measurement"]["cutoff_at"] is None
+    assert any("window did not close" in reason for reason in summary["source_health"]["reasons"])
+    for metric in ("request", "input_token", "output_token"):
+        assert summary[f"{metric}_throughput_per_second"] is None

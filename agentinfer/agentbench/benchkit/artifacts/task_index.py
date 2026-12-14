@@ -54,7 +54,11 @@ class TaskIndex:
         data = asdict(self)
         if measurement is not None:
             for row in data["tasks"]:
-                row.update(asdict(measurement.admissions[row["instance_id"]]))
+                admission = measurement.admissions.get(row["instance_id"])
+                if admission is None:
+                    row.update(measured=False, start_order=None, admitted_at=None, ended_at=None)
+                else:
+                    row.update(asdict(admission))
         return data
 
 
