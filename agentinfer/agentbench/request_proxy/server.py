@@ -34,9 +34,7 @@ from agentinfer.scheduling.identity import (
 from .observers import _normalize_usage
 from .request_trace import RequestFact, RequestTraceWriter, TraceHealth
 
-_ROUTING_RESPONSE_HEADERS = frozenset(
-    {"x-vsr-config-version", "x-vsr-replay-id", "x-vsr-selected-model", "x-vsr-returned-model"}
-)
+_ROUTING_RESPONSE_HEADERS = frozenset({"x-vsr-config-version", "x-vsr-replay-id", "x-vsr-selected-model"})
 _PROTOCOL_REQUEST_HEADERS = frozenset(
     {
         "accept",
@@ -330,7 +328,7 @@ class RequestProxyServer:
                 cached_tokens=_int_or_none(usage.get("cache_read_input_tokens")),
                 upstream=self.upstream_url,
                 error=error,
-                response_headers=routing_headers,
+                response_headers=routing_headers or None,
             )
         )
 
@@ -356,21 +354,31 @@ class RequestProxyServer:
             return self._close_health
 
 
-async def _serve_request_proxy(config: RequestProxyLaunchConfig) -> None:
-    writer = RequestTraceWriter(config.trace_path)
-    uvicorn_server: uvicorn.Server
-    proxy = RequestProxyServer(
+def build_request_proxy(
+    config: RequestProxyLaunchConfig,
+    writer: RequestTraceWriter,
+    shutdown_callback: Callable[[], None] | None = None,
+) -> RequestProxyServer:
+    """Build the proxy for one launch config so every spawn path shares the wiring."""
+
+    return RequestProxyServer(
         config.upstream_url,
         config.run_id,
         writer,
         config.request_timeout_seconds,
         config.shutdown_token,
         shutdown_timeout_seconds=config.shutdown_timeout_seconds,
-        shutdown_callback=lambda: setattr(uvicorn_server, "should_exit", True),
+        shutdown_callback=shutdown_callback,
         endpoint=config.endpoint,
         upstream_api_key=config.upstream_api_key,
         record_routing_headers=config.record_routing_headers,
     )
+
+
+async def _serve_request_proxy(config: RequestProxyLaunchConfig) -> None:
+    writer = RequestTraceWriter(config.trace_path)
+    uvicorn_server: uvicorn.Server
+    proxy = build_request_proxy(config, writer, lambda: setattr(uvicorn_server, "should_exit", True))
     uvicorn_server = uvicorn.Server(
         uvicorn.Config(proxy.app, host=config.host, port=config.port, log_level="warning", access_log=False)
     )

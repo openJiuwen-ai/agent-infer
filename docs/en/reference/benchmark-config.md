@@ -113,8 +113,9 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 Enable `request_proxy.record_routing_headers` to join a request to a vLLM Semantic Router replay.
 The optional `response_headers` object contains only the returned `x-vsr-replay-id`, `x-vsr-config-version`,
-`x-vsr-selected-model`, and `x-vsr-returned-model` fields. The proxy omits the object when capture is disabled
-or none of these headers are present. This setting applies to streaming and buffered responses.
+and `x-vsr-selected-model` fields. `x-vsr-config-version` is emitted by Semantic Router v0.5.0 and later.
+The proxy omits the object when capture is disabled or none of these headers are present. This setting applies
+to streaming and buffered responses.
 
 ## Path Resolution
 
