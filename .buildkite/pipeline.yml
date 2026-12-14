@@ -11,7 +11,7 @@
 # The second one is on by default, and it drops the label event when that
 # commit was already built.
 env:
-  # Match the public GitHub route already used by the CI host checkout.
+  # Route GitHub fetches inside CI images through the public proxy.
   GITHUB_GIT_BASE_URL: "https://ghfast.top/https://github.com/"
 
 steps:

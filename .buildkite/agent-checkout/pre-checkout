@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+if [ -n "${AGENTINFER_CHECKOUT_GIT:-}" ]; then
+    # The agent can recreate its checkout directory between attempts.
+    AGENTINFER_CHECKOUT_STATE=$(mktemp /tmp/agentinfer-checkout.XXXXXXXX) || exit 1
+    export AGENTINFER_CHECKOUT_STATE
+fi

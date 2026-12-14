@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+set -eu
+
+case "${BUILDKITE_ORGANIZATION_SLUG:-}:${BUILDKITE_PIPELINE_SLUG:-}:${BUILDKITE_REPO:-}" in
+    openjiuwenai:agent-infer-gate:https://github.com/openJiuwen-ai/agent-infer.git)
+        AGENTINFER_CHECKOUT_BIN=$(CDPATH='' cd "$(dirname "$0")/bin" && pwd)
+        AGENTINFER_CHECKOUT_GIT=$(command -v git)
+        AGENTINFER_CHECKOUT_REPO=$BUILDKITE_REPO
+        export AGENTINFER_CHECKOUT_BIN AGENTINFER_CHECKOUT_GIT AGENTINFER_CHECKOUT_REPO
+        export PATH="$AGENTINFER_CHECKOUT_BIN:$PATH"
+        # Keep the agent responsible for cleaning up and retrying the checkout.
+        exec buildkite-agent bootstrap --checkout-attempts 4 --git-checkout-timeout 60 "$@"
+        ;;
+esac
+
+exec buildkite-agent bootstrap "$@"
