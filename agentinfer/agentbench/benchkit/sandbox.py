@@ -50,6 +50,7 @@ def system_sandbox(*task_paths: Path) -> list[str]:
 
 
 def mount_runtime(command: list[str], runtime_paths: Sequence[Path], task_paths: tuple[Path, ...]) -> None:
+    task_paths = tuple(p.resolve() for p in task_paths)
     for path in dict.fromkeys(runtime_paths):
         source = path.resolve(strict=True)
         if not path.is_absolute() or any(p.is_relative_to(source) for p in task_paths):
@@ -73,10 +74,12 @@ def task_cli_command(
     state = state.resolve(strict=True)
     if state.is_relative_to(workspace) or workspace.is_relative_to(state):
         raise ValueError("Agent workspace and runtime state must be separate")
-    task_paths = (workspace, state, *readonly, *writable)
     for entry in (*readonly, *writable):
         if entry.is_symlink() or not entry.is_file() or entry.parent.resolve() != state.parent:
             raise ValueError(f"Expected a regular file in this task's artifact directory: {entry}")
+    readonly = tuple(entry.resolve(strict=True) for entry in readonly)
+    writable = tuple(entry.resolve(strict=True) for entry in writable)
+    task_paths = (workspace, state, *readonly, *writable)
     command = system_sandbox(*task_paths)
     launcher = shutil.which(str(executable))
     if not launcher:

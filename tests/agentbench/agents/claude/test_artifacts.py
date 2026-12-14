@@ -19,6 +19,7 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 @pytest.fixture(autouse=True)
 def mock_cli_launch(monkeypatch):
     # These tests substitute tmux and never start a Claude process.
+    monkeypatch.setattr(runner, "prepare_baseline", lambda *args: "base")
     monkeypatch.setattr(runner, "task_cli_command", lambda exe, *args, **kwargs: [str(exe)])
 
 
@@ -51,7 +52,7 @@ def test_runtime_artifacts_exclude_auth_token(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(runner, "set_history_limit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runner, "session_exists", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(runner, "kill_server", lambda *_args: None)
-    monkeypatch.setattr(runner, "export_patch", lambda _workspace: "")
+    monkeypatch.setattr(runner, "export_task_patch", lambda *args: b"")
     monkeypatch.setattr(runner, "_sleep_with_deadline", lambda *_args: asyncio.sleep(0, result=True))
 
     asyncio.run(runner.run_claude(request))

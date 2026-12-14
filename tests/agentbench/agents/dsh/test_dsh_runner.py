@@ -54,6 +54,13 @@ def _completed_turn_events() -> list[dict]:
 
 @pytest.fixture
 def request_factory(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit.workspace import export_patch
+
+    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.prepare_baseline", lambda *args: "base")
+    monkeypatch.setattr(
+        "agentinfer.agentbench.agents.dsh.runner.export_task_patch",
+        lambda workspace, baseline, exclude, owner: export_patch(workspace, owner).encode(),
+    )
     # Scripted lifecycle probes report host PIDs and write instrumentation beside DSH_HOME.
     monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.dsh_command", lambda exe, *a, **kw: [str(exe)])
     workspace = tmp_path / "workspace"
@@ -186,7 +193,7 @@ def test_patch_timeout_preserves_existing_failure(request_factory, monkeypatch, 
     def timed_out(*args, **kwargs):
         raise TimeoutError("patch export expired")
 
-    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.export_patch", timed_out)
+    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.export_task_patch", timed_out)
     request = request_factory(mode, timeout_seconds=2.0)
     result = asyncio.run(run_dsh(request))
     assert result.outcome is AgentRunOutcome.FAILED

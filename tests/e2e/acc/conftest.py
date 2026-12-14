@@ -180,7 +180,23 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
                     "/bin/true",
                 ]
                 subprocess.run(probe_prefix + ["bwrap", *namespace_probe], check=True)
-            asyncio.run(get_runtime(agent).preflight(Path(case.benchmark_params["agent-executable"])))
+            executable = case.benchmark_params["agent-executable"]
+            if probe_prefix:
+                subprocess.run(
+                    probe_prefix
+                    + [
+                        sys.executable,
+                        "-c",
+                        "import asyncio, sys; from pathlib import Path; "
+                        "from agentinfer.agentbench.agents.preflight import check_agent_preflight; "
+                        "asyncio.run(check_agent_preflight(sys.argv[1], Path(sys.argv[2])))",
+                        agent,
+                        str(executable),
+                    ],
+                    check=True,
+                )
+            else:
+                asyncio.run(get_runtime(agent).preflight(Path(executable)))
             if agent == "jiuwenswarm":
                 python = _jiuwen_python(case.benchmark_params["agent-executable"])
                 client_probe_script = textwrap.dedent("""\

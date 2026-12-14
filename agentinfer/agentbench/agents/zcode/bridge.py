@@ -5,7 +5,6 @@
 
 import asyncio
 import json
-import os
 import secrets
 import socket
 from contextlib import asynccontextmanager, contextmanager
@@ -119,17 +118,21 @@ class ZCodeBridge:
 
     def file_denial(self, name: str, args: dict, cwd: str | None) -> str | None:
         workspace = self.request.workspace.resolve()
-        target = args.get("path", ".") if name in {"Glob", "Grep"} else args.get("file_path")
+        target = args.get("path") if name in {"Glob", "Grep"} else args.get("file_path")
+        if target is None and name in {"Glob", "Grep"}:
+            target = "."
         if not isinstance(target, str) or not target.strip() or target.startswith("~"):
             return "Provide a path inside this task's workspace."
         try:
             directory = workspace if cwd is None else Path(cwd)
             if not directory.is_absolute() or not directory.resolve().is_relative_to(workspace):
                 return "Tool working directory must be inside this task's workspace."
-            # ZCode normalizes dot segments before accessing the filesystem.
-            resolved = Path(os.path.normpath(directory / target)).resolve()
+            resolved = (directory / target).resolve()
             if name == "Glob" and resolved.is_relative_to(workspace):
-                resolved = (resolved / args.get("pattern", "")).resolve()
+                pattern = Path(args.get("pattern", ""))
+                if any(part.startswith(("~", "[", "{")) or part == ".." or "{" in part for part in pattern.parts):
+                    return "Use a glob pattern inside this task's workspace."
+                resolved = (resolved / pattern).resolve()
         except (OSError, RuntimeError, TypeError, ValueError):
             return "Cannot resolve this path inside the task workspace."
         if not resolved.is_relative_to(workspace):

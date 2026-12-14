@@ -335,7 +335,8 @@ def test_preflight_isolates_all_cli_probes(tmp_path, monkeypatch):
     for row in rows:
         assert Path(row["cwd"]) != tmp_path
         probe_root = Path(row["paths"]["HOME"]).parent
-        assert Path(row["cwd"]) == (probe_root / "workspace" if row["args"][0] == "--prompt" else probe_root)
+        expected = probe_root / "workspace" if row["args"][0] == "--prompt" else probe_root
+        assert Path(row["cwd"]).resolve() == expected.resolve()
         assert all(Path(value).resolve().is_relative_to(probe_root) for value in row["paths"].values())
         assert not row["personal"] and not row["credential"]
         if row["args"][0] != "--prompt":
@@ -456,7 +457,7 @@ def test_sandbox_requires_bubblewrap(request_data, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("runtime_root", ["workspaces", "workspaces/second"])
+@pytest.mark.parametrize("runtime_root", ["workspaces", "workspaces/second", "tasks/second"])
 def test_runtime_paths_cannot_expose_sibling_workspaces(tmp_path, monkeypatch, runtime_root):
     from agentinfer.agentbench.agents.zcode.sandbox import sandbox_command
 
@@ -531,10 +532,26 @@ def test_sandbox_supports_interpreter_aliases(tmp_path, monkeypatch, alias):
     base = prefix / "bin" / interpreter.name if alias == "uv" else Path(alias)
     if not base.exists():
         pytest.skip(f"System interpreter alias unavailable: {base}")
-    monkeypatch.setattr(sys, "_base_executable", str(base))
+    shim = tmp_path / "home/.local/bin/python"
+    shim.parent.mkdir(parents=True)
+    shim.symlink_to(base)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setattr(sys, "_base_executable", str(tmp_path / "home/bin/python"))
     monkeypatch.setattr("shutil.which", lambda name: str(interpreter))
     command = sandbox_command(interpreter, workspace, prompt, home)
     mounts = {command[i + 2]: command[i + 1] for i, arg in enumerate(command) if arg == "--ro-bind"}
     assert "/" not in mounts
-    if alias == "uv":
-        assert mounts[str(prefix)] == str(prefix.resolve())
+    assert mounts[str(base.resolve())] == str(base.resolve())
+    assert str(tmp_path / "home") not in mounts
+
+
+def test_file_policy_handles_optional_paths_and_expanded_patterns(request_data, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "linked").symlink_to(tmp_path, target_is_directory=True)
+    bridge = ZCodeBridge(replace(request_data, workspace=workspace, profile_name="single"))
+    for tool in ("Grep", "Glob"):
+        assert bridge.file_denial(tool, {"path": None, "pattern": "**/*.py"}, None) is None
+    for pattern in ("{.,..}/src/*.py", "[.][.]/src/*.py", "~/secret"):
+        assert bridge.file_denial("Glob", {"pattern": pattern}, None)
+    assert bridge.file_denial("Read", {"file_path": "linked/../file"}, None)

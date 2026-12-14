@@ -517,7 +517,7 @@ agent:
 
 任务目录包含原始 `transcript.jsonl`、`zcode.stderr.log`、`zcode-hooks.jsonl`、`zcode-lineage.json`、
 `zcode-config.json` 和 `zcode-run-status.json`。代码修改导出为 `model.patch`，其中会排除当前会话自动生成的计划文件。
-运行器在启动 ZCode 前将工作区的初始提交保存到私有 Git 仓库，再通过独立沙箱对照该提交导出最终工作区，
+运行器在启动 ZCode、Claude Code 或 DSH 前将工作区的初始提交保存到私有 Git 仓库，再通过独立沙箱对照该提交导出最终工作区，
 包含任务中已经提交的修改。基线提交 SHA 记录在 `zcode-run-status.json` 的 `patch_base_commit` 字段。
 `completed` 表示执行完成，代码正确性由评测器独立评分。
 

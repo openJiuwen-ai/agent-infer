@@ -10,9 +10,11 @@ import signal
 import tempfile
 import time
 import traceback
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ...benchkit.patch import export_task_patch, prepare_baseline
 from ...benchkit.workspace import WorkspaceProcessOwner
 from ..contracts import (
     AgentRunOutcome,
@@ -22,7 +24,6 @@ from ..contracts import (
 )
 from .bridge import ZCodeBridge
 from .instance import bootstrap
-from .patch import export_task_patch, prepare_baseline
 from .profiles import explore_name, get_profile
 from .sandbox import sandbox_command
 
@@ -32,6 +33,7 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     artifacts = request.artifact_dir.resolve()
     if artifacts.is_relative_to(workspace) or workspace.is_relative_to(artifacts / "zcode-home"):
         raise ValueError("ZCode workspace and private runtime state must be separate")
+    request = replace(request, workspace=workspace, artifact_dir=artifacts)
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=request.artifact_dir, prefix="zcode-baseline-") as directory:
         return await _run_zcode(request, Path(directory))
