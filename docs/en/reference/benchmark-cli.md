@@ -27,8 +27,8 @@ vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 | Argument | Required | Description |
 | --- | --- | --- |
 | `dataset` | Yes | `swebench`, `terminalbench`, or `workspacebench`. |
-| `--config PATH` | No | Workspace-Bench run YAML. Reads `dataset.output_dir` relative to the repository root. An explicit `--output-dir` takes precedence. |
-| `--output-dir PATH` | No | Defaults to `agentinfer/agentbench/data/<dataset>` under the repository root. An explicit relative path resolves from the current working directory. |
+| `--config PATH` | No | Workspace-Bench run YAML. An explicit `--output-dir` takes precedence over `dataset.output_dir`. |
+| `--output-dir PATH` | No | SWE-bench defaults to `data/swebench` under the current directory. Other datasets default to `agentinfer/agentbench/data/<dataset>` under the repository root. Explicit relative paths resolve from the current directory. |
 | `--with-images` | No | Terminal-Bench only. Prepare task and verifier images, including for an existing complete export of the pinned version. |
 | `--task-nums INT` | No | Terminal-Bench only. Target the first N tasks in `all.txt`, N ≥ 1, with `--with-images`. Defaults to all tasks and preserves indexes. |
 
@@ -67,8 +67,9 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | String | `backend.model` |
 | `--endpoint PATH` | API path | `backend.endpoint` |
 
-Precedence is built-in defaults, YAML, then explicit CLI overrides. Workspace-Bench resolves `dataset.output_dir`
-from the repository root. Other relative YAML paths resolve from the YAML file. CLI paths resolve from the
+Precedence is built-in defaults, YAML, then explicit CLI overrides. Custom relative Workspace-Bench `dataset.output_dir`
+paths resolve from the repository root inside a checkout and from the current directory elsewhere.
+Other relative YAML paths resolve from the YAML file. CLI paths resolve from the
 current directory. Unknown YAML fields are rejected. For Router runs, use `--base-url`
 for the transparent upstream and `--metrics-url` for vLLM metrics.
 

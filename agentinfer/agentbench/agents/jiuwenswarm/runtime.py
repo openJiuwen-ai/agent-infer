@@ -26,7 +26,9 @@ class JiuwenSwarmRuntime:
     def get_profile(self, name: str) -> AgentProfile:
         return get_profile(name)
 
-    async def preflight(self, executable: Path) -> None:
+    async def preflight(self, executable: Path, *, sandbox_command: tuple[str, ...] = ()) -> None:
+        if sandbox_command:
+            raise ValueError("JiuwenSwarm checks its sandbox during task startup")
         if sys.platform != "linux":
             raise RuntimeError("JiuwenSwarm benchmark tasks require Linux")
         command = str(executable)

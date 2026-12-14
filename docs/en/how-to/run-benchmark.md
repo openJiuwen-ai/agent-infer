@@ -123,7 +123,8 @@ role snapshots and concurrent task copies.
 vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
-Set `dataset.output_dir` in the YAML relative to the repository root to use the same data directory for `prepare` and `run`.
+`prepare` and `run` share the YAML `dataset.output_dir`. Custom relative paths resolve from the repository root
+inside a checkout and from the current working directory elsewhere.
 To override it for one invocation, pass `--output-dir PATH` to each command. The default is
 `agentinfer/agentbench/data/workspacebench/`. In each case, `prepare` puts the official source in
 `upstream/` beside `instances.jsonl`. The host worker loads the runner from `upstream/evaluation/src/`.
@@ -142,7 +143,7 @@ directory per task, collects deliverables and trace, and cleans up the working c
 copy-on-write when available and falls back to copying file contents.
 
 For JiuwenSwarm, activate the Python environment with AgentInfer, WorkSwarm 0.2.8 and OpenJiuwen 0.1.20.
-Both runtimes require bubblewrap and `uv`.
+Both runtimes require bubblewrap (`bwrap`) and `uv`.
 Workspace-Bench uses a system Python under `/usr` to prepare a separate environment with `python-docx`, `pandas`,
 `openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
 `UV_DEFAULT_INDEX` when using a package mirror.
@@ -671,7 +672,7 @@ use the first task of the same selection. Pytest skips the test when the model U
 ## Accuracy CI configuration
 
 All four accuracy E2E agents use `swebench_vllm.yaml`. Each case selects its agent, profile, executable,
-and endpoint through CLI overrides. DSH cases pass `--context-window` to match their serve limit.
+and endpoint through CLI overrides. DSH, ZCode, and JiuwenSwarm cases pass `--context-window` to match their serve limit.
 Claude accuracy cases pass the serve context limit and an 8,192-token output budget through the Claude
 environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
 hands it to the requested regular user, and returns it to root after the case, including on failure.

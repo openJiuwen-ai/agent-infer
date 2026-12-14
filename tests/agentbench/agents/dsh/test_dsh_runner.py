@@ -142,20 +142,19 @@ def test_runner_completes_and_exports_patch(request_factory):
 
 
 @pytest.mark.parametrize("profile", ["single", "plan-subagent"])
-def test_office_prompt_does_not_export_git_patch(request_factory, tmp_path, monkeypatch, profile):
+def test_prompt_override_is_delivered_verbatim_without_patch_export(request_factory, tmp_path, monkeypatch, profile):
     request = request_factory(profile_name=profile)
     workspace = tmp_path / "office"
     workspace.mkdir()
-    request = replace(request, workspace=workspace)
-    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.export_patch", lambda *_: pytest.fail("Git export"))
     prompt = "Create model_output/report.docx"
-    result = asyncio.run(run_dsh(request, workspace_prompt=prompt, collect_patch=False))
+    request = replace(request, workspace=workspace, prompt_override=prompt, collect_patch=False)
+    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.export_patch", lambda *_: pytest.fail("Git export"))
+    result = asyncio.run(run_dsh(request))
     delivered = (request.artifact_dir / "stdin.bin").read_text()
-    assert delivered.startswith(prompt) and "SWE-bench" not in delivered
+    assert delivered == prompt
     if profile == "single":
         assert result.outcome is AgentRunOutcome.COMPLETED
     else:
-        assert "exit_plan_mode" in delivered
         assert result.termination_reason == TerminationReason.PLAN_NOT_APPROVED
     assert not result.has_patch
     assert json.loads((request.artifact_dir / "dsh-run-status.json").read_text())["patch"] == "not_requested"

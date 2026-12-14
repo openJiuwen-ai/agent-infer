@@ -83,8 +83,8 @@ Set `experiment.task_num` to run its first N entries.
 | `executable` | `claude` | Agent CLI command name or path. |
 | `tmux_startup_seconds` | `2.0` | tmux session startup wait; must be `>= 0`. |
 | `terminal_capture_interval_seconds` | `30` | Terminal evidence capture interval; must be `>= 1`. |
-| `context_window` | `262144` | DSH/ZCode model context capacity; match the actual backend. YAML only. |
-| `max_tokens` | `8192` | DSH/ZCode output capacity; match the actual backend. YAML only. |
+| `context_window` | `262144` | DSH/ZCode context capacity. Set `--context-window` to match the model server. |
+| `max_tokens` | `8192` | DSH/ZCode output token limit. Override with `--max-tokens`. |
 | `max_subagents` | `1` | ZCode plan-subagent counts accepted child launches, including failed launches. JiuwenSwarm counts successful child launches per task, including teammates and descendants. |
 | `max_concurrent_subagents` | `1` | Concurrent child limit for ZCode plan-subagent and JiuwenSwarm. JiuwenSwarm counts children executing model or tool work. Must not exceed `max_subagents`. |
 
@@ -117,7 +117,8 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## Path Resolution
 
-Workspace-Bench resolves YAML `dataset.output_dir` relative to the AgentInfer repository root.
+Workspace-Bench resolves relative YAML `dataset.output_dir` paths from the AgentInfer repository root.
+Outside a checkout, the default directory uses the installed package and custom paths use the current working directory.
 Other dataset paths, `result_dir`, and an `agent.executable` containing directories resolve relative to the YAML file.
 A bare executable name is found through `PATH`. Paths supplied as CLI overrides resolve from the invocation directory.
 

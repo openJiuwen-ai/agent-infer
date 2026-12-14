@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from ...agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
+from ...agents.dispatch import run_agent
 from ..dataset import Task
 from .trace import dsh_trace, jiuwen_trace
 
@@ -50,7 +51,7 @@ _OFFICE_PARTS = {
 
 def missing_deliverables(output: Path, filenames: list[str]) -> list[str]:
     """Return required filenames with no nonempty artifact in the expected format."""
-    expected = {Path(filename.strip()).name for filename in filenames if filename.strip()}
+    expected = [Path(filename.strip()).name for filename in filenames if filename.strip()]
     if not expected:
         return []
     for path in output.rglob("*"):
@@ -64,7 +65,7 @@ def missing_deliverables(output: Path, filenames: list[str]) -> list[str]:
                     with archive.open(member) as content:
                         if not ElementTree.parse(content).getroot().tag.endswith("}" + root_name):
                             continue
-            except (OSError, KeyError, RuntimeError, zipfile.BadZipFile, ElementTree.ParseError):
+            except (OSError, LookupError, RuntimeError, zipfile.BadZipFile, ElementTree.ParseError):
                 continue
         expected.remove(path.name)
         if not expected:
@@ -121,7 +122,7 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
         return ""
     targets = json.dumps(names, ensure_ascii=False)
     word = any(Path(name).suffix.lower() == ".docx" for name in names)
-    word_tools = {"openpyxl", "python-docx"} <= {pin.split("==", 1)[0] for pin in packages}
+    word_tools = "python-docx" in {pin.split("==", 1)[0] for pin in packages}
     chinese = meta.get("language") == "cn"
     if chinese:
         instructions = (
@@ -129,11 +130,7 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
             f"必须实际生成这些交付文件：{targets}。完成前用工具检查每个文件存在且非空。"
         )
         if word and word_tools:
-            instructions += (
-                "核对原始 .xlsx 的表头、单位和当月合计，报表数值须取自原始工作簿。"
-                "通过 bash 运行 python -c 'import docx, openpyxl' 可核对已装依赖。"
-                "用 openpyxl 读取原始工作簿、用 docx.Document 生成 Word，再用 Document 重新打开验收。"
-            )
+            instructions += "可用 docx.Document 生成 Word 文档，保存后重新打开验收。"
     else:
         instructions = (
             "Use the file and shell tools. Locate the original task inputs with relative paths "
@@ -141,12 +138,13 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
             "and is nonempty."
         )
         if word and word_tools:
-            instructions += (
-                " Read the original .xlsx headers, units, and totals for the requested month and derive the report "
-                "figures from those workbooks. "
-                "Check the installed tools with python -c 'import docx, openpyxl'. Read the inputs with openpyxl, "
-                "save the Word file with docx.Document, and reopen it with Document to verify the file format."
-            )
+            instructions += " Use docx.Document to create the Word file and reopen it to verify the format."
+    if len(set(names)) != len(names):
+        instructions += (
+            "同名文件请分别保存在 model_output 下的不同子目录中。"
+            if chinese
+            else " Save each occurrence of a repeated filename in a separate subdirectory of model_output."
+        )
     if spreadsheets:
         sources = json.dumps(spreadsheets, ensure_ascii=False)
         label = (
@@ -168,21 +166,13 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
     sandbox_python = Path(payload["sandbox_python"])
     spreadsheets = payload.get("input_spreadsheets", [])
 
-    def attempt(request: AgentRunRequest, prompt: str):
+    def attempt(request: AgentRunRequest):
+        result = asyncio.run(run_agent(request))
+        _validate_workspace_links(request.workspace)
         if request.agent_type == "dsh":
-            from ...agents.dsh.runner import run_dsh
-
-            result = asyncio.run(run_dsh(request, workspace_prompt=prompt, collect_patch=False))
-            _validate_workspace_links(request.workspace)
             trace = dsh_trace(request.artifact_dir)
             trace["autoPlanApprovals"] = result.auto_plan_approvals
         else:
-            from ...agents.jiuwenswarm.runner import run_jiuwenswarm
-
-            result = asyncio.run(
-                run_jiuwenswarm(request, workspace_prompt=prompt, sandbox_python=sandbox_python, collect_patch=False)
-            )
-            _validate_workspace_links(request.workspace)
             trace = jiuwen_trace(
                 request.artifact_dir / "jiuwenswarm.jsonl",
                 session,
@@ -213,16 +203,28 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
             max_tokens=options["max_tokens"],
             max_subagents=options["max_subagents"],
             max_concurrent_subagents=options["max_concurrent_subagents"],
+            prompt_override=prompt,
+            collect_patch=False,
+            sandbox_python=sandbox_python,
         )
         _validate_workspace_links(request.workspace)
         for spreadsheet in spreadsheets:
             _repair_spreadsheet_dimensions(request.workspace / spreadsheet)
-        result, trace = attempt(request, prompt)
+        # The upstream collector also scans outside model_output for matching names
+        # and modified inputs. Take the baseline after our workbook repairs.
+        filenames = meta.get("output_files", [])
+        output = request.workspace / "model_output"
+        names = {Path(name.strip()).name for name in (*filenames, *spreadsheets)}
+        baseline = {
+            p: p.stat().st_ctime_ns
+            for p in request.workspace.rglob("*")
+            if p.name in names and not p.is_relative_to(output) and p.is_file()
+        }
+        result, trace = attempt(request)
         if result.outcome == AgentRunOutcome.COMPLETED:
-            missing = missing_deliverables(request.workspace / "model_output", meta.get("output_files", []))
+            missing = missing_deliverables(output, filenames)
             remaining = int(deadline - time.monotonic())
             if missing and remaining > 0:
-                retry = replace(request, artifact_dir=raw / "delivery-retry", timeout_seconds=remaining)
                 names = json.dumps([f"model_output/{name}" for name in missing], ensure_ascii=False)
                 instruction = (
                     f"上次交付检查发现以下文件缺失或格式无效：{names}。请调用工具实际生成并验证这些文件。"
@@ -230,11 +232,22 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
                     else f"The prior delivery check found these files missing or invalid: {names}. "
                     "Use the tools to create and verify the actual files before finishing."
                 )
-                result, repaired = attempt(retry, f"{prompt}\n\n{instruction}")
+                retry = replace(
+                    request,
+                    artifact_dir=raw / "delivery-retry",
+                    timeout_seconds=remaining,
+                    prompt_override=f"{prompt}\n\n{instruction}",
+                )
+                result, repaired = attempt(retry)
                 trace["executionTrace"].extend(repaired["executionTrace"])
                 trace["lastText"] = repaired["lastText"]
                 if "autoPlanApprovals" in repaired:
                     trace["autoPlanApprovals"] += repaired["autoPlanApprovals"]
+        # Only discard unchanged copies in the disposable task directory.
+        if request.workspace == Path(sandbox_dir) / "workdir":
+            for path, changed_at in baseline.items():
+                if path.is_file() and path.stat().st_ctime_ns == changed_at:
+                    path.unlink()
         status = "ok" if result.outcome == AgentRunOutcome.COMPLETED else "error"
         if result.termination_reason == TerminationReason.TIMEOUT:
             status = "timeout"
@@ -248,6 +261,12 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
     instructions = _delivery_instructions(meta, payload.get("office_python_packages", []), spreadsheets)
     if options["type"] == "dsh":
         instructions += f"\nOffice Python interpreter: {sandbox_python / 'bin/python'}"
+        if options["profile"] == "plan-subagent":
+            instructions += (
+                "\n\nYour first tool call must be subagent. Delegate a focused, read-only inspection of the inputs. "
+                "Wait for its report, then call exit_plan_mode with your plan. After approval, create and verify "
+                "the requested deliverables yourself."
+            )
     report = agent_runner._run_one_case(
         idx=0,
         meta=meta,
