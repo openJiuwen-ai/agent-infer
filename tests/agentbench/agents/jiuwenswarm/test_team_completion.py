@@ -80,6 +80,8 @@ def test_first_dispatch_is_per_member_and_per_round():
         [_spawn("human", "human_agent"), _message("human")],
         [_spawn("worker"), _message("worker", "json")],
         [_spawn("worker"), _status("worker", "busy"), _message("worker"), _status("worker", "ready")],
+        [_spawn("worker"), _message("worker"), _status("worker", "idle")],
+        [_spawn("worker"), _message("worker"), _status("worker", "removed")],
         [_spawn("worker"), _message("worker"), _status("worker", "stopped")],
         [_spawn("worker"), _message("worker"), _status("worker", "error")],
         [_spawn("worker"), _message("worker"), {"event_type": "chat.error"}],
@@ -106,5 +108,42 @@ def test_explicit_completion_and_nonterminal_events_still_reach_waiters():
             dict(_IDLE, task_count=None),
         ]:
             assert await broadcast(manager, "root", event)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("next_event", ["missing", "busy", "new_round", "explicit", "another_busy"])
+def test_startup_fallback_stays_with_the_waiting_round(monkeypatch, next_event):
+    monkeypatch.setattr("agentinfer.agentbench.agents.jiuwenswarm.team_completion._STARTUP_GRACE_SECONDS", 0)
+
+    async def scenario():
+        original = AsyncMock(return_value=True)
+        broadcast = guard_team_completion(original)
+        current = _round()
+        manager = SimpleNamespace(_active_rounds={"root": current})
+        for event in [_spawn("worker"), _message("worker"), _status("worker", "ready")]:
+            await broadcast(manager, "root", event)
+        assert not await broadcast(manager, "root", _GRACE, channel_id="tui")
+        timer = current.completion_state["_agentbench_dispatch"].fallback
+        assert not await broadcast(manager, "root", _IDLE)
+        if next_event == "busy":
+            await broadcast(manager, "root", _status("worker", "busy"))
+        elif next_event == "new_round":
+            manager._active_rounds["root"] = _round()
+        elif next_event == "explicit":
+            assert await broadcast(manager, "root", dict(_IDLE, task_count=None))
+        elif next_event == "another_busy":
+            for event in [_spawn("other"), _message("other"), _status("other", "busy")]:
+                await broadcast(manager, "root", event)
+        original.reset_mock()
+        await asyncio.gather(timer, return_exceptions=True)
+        if next_event == "missing":
+            original.assert_awaited_once_with(manager, "root", _GRACE, channel_id="tui")
+        else:
+            original.assert_not_awaited()
+        if next_event == "another_busy":
+            assert not await broadcast(manager, "root", _IDLE)
+            await broadcast(manager, "root", _status("other", "ready"))
+            assert await broadcast(manager, "root", _IDLE)
 
     asyncio.run(scenario())

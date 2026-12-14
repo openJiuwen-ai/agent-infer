@@ -544,7 +544,8 @@ It also marks teammates and asynchronous subagents as able to receive later work
 In `team.code.normal`, a newly spawned teammate can receive a direct plain-text message before it reports
 `ready`. AgentBench waits for that teammate to enter `busy` and finish its first assignment before accepting
 completion inferred from the leader's reply or team inactivity. Spawning a teammate alone does not delay
-completion. Task timeouts and cancellation still apply.
+completion. If no work status arrives within 30 seconds of the first deferred completion signal, the
+startup wait expires. This limit does not interrupt a busy teammate. Task timeouts and cancellation still apply.
 
 Run adapter tests without a model service using `python -m pytest tests/agentbench/agents/jiuwenswarm -q`.
 The following command exercises the real runtime with a local simulated model.
