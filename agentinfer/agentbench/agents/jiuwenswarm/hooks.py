@@ -28,6 +28,7 @@ from openjiuwen.harness.subagent_runtime.control import SubagentControl
 from openjiuwen.harness.subagent_runtime.session_manager import SubagentSessionManager
 
 from .limits import Actor, QuotaExceeded, TaskBudget
+from .team_completion import guard_team_completion
 
 _actor: ContextVar[Actor | None] = ContextVar("agentbench_jiuwen_actor", default=None)
 _restoring = ContextVar("agentbench_jiuwen_restoring", default=False)
@@ -217,6 +218,11 @@ def install() -> None:
 
     SubagentControl.close = close
     _install_team_admission(_budget)
+    if os.environ.get("AGENTBENCH_PROFILE") == "team.code.normal":
+        from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+        TeamManager.broadcast_event = guard_team_completion(TeamManager.broadcast_event)
+
     original_session = TeamHarness._make_child_session
 
     @wraps(original_session)

@@ -121,7 +121,7 @@ use pytest-xdist for this suite if only one model instance is desired.
 
 The ready CI pipeline runs all profiles in one functional job and one pytest
 invocation. It uses the existing l20_2 preset and the shared CI runtime image.
-Before loading vLLM, the same job runs all 15 ready-marked native WorkSwarm checks
+Before loading vLLM, the same job runs all ready-marked native WorkSwarm checks
 with a simulated HTTP model in the isolated agent environment:
 
 ```bash
@@ -138,7 +138,7 @@ Run them in the environment containing WorkSwarm and AgentInfer;
 the `AGENTBENCH_JIUWEN_NATIVE=1` opt-in is required.
 All tests in this module inherit `cpu` and `ready` marks, including full CLI
 rounds, quota denial, service shutdown, and cancellation. The existing ready CI
-command selects all 15 native checks.
+command also checks that a new teammate can finish its first assignment after the leader replies.
 Performance and replay suites retain their previous service lifecycle.
 
 Initial CI image builds and builds triggered by retried test jobs share the
