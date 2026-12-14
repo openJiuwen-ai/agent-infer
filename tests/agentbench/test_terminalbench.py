@@ -386,6 +386,8 @@ def test_second_cancel_joins_harbor_teardown(tmp_path, monkeypatch):
         exit_process.set()
         with pytest.raises(asyncio.CancelledError):
             await batch
+        env = asyncio.create_subprocess_exec.call_args.kwargs["env"]
+        assert env["AGENTBENCH_HARBOR_PROJECTS_DIR"] == str((tmp_path / "harbor-projects").resolve())
         cleanup.assert_called_once_with(tmp_path / "harbor-projects")
 
     asyncio.run(exercise())

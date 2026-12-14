@@ -320,3 +320,16 @@ def test_lifecycle_reports_nonzero_exit_after_shutdown(tmp_path: Path, monkeypat
         assert close.error == "request proxy exited with code 7"
 
     asyncio.run(run())
+
+
+def test_flush_propagates_writer_failure(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from agentinfer.agentbench.request_proxy.request_trace import TraceHealth
+
+    lifecycle = RequestProxyLifecycle(RequestProxyConfig(), "http://upstream", "run", tmp_path, "/v1/messages")
+    control = AsyncMock(return_value=TraceHealth(1, 0, 1, "disk full"))
+    monkeypatch.setattr(lifecycle, "_trace_control", control)
+    with pytest.raises(RuntimeError, match="disk full"):
+        asyncio.run(lifecycle.flush_trace())
+    control.assert_awaited_once_with("flush")
