@@ -43,7 +43,7 @@ passed to BenchKit. Ready selects only Jiuwen's AgentInfer case; nightly selects
 
 All four agents use `swebench_vllm.yaml`. Each case selects the agent, profile, executable, and endpoint
 in `benchmark_params` and enables scoring with `with-correctness`.
-DSH entries override `context-window` to match the serve limit.
+DSH, ZCode, and JiuwenSwarm entries set `context-window` to match the serve limit.
 `context-window` and `max-tokens` in `benchmark_params` map to the corresponding CLI budget overrides.
 For Claude, the accuracy fixture sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the case's serve limit and
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192`, including when bench runs through sudo.

@@ -25,8 +25,8 @@ vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
 | `dataset` | 是 | 可选 `swebench`、`terminalbench`、`workspacebench`。 |
-| `--config PATH` | 否 | Workspace-Bench 的运行配置。按代码仓根目录解析 `dataset.output_dir`，命令行 `--output-dir` 优先。 |
-| `--output-dir PATH` | 否 | 默认为代码仓根目录下的 `agentinfer/agentbench/data/<dataset>`。显式传入的相对路径按当前工作目录解析。 |
+| `--config PATH` | 否 | Workspace-Bench 的运行配置。命令行 `--output-dir` 优先于 `dataset.output_dir`。 |
+| `--output-dir PATH` | 否 | SWE-bench 默认使用当前目录下的 `data/swebench`，其余数据集默认使用仓库根目录下的 `agentinfer/agentbench/data/<dataset>`。显式传入的相对路径按当前工作目录解析。 |
 | `--with-images` | 否 | 仅 Terminal-Bench：准备解题和评分镜像，支持在完整且版本匹配的数据目录上追加。 |
 | `--task-nums INT` | 否 | 仅 Terminal-Bench：累计准备 `all.txt` 中前 N 题的镜像，N ≥ 1，须搭配 `--with-images`。省略时准备全部，不裁剪索引。 |
 
@@ -64,7 +64,8 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | 字符串 | `backend.model` |
 | `--endpoint PATH` | API 路径 | `backend.endpoint` |
 
-配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `dataset.output_dir` 以代码仓根目录为基准。
+配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `dataset.output_dir` 若为自定义相对路径，
+在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
 其他 YAML 相对路径以 YAML 文件目录为基准，CLI 相对路径以当前工作目录为基准。未知 YAML 字段会被拒绝。
 Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
 

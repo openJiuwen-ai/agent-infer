@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import yaml
 
@@ -82,6 +83,24 @@ def test_workspacebench_python_is_mounted_read_only_and_selected_on_path(tmp_pat
     config = yaml.safe_load(instance.config_path.read_text())
     assert config["progressive_tool_enabled"] is False
     assert config["progressive_tool_optimize"] is False
+
+
+def test_sandbox_python_probe_failure_cleans_up_sandbox(tmp_path, monkeypatch):
+    instance = _instance(tmp_path)
+    instance.jiuwenbox_url = "http://sandbox.test"
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        if request.url.path.endswith("/exec"):
+            return httpx.Response(200, json={"exit_code": 1, "stderr": "missing docx"})
+        return httpx.Response(200, json={"id": "probe"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    with pytest.raises(RuntimeError, match="missing docx"):
+        asyncio.run(instance._check_sandbox_python())
+    assert requests[-1] == ("DELETE", "/api/v1/sandboxes/probe")
 
 
 def test_task_config_uses_identity_provider_and_disables_permissions(tmp_path: Path) -> None:

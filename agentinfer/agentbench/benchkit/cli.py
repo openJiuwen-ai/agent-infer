@@ -251,8 +251,8 @@ def _parser() -> argparse.ArgumentParser:
         "--output-dir",
         type=Path,
         help=(
-            "Defaults to agentinfer/agentbench/data/<dataset> under the repository root, "
-            "where <dataset> is swebench, terminalbench, or workspacebench."
+            "Defaults to data/swebench for SWE-bench and agentinfer/agentbench/data/<dataset> "
+            "for Terminal-Bench and Workspace-Bench."
         ),
     )
     prepare.add_argument(
@@ -420,7 +420,11 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = load_config(args.config, overrides=_schema_override_payload(args, _OVERRIDES))
+    overrides = _schema_override_payload(args, _OVERRIDES)
+    if args.index_path is not None:
+        # An explicit index supersedes the Workspace-Bench directory shorthand in YAML.
+        overrides["dataset"].setdefault("output_dir", None)
+    config = load_config(args.config, overrides=overrides)
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
         parser.error("--evaluation-config is only supported for SWE-bench and Workspace-Bench")
@@ -498,12 +502,15 @@ def _prepare(args: argparse.Namespace) -> None:
 
     from .dataset import prepare_dataset
 
-    default_dir = resolve_repo_path(DATA_DIR / args.dataset)
-    if args.dataset == "workspacebench" and args.config is not None:
+    if args.dataset == "swebench":
+        default_dir = load_config().dataset.index_path.parent
+    elif args.dataset == "workspacebench" and args.config is not None:
         dataset = load_config(args.config).dataset
         if dataset.name != "workspacebench":
             raise ValueError("prepare workspacebench requires dataset.name: workspacebench in --config")
         default_dir = dataset.index_path.parent
+    else:
+        default_dir = resolve_repo_path(DATA_DIR / args.dataset)
     output_dir = _resolve_cli_path(args.output_dir) if args.output_dir is not None else default_dir
     if args.dataset == "workspacebench":
         from .workspacebench.prepare import prepare

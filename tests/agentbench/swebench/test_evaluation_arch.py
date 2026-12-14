@@ -110,6 +110,7 @@ def test_cli_rejects_conflicting_arch_before_freezing_predictions(tmp_path, monk
             str(tmp_path),
         ]
     else:
+        (tmp_path / "manifest.json").write_text(json.dumps({"config": {"dataset": {"name": "swebench_verified"}}}))
         args = ["evaluate", "--result-path", str(tmp_path)]
 
     assert cli.main(args) == 1

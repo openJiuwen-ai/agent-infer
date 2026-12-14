@@ -140,3 +140,9 @@ def test_preflight_delegates_to_registered_runtime(monkeypatch: pytest.MonkeyPat
 def test_preflight_rejects_unsupported_agent() -> None:
     with pytest.raises(ValueError, match="unsupported"):
         asyncio.run(check_agent_preflight("unsupported", Path("claude")))
+
+
+@pytest.mark.parametrize("agent_type", ["claude", "jiuwenswarm", "zcode"])
+def test_preflight_rejects_unsupported_sandbox_command(agent_type: str) -> None:
+    with pytest.raises(ValueError, match="sandbox"):
+        asyncio.run(get_runtime(agent_type).preflight(Path(agent_type), sandbox_command=("probe",)))

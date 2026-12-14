@@ -55,7 +55,8 @@ try {
     { mode: "workspace-write", workspaceRoot: process.cwd() },
   );
   const result = spawnSync(confined.argv[0], confined.argv.slice(1), {
-    stdio: "inherit",
+    // Reserve stdout for the JSON report, even for verbose probes.
+    stdio: ["ignore", 2, 2],
     timeout: 10_000,
   });
   if (result.error) throw result.error;

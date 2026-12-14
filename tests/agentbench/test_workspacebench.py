@@ -4,6 +4,8 @@
 import asyncio
 import io
 import json
+import os
+import runpy
 import subprocess
 import sys
 import zipfile
@@ -17,7 +19,13 @@ import httpx
 import pytest
 import yaml
 
-from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunResult, TerminationReason
+from agentinfer.agentbench.agents.contracts import (
+    AgentPreflightReport,
+    AgentRunOutcome,
+    AgentRunResult,
+    TerminationReason,
+)
+from agentinfer.agentbench.agents.registry import get_runtime
 from agentinfer.agentbench.benchkit import cli, runner as bench_runner
 from agentinfer.agentbench.benchkit.config import load_config
 from agentinfer.agentbench.benchkit.dataset import Task
@@ -86,6 +94,9 @@ def test_full_pair_index_and_selection(tmp_path):
     all_tasks.write_text("wsb-en-0999")
     with pytest.raises(ValueError, match="unknown"):
         runner.select_tasks(cfg, tmp_path)
+    (root / "tasks/388/metadata.json").unlink()
+    with pytest.raises(ValueError, match="387/388"):
+        prepare._index(root, "en", {"dev": "kaifa"})
 
 
 @pytest.mark.parametrize(
@@ -106,6 +117,158 @@ def test_workspacebench_requires_linux(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     with pytest.raises(ValueError, match="Linux"):
         runner.preflight(load_config(CONFIG))
+
+
+def test_jiuwen_probe_rejects_unexpected_sdk_version(monkeypatch):
+    monkeypatch.setattr(get_runtime("jiuwenswarm"), "preflight", AsyncMock())
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "version", {"workswarm": "0.2.8", "openjiuwen": "0.1.19"}.__getitem__)
+    with pytest.raises(ValueError, match="Unexpected Jiuwen versions"):
+        worker.probe(Path("jiuwenswarm"))
+
+
+def test_office_python_requires_package_pins():
+    with pytest.raises(ValueError, match="name==version"):
+        office_runtime.prepare_office_python(["python-docx>=1.2.0"])
+
+
+def test_office_python_setup_retries_and_probes_in_sandbox_directory(tmp_path, monkeypatch):
+    uv = tmp_path / "uv"
+    uv.write_text(
+        f"#!{sys.executable}\n"
+        """import os, sys
+from pathlib import Path
+if sys.argv[1] == "venv":
+    Path(sys.argv[-1]).mkdir()
+elif sys.argv[2] == "install":
+    assert sys.argv[-1] == "python-docx==1.2.0"
+    if "FAIL_INSTALL" in os.environ:
+        sys.exit(1)
+elif sys.argv[2] == "freeze":
+    print("python-docx==1.2.0")
+"""
+    )
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("FAIL_INSTALL", "1")
+    packages = ["python-docx==1.2.0"]
+    with pytest.raises(subprocess.CalledProcessError):
+        office_runtime.prepare_office_python(packages)
+    monkeypatch.delenv("FAIL_INSTALL")
+    office, installed = office_runtime.prepare_office_python(packages)
+    assert installed == packages
+    uv.unlink()
+    assert office_runtime.prepare_office_python(packages) == (office, packages)
+
+    sandbox = tmp_path / "workspace"
+    sandbox.mkdir()
+    saved = []
+
+    class Document:
+        def __init__(self, path=None):
+            if path:
+                self.paragraphs = [SimpleNamespace(text=path.read_text())]
+
+        def add_paragraph(self, text):
+            self.text = text
+
+        def save(self, path):
+            saved.append(path)
+            path.write_text(self.text)
+
+    monkeypatch.setitem(sys.modules, "docx", SimpleNamespace(Document=Document))
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "1.2.0")
+    monkeypatch.setattr(sys, "prefix", str(office))
+    monkeypatch.setattr(sys, "argv", ["probe.py", str(sandbox)])
+    runpy.run_path(str(office / "probe.py"))
+    assert saved[0].parent.parent == sandbox
+    assert not saved[0].exists()
+
+
+@pytest.fixture
+def dsh_config(tmp_path):
+    config = load_config(CONFIG)
+    config.agent.type = "dsh"
+    config.agent.profile = "plan-subagent"
+    config.agent.executable = tmp_path / "dsh"
+    config.agent.executable.touch(mode=0o755)
+    config.dataset.index_path = tmp_path / "instances.jsonl"
+    return config
+
+
+@pytest.mark.parametrize("sandbox", ["full", "partial", None])
+def test_dsh_preflight_requires_full_sandbox_for_office_python(tmp_path, monkeypatch, dsh_config, sandbox):
+    evaluation_dir = tmp_path / "upstream/evaluation"
+    (evaluation_dir / "src").mkdir(parents=True)
+    (evaluation_dir / "src/agent_runner.py").touch()
+    office = tmp_path / "office"
+    monkeypatch.setattr(prepare, "evaluation_path", lambda checkout: checkout / "evaluation")
+    monkeypatch.setattr(office_runtime, "prepare_office_python", lambda packages: (office, ["python-docx==1.2.0"]))
+    executable = dsh_config.agent.executable
+    probe = AsyncMock(
+        return_value=AgentPreflightReport("dsh", str(executable), {"node": "24"}, {"sandbox": sandbox}, {})
+    )
+    monkeypatch.setattr(get_runtime("dsh"), "preflight", probe)
+    monkeypatch.setattr(sys, "platform", "linux")
+    if sandbox == "full":
+        report = runner.preflight(dsh_config)
+        assert report.capabilities["sandbox"] == "full"
+        assert report.versions == {"node": "24"}
+        assert report.installation["office_python"] == str(office)
+    else:
+        with pytest.raises(RuntimeError, match="workspace-write sandbox"):
+            runner.preflight(dsh_config)
+    probe.assert_awaited_once_with(
+        executable, sandbox_command=(str(office / "bin/python"), str(office / "probe.py"), ".")
+    )
+
+
+@pytest.mark.parametrize(
+    "status, error, approvals, exit_code, expected",
+    [
+        ("ok", None, 2, 0, None),
+        ("error", "agent_step_limit", 1, 0, TerminationReason.AGENT_STEP_LIMIT),
+        ("timeout", None, 1, 0, TerminationReason.TIMEOUT),
+        ("timeout", None, None, 0, TerminationReason.TIMEOUT),
+        ("ok", None, None, 0, TerminationReason.HARNESS_ERROR),
+        ("ok", None, 1, 19, TerminationReason.HARNESS_ERROR),
+    ],
+)
+def test_dsh_host_worker_path_and_approvals(
+    tmp_path, monkeypatch, dsh_config, status, error, approvals, exit_code, expected
+):
+    office = tmp_path / "office"
+    (tmp_path / "workspacebench.json").write_text('{"evaluation_checkout":"evaluation"}')
+    evidence = {
+        "executable": str(dsh_config.agent.executable),
+        "installation": {"office_python": str(office), "office_python_packages": []},
+    }
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/dsh-runtime.json").write_text(json.dumps(evidence))
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(
+        json.dumps({"absolute_id": 1, "task": "report", "language": "en", "file_system": "dev", "output_files": []})
+    )
+    task = Task("wsb-en-0001", "", "", "report", metadata_path=metadata, standard_path=tmp_path)
+    output = tmp_path / "tasks" / task.instance_id
+    output.mkdir(parents=True)
+
+    async def communicate(data):
+        assert json.loads(data)["sandbox_python"] == str(office)
+        case = output / "official/1"
+        case.mkdir()
+        report = {"runnerStatus": status, "errorMessage": error}
+        if approvals is not None:
+            report["trace"] = {"raw": {"runner": {"autoPlanApprovals": approvals}}}
+        (case / "agent.json").write_text(json.dumps(report))
+
+    spawn = AsyncMock(return_value=SimpleNamespace(communicate=communicate, returncode=exit_code))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    result = asyncio.run(runner.run_case(dsh_config, task, "http://proxy", output, "session"))
+    assert spawn.await_args.kwargs["env"]["PATH"] == os.pathsep.join([str(office / "bin"), os.environ["PATH"]])
+    assert result.termination_reason == expected
+    assert result.auto_plan_approvals == (approvals or 0)
 
 
 def test_jiuwen_trace_preserves_nested_ids_and_failed_tools(tmp_path):
@@ -152,25 +315,33 @@ def test_dsh_trace_pairs_calls_within_each_session(tmp_path):
 
 @pytest.mark.parametrize("timed_out", [False, True])
 def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
-    import sys
-
-    from agentinfer.agentbench.agents.jiuwenswarm import runner as jiuwen
+    workdir = tmp_path / "workdir"
+    (workdir / "model_output").mkdir(parents=True)
+    (workdir / "report.txt").write_text("old report")
+    (workdir / "input.xlsx").write_text("original")
+    monkeypatch.setattr(worker, "_repair_spreadsheet_dimensions", lambda path: path.write_text("normalized"))
 
     def official(**kwargs):
         assert kwargs["eval_while_running"] is False and kwargs["isolated_workdir"]
         result = kwargs["run_fn"](
-            prompt="生成月报", work_dir=str(tmp_path), sandbox_dir=str(tmp_path), timeout_s=15, api_provider={}
+            prompt="生成月报", work_dir=str(workdir), sandbox_dir=str(tmp_path), timeout_s=15, api_provider={}
         )
         assert result["status"] == ("timeout" if timed_out else "ok")
+        assert not (workdir / "input.xlsx").exists()
         if timed_out:
             assert result["trace"]["lastText"] == "draft"
-            assert (tmp_path / "report.txt").read_text() == "partial report"
+            assert (workdir / "report.txt").read_text() == "partial report"
+        else:
+            assert not (workdir / "report.txt").exists()
+            assert (workdir / "model_output/report.txt").read_text() == "new report"
         return {"case": {"status": "passed"}, "summary": {"passed": 1}}
 
     monkeypatch.setitem(sys.modules, "agent_runner", SimpleNamespace(_run_one_case=official))
 
-    async def run(request, *, workspace_prompt, sandbox_python, collect_patch):
-        assert collect_patch is False
+    async def run(request):
+        assert request.collect_patch is False
+        assert (request.workspace / "input.xlsx").read_text() == "normalized"
+        assert (request.workspace / "report.txt").read_text() == "old report"
         if timed_out:
             request.artifact_dir.mkdir()
             (request.artifact_dir / "jiuwenswarm.jsonl").write_bytes(
@@ -178,16 +349,18 @@ def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
             )
             (request.workspace / "report.txt").write_text("partial report")
             return AgentRunResult("jiuwenswarm", "agent.code.normal", termination_reason=TerminationReason.TIMEOUT)
+        (request.workspace / "model_output/report.txt").write_text("new report")
         return AgentRunResult("jiuwenswarm", "agent.code.normal", outcome=AgentRunOutcome.COMPLETED)
 
     execute = AsyncMock(side_effect=run)
-    monkeypatch.setattr(jiuwen, "run_jiuwenswarm", execute)
+    monkeypatch.setattr(get_runtime("jiuwenswarm"), "run", execute)
     opts = load_config(CONFIG).agent.model_dump(mode="json")
     sandbox_python = tmp_path / "office"
     worker.run_case(
         {
             "agent": opts,
-            "task": {"id": "1", "task": "test", "file_system": "dev"},
+            "task": {"id": "1", "task": "test", "file_system": "dev", "output_files": ["report.txt"]},
+            "input_spreadsheets": ["input.xlsx"],
             "model": "test",
             "proxy": "http://test",
             "session_id": "s",
@@ -198,9 +371,10 @@ def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
         tmp_path,
         tmp_path,
     )
-    assert execute.await_args.kwargs["workspace_prompt"] == "生成月报"
-    assert execute.await_args.kwargs["sandbox_python"] == sandbox_python
-    assert execute.await_args.args[0].session_id == "s"
+    request = execute.await_args.args[0]
+    assert request.prompt_override == "生成月报"
+    assert request.sandbox_python == sandbox_python
+    assert request.session_id == "s"
 
 
 def test_host_workers_isolate_failures_timeouts_and_role_directories(tmp_path, monkeypatch, caplog):
@@ -363,7 +537,20 @@ def test_delivery_requires_exact_names_and_valid_office_files(tmp_path, name, me
     assert worker.missing_deliverables(tmp_path, expected) == [name]
     with zipfile.ZipFile(document, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(member, b'<?xml version="1.0" encoding="unknown-codec"?><root/>')
+    assert worker.missing_deliverables(tmp_path, expected) == [name]
+    with zipfile.ZipFile(document, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
         archive.writestr(member, f"<{root} xmlns='http://schemas.openxmlformats.org/{schema}/2006/main'/>")
+    assert worker.missing_deliverables(tmp_path, expected) == []
+
+
+def test_duplicate_deliverables_require_separate_files(tmp_path):
+    expected = ["report.txt"] * 2
+    (tmp_path / "report.txt").write_text("one")
+    assert worker.missing_deliverables(tmp_path, expected) == ["report.txt"]
+    (tmp_path / "second").mkdir()
+    (tmp_path / "second/report.txt").write_text("two")
     assert worker.missing_deliverables(tmp_path, expected) == []
 
 
@@ -373,6 +560,9 @@ def test_word_prompt_uses_the_configured_python_packages():
     assert "model_output/report.docx" in prompt and "docx.Document" in prompt
     assert "桌面/input.xlsx" in prompt
     assert "docx.Document" not in worker._delivery_instructions(task, [])
+    for lang in ("en", "cn"):
+        instructions = worker._delivery_instructions({**task, "language": lang}, office_runtime.DEFAULT_PACKAGES)
+        assert "docx.Document" in instructions and ".xlsx" not in instructions and "openpyxl" not in instructions
 
 
 def test_spreadsheet_hints_require_original_workbook_bytes(tmp_path):
@@ -416,23 +606,24 @@ def test_workbook_repairs_stale_dimensions_without_changing_cells(tmp_path, end)
     ("agent", "profile"), [("jiuwenswarm", "agent.code.normal"), ("dsh", "single"), ("dsh", "plan-subagent")]
 )
 def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, profile):
-    prompts = []
     requests = []
 
-    async def run(request, *, workspace_prompt, collect_patch, sandbox_python=None):
-        assert collect_patch is False
+    async def run(request):
+        assert request.collect_patch is False
         assert (request.agent_type, request.profile_name) == (agent, profile)
         requests.append(request)
-        prompts.append(workspace_prompt)
         return AgentRunResult(
             agent, profile, outcome=AgentRunOutcome.COMPLETED, auto_plan_approvals=int(profile == "plan-subagent")
         )
 
     def official(**kwargs):
         assert kwargs["agent_name"] == agent
-        assert "model_output/report.docx" in kwargs["prompt_tail_by_language"]["en"]
+        instructions = kwargs["prompt_tail_by_language"]["en"]
+        assert "model_output/report.docx" in instructions
+        assert (f"Office Python interpreter: {tmp_path / 'office/bin/python'}" in instructions) == (agent == "dsh")
+        assert ("exit_plan_mode" in instructions) == (profile == "plan-subagent")
         result = kwargs["run_fn"](
-            prompt="Write the report.",
+            prompt=f"Write the report.\n{instructions}",
             work_dir=str(tmp_path),
             sandbox_dir=str(tmp_path),
             timeout_s=30,
@@ -445,7 +636,7 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, p
 
     (tmp_path / "model_output").mkdir()
     (tmp_path / "model_output/report.docx").write_text("invalid Word file")
-    monkeypatch.setattr(f"agentinfer.agentbench.agents.{agent}.runner.run_{agent}", run)
+    monkeypatch.setattr(get_runtime(agent), "run", run)
     monkeypatch.setitem(sys.modules, "agent_runner", SimpleNamespace(_run_one_case=official))
     worker.run_case(
         {
@@ -466,7 +657,9 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, p
     assert first.workspace == retry.workspace and first.session_id == retry.session_id
     assert retry.artifact_dir == first.artifact_dir / "delivery-retry"
     assert 0 < retry.timeout_seconds < first.timeout_seconds
-    assert "model_output/report.docx" in prompts[1]
+    assert retry.prompt_override.startswith(first.prompt_override)
+    assert "missing or invalid" in retry.prompt_override and "model_output/report.docx" in retry.prompt_override
+    assert retry.prompt_override.count("exit_plan_mode") == int(profile == "plan-subagent")
 
 
 def test_workspacebench_rejects_other_agents():
@@ -563,6 +756,10 @@ def test_judge_container_uses_read_only_evidence_and_relay_credentials(tmp_path,
 def test_judge_result_requires_all_rubrics():
     rows = [{"index": i, "rubric": t, "passed": i == 0} for i, t in enumerate(["a", "b"])]
     assert evaluation.score({"judge": {"error": None}, "rubrics": rows}, ["a", "b"]) == 1
+    with pytest.raises(ValueError, match="rubric 1"):
+        evaluation.score({"judge": {"model": "a"}, "rubrics": rows}, ["a", "different"])
+    with pytest.raises(ValueError, match="indices"):
+        evaluation.score({"judge": {"model": "a"}, "rubrics": [None]}, ["a"])
     for changes in ({"rubrics": [rows[0], rows[0]]}, {"rubrics": rows[:1]}, {"judge": {"error": "service failed"}}):
         with pytest.raises(ValueError):
             evaluation.score({"judge": {"model": "a"}, "rubrics": rows, **changes}, ["a", "b"])
@@ -591,6 +788,29 @@ def test_judge_config_yaml_error_redacts_literal_key(tmp_path, capsys):
     error = capsys.readouterr().err
     assert "Invalid Workspace-Bench judge YAML" in error
     assert secret not in error
+
+
+def test_judge_model_name_is_filename_safe():
+    settings = {"model": "org/judge:2", "baseUrl": "https://judge.test", "apiKey": "test"}
+    assert evaluation._validate_judge_config(settings).model_name == "org_judge_2"
+    with pytest.raises(ValueError, match="filename-safe"):
+        evaluation._validate_judge_config({**settings, "model_name": "../judge"})
+
+
+def test_judge_rejects_failed_result_even_with_rubric_path(tmp_path, monkeypatch):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "metadata.json").write_text('{"absolute_id":1,"rubrics":["ready"]}')
+    adapter = SimpleNamespace(run=lambda: None)
+    result = {"success": False, "rubricsPath": "/tmp/scores.json", "error": "grading failed"}
+    upstream = SimpleNamespace(
+        _claudecode=adapter, _json_first_object=json.loads, evaluate_task=lambda *a, **kw: result
+    )
+    monkeypatch.setitem(sys.modules, "agent_as_a_judge", upstream)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(judge_worker, "Path", lambda path: tmp_path / path.lstrip("/"))
+    with pytest.raises(RuntimeError, match="grading failed"):
+        judge_worker._judge()
 
 
 def test_judge_setup_saves_private_config_and_reuses_it(tmp_path, monkeypatch, capsys):

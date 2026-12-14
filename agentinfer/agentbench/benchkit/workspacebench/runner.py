@@ -15,6 +15,7 @@ from filecmp import cmp
 from pathlib import Path
 
 from ...agents.contracts import AgentPreflightReport, AgentRunOutcome, AgentRunResult, TerminationReason
+from ...agents.registry import get_runtime
 from ..common import atomic_write_json, utc_now
 from ..config import AgentBenchConfig
 from ..dataset import Task, load_tasks
@@ -45,19 +46,17 @@ def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
     installation: dict[str, object] = {}
     capabilities: dict[str, object] = {}
     if agent.type == "dsh":
-        from ...agents.dsh.runtime import DshRuntime
-
         report = asyncio.run(
-            DshRuntime().preflight(
+            get_runtime(agent.type).preflight(
                 executable_path,
                 sandbox_command=(str(office_python / "bin/python"), str(office_python / "probe.py"), "."),
             )
         )
+        if report is None or report.capabilities.get("sandbox") != "full":
+            raise RuntimeError("Workspace-Bench requires the DSH workspace-write sandbox")
         versions = report.versions
         capabilities.update(report.capabilities)
         installation.update(report.installation)
-        if capabilities.get("sandbox") != "full":
-            raise RuntimeError("Workspace-Bench requires the DSH workspace-write sandbox")
     else:
         versions = probe(executable_path)
     return AgentPreflightReport(
@@ -142,6 +141,26 @@ def _spreadsheet_paths(task: Task, metadata: dict) -> list[str]:
     )
 
 
+def _read_worker_report(path: Path, agent_type: str) -> tuple[TerminationReason | None, int]:
+    execution = json.loads(path.read_text(encoding="utf-8"))
+    status = execution["runnerStatus"]
+    reason = None
+    if status != "ok":
+        try:
+            reason = TerminationReason(execution.get("errorMessage"))
+        except ValueError:
+            reason = TerminationReason.TIMEOUT if status == "timeout" else TerminationReason.HARNESS_ERROR
+    approvals = 0
+    if agent_type == "dsh":
+        try:
+            approvals = int(execution["trace"]["raw"]["runner"]["autoPlanApprovals"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # Failed tasks can have a partial trace. A successful task must have a complete report.
+            if reason is None:
+                raise
+    return reason, approvals
+
+
 async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Path, session: str) -> AgentRunResult:
     assert task.metadata_path and task.standard_path
     meta = json.loads(task.metadata_path.read_text())
@@ -208,39 +227,27 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
             logger.warning(
                 "Workspace-Bench worker for %s exited %s. See %s", task.instance_id, proc.returncode, log.name
             )
-    if timed_out or proc.returncode:
-        return AgentRunResult(
-            agent.type,
-            agent.profile,
-            termination_reason=TerminationReason.TIMEOUT if timed_out else TerminationReason.HARNESS_ERROR,
-            instance_id=task.instance_id,
-            session_id=session,
-            started_at=started_at,
-            finished_at=utc_now().isoformat(),
-            duration_seconds=time.monotonic() - started,
-        )
-    report_path = artifact / "agent.json"
     reason = None
-    approvals = 0
-    try:
-        execution = json.loads(report_path.read_text(encoding="utf-8"))
-        status = execution["runnerStatus"]
-        if agent.type == "dsh" and status == "ok":
-            approvals = int(execution["trace"]["raw"]["runner"]["autoPlanApprovals"])
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("Cannot read Workspace-Bench worker report %s: %s", report_path, exc)
+    if timed_out:
+        reason = TerminationReason.TIMEOUT
+    elif proc.returncode:
         reason = TerminationReason.HARNESS_ERROR
-    else:
-        if status != "ok":
-            try:
-                reason = TerminationReason(execution.get("errorMessage"))
-            except ValueError:
-                reason = TerminationReason.TIMEOUT if status == "timeout" else TerminationReason.HARNESS_ERROR
-        elif missing := missing_deliverables(artifact / "output", meta["output_files"]):
-            logger.warning(
-                "Workspace-Bench task %s is missing valid deliverables: %s", task.instance_id, ", ".join(missing)
-            )
-            reason = TerminationReason.MISSING_DELIVERABLE
+
+    # A worker can write its report before timing out or failing during cleanup.
+    report_path = artifact / "agent.json"
+    approvals = 0
+    if reason is None or report_path.is_file():
+        try:
+            report_reason, approvals = _read_worker_report(report_path, agent.type)
+            reason = reason or report_reason
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            logger.warning("Cannot read Workspace-Bench worker report %s: %s", report_path, exc)
+            reason = reason or TerminationReason.HARNESS_ERROR
+    if reason is None and (missing := missing_deliverables(artifact / "output", meta["output_files"])):
+        logger.warning(
+            "Workspace-Bench task %s is missing valid deliverables: %s", task.instance_id, ", ".join(missing)
+        )
+        reason = TerminationReason.MISSING_DELIVERABLE
     return AgentRunResult(
         agent.type,
         agent.profile,

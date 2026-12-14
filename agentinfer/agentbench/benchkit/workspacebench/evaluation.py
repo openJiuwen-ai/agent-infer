@@ -120,7 +120,7 @@ def score(raw: dict, rubrics: list[str]) -> int:
     if not rubrics or not judge or judge.get("error"):
         raise ValueError("Official judge failed or returned no judge evidence")
     items = raw["rubrics"]
-    by_index = {row["index"]: row for row in items if type(row.get("index")) is int}
+    by_index = {row["index"]: row for row in items if isinstance(row, dict) and type(row.get("index")) is int}
     if len(items) != len(rubrics) or set(by_index) != set(range(len(rubrics))):
         raise ValueError("Missing, duplicate or extra rubric indices")
     for index, text in enumerate(rubrics):

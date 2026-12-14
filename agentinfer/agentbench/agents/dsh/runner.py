@@ -36,9 +36,7 @@ class _ProfileInitializationError(Exception):
     """Raised when DSH rejects its task-local headless profile."""
 
 
-async def run_dsh(
-    request: AgentRunRequest, *, workspace_prompt: str | None = None, collect_patch: bool = True
-) -> AgentRunResult:
+async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     """Execute one task through one isolated headless DSH process."""
 
     profile = get_profile(request.profile_name)
@@ -67,13 +65,7 @@ async def run_dsh(
     cancellation = None
     return_code = None
     try:
-        prompt = profile.build_prompt(request.task) if workspace_prompt is None else workspace_prompt
-        if workspace_prompt is not None and profile.enforce_plan_mode:
-            prompt += (
-                "\n\nYour first tool call must be subagent. Delegate a focused, read-only inspection of the inputs. "
-                "Wait for its report, then call exit_plan_mode with your plan. After approval, create and verify "
-                "the requested deliverables yourself."
-            )
+        prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
@@ -158,13 +150,15 @@ async def run_dsh(
     try:
         # DSH already awaits child turns and durable writes before exiting.
         # Keep an optional flush delay within half the cleanup budget.
-        flush_seconds = min(request.patch_flush_seconds, request.cleanup_timeout_seconds / 2) if collect_patch else 0
+        flush_seconds = (
+            min(request.patch_flush_seconds, request.cleanup_timeout_seconds / 2) if request.collect_patch else 0
+        )
         status["patch_flush_seconds"] = flush_seconds
         if flush_seconds:
             await asyncio.wait_for(asyncio.sleep(flush_seconds), _remaining(cleanup_deadline))
         # The owner bounds and reaps the actual Git subprocesses, rather than
         # timing out only the Python future that waits for them.
-        if collect_patch:
+        if request.collect_patch:
             patch = await asyncio.to_thread(export_patch, request.workspace, owner)
             if patch:
                 (request.artifact_dir / "model.patch").write_text(patch, encoding="utf-8")
