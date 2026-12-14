@@ -171,6 +171,21 @@ def test_mori_chat_facts_use_system_prefix_and_canonical_tools():
     assert chat_facts({"messages": [{"role": "user", "content": "hello"}]})[1] == "_empty_"
 
 
+@pytest.mark.parametrize("scope", ["body", "extra_body"])
+def test_mori_chat_facts_exclude_output_limits_without_changing_generation(scope):
+    from copy import deepcopy
+
+    payload = {"messages": [{"role": "user", "content": "hello"}], "extra_body": {"tools": [{"name": "test"}]}}
+    expected = chat_facts(payload)
+    for n in (1, 4096):
+        body = deepcopy(payload)
+        target = body if scope == "body" else body["extra_body"]
+        target.update(max_completion_tokens=n, min_tokens=n, max_tokens=n, max_new_tokens=n, min_new_tokens=n)
+        original = deepcopy(body)
+        assert chat_facts(body) == expected
+        assert body == original
+
+
 @pytest.mark.parametrize("dram,can_displace", [(160, True), (159, False)])
 def test_idle_displacement_requires_dram_and_then_resumes_waiter(clock, dram, can_displace):
     host = RecordingHost(300, dram)

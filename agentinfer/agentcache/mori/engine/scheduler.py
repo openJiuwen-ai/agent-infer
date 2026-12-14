@@ -23,7 +23,7 @@ from agentinfer.agentcache.mori.engine.decision_trace import DecisionTrace
 from agentinfer.agentcache.mori.engine.kv.hiradix import LOAD_BACK_THRESHOLD, HiRadix
 from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 from agentinfer.agentcache.mori.engine.kv.programs import request_program
-from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
+from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch, final_sample_in_flight
 from agentinfer.agentcache.mori.engine.vllm_compat import (
     install_mori_inline_eviction_writeback,
     install_mori_request_preprocessing,
@@ -32,10 +32,6 @@ from agentinfer.agentcache.mori.engine.vllm_compat import (
 
 logger = init_logger("vllm.agentinfer.mori.scheduler")
 
-_MAX_NEW_TOKENS = 4096
-_INITIAL_NEW_TOKEN_RATIO = 0.7
-_MIN_NEW_TOKEN_RATIO = _INITIAL_NEW_TOKEN_RATIO * 0.14
-_RATIO_DECAY = (_INITIAL_NEW_TOKEN_RATIO - _MIN_NEW_TOKEN_RATIO) / 600
 _COLD_PREFIX_TOKENS = 32
 _ACTIVE_LPM_LIMIT = 128
 _MAX_PREFILL_TOKENS = 16384
@@ -65,8 +61,6 @@ class MoriScheduler(Scheduler):
 
     max_prefill_tokens = _MAX_PREFILL_TOKENS
     _full_prefill_running: set[Request] | None = None
-    _overlap = True
-    _previous_step_had_forward = False
     _rebind_confirmed_pages = False
     decision_trace = None
 
@@ -83,7 +77,6 @@ class MoriScheduler(Scheduler):
         manager = self.kv_cache_manager
         if not isinstance(manager, MoriKVCacheManager):
             raise RuntimeError("MORI scheduler requires its own KV cache manager")
-        self._overlap = async_enabled
         try:
             self._initialize_hiradix()
             tree = self.tree_cache
@@ -118,7 +111,6 @@ class MoriScheduler(Scheduler):
                 f"MORI without chunked prefill requires the step budget ({step_budget}) "
                 f"to cover max_model_len ({self.max_model_len})"
             )
-        self.new_token_ratio = _INITIAL_NEW_TOKEN_RATIO
         self.failed_decodes: set[str] = set()
         settings = self.vllm_config.additional_config.get("agentcache", {})
         self.max_prefill_tokens = settings.get("mori_max_prefill_tokens", _MAX_PREFILL_TOKENS)
@@ -155,10 +147,6 @@ class MoriScheduler(Scheduler):
         )
         self._rebind_confirmed_pages = self.kv_cache_manager.release_replaced_hiradix_blocks is not None
         self.decision_trace = DecisionTrace.from_environment()
-
-    def _reset_idle_ratio(self) -> None:
-        self.new_token_ratio = _INITIAL_NEW_TOKEN_RATIO
-        self._previous_step_had_forward = False
 
     def _order_waiting(self, requests):
         """SGLang LPM ranks the device prefix, then defers duplicate cold prefixes."""
@@ -215,28 +203,22 @@ class MoriScheduler(Scheduler):
         if not chunked and (not waiting and not holding or len(decode) >= self.max_num_active_reqs):
             return batch
 
-        reserve = sum(
-            min(max(request.max_tokens - request.num_output_tokens, 0), _MAX_NEW_TOKENS) * self.new_token_ratio
-            for request in decode
-        )
-        current = self.kv_cache_manager.block_pool.get_num_free_blocks() * page
-        available = current - reserve
+        # The Program ledger already holds fixed headroom. Charge only current
+        # KV demand and page overhead here. Decode grows on actual allocations.
+        available = self.kv_cache_manager.block_pool.get_num_free_blocks() * page
         budget = self._prefill_step_budget()
         chunking = self.scheduler_config.enable_chunked_prefill
         input_budget = self.max_prefill_tokens
         for request in chunked:
             remaining = request.num_tokens - request.num_computed_tokens
-            chunk_space = min(budget, int(available))
+            chunk_space = min(budget, available)
             step = min(remaining, chunk_space if chunk_space > 0 else budget)
             if step > 0:
                 batch.add_extend(request, step)
                 padded = round_up(step, page)
                 budget -= padded
                 input_budget -= padded
-                current -= padded + page
                 available -= padded + page
-                if step == remaining:
-                    available -= min(request.max_tokens, _MAX_NEW_TOKENS)
 
         if ranked is None:
             ranked = self._order_waiting([request for request in waiting if self._ready(request)])
@@ -300,10 +282,7 @@ class MoriScheduler(Scheduler):
             bypass = safe_holder is not None
             remaining = request.num_tokens - prefix_tokens
             host_hit = len(host) * page
-            output = min(max(request.max_tokens - request.num_output_tokens, 0), _MAX_NEW_TOKENS)
-            # A drain reserves its first compute rather than speculative
-            # output growth. The native allocator still checks full ISL.
-            need = round_up(remaining, page) if holder_request else remaining + output
+            need = round_up(remaining, page) if holder_request else remaining
             # Only the holder may consume the last token of available capacity.
             fits = le if holder_request else lt
             if not fits(need, available):
@@ -329,7 +308,7 @@ class MoriScheduler(Scheduler):
             if is_safe_backfill:
                 # Keep a sequence slot, pages, and a forward quantum for the
                 # reservation. Do not use the copy stream for backfill.
-                if round_up(remaining + output, page) >= room - safe_reserve or host_hit:
+                if round_up(remaining, page) >= room - safe_reserve or host_hit:
                     continue
                 if not chunking and round_up(remaining, page) >= min(input_budget, budget):
                     continue
@@ -376,12 +355,8 @@ class MoriScheduler(Scheduler):
             if lora_config is not None and request.lora_request is not None:
                 active_loras.add(request.lora_request.lora_int_id)
             input_budget -= allocated
-            charge = allocated + host_hit + pinned + page
-            current -= charge
-            available -= charge
-            if extend <= allocated:
-                available -= min(request.max_tokens, _MAX_NEW_TOKENS)
-            if current <= 0 or available <= 0:
+            available -= allocated + host_hit + pinned + page
+            if available <= 0:
                 batch.full = True
                 break
             if input_budget <= 0 or budget <= 0:
@@ -460,11 +435,7 @@ class MoriScheduler(Scheduler):
             if request.num_tokens + request.num_output_placeholders > request.num_computed_tokens
             and request.num_computed_tokens < self.max_model_len - self.num_sampled_tokens_per_step
             and self.current_step >= request.next_decode_eligible_step
-            and (
-                not request.num_output_placeholders
-                or request.num_computed_tokens + 2 - request.num_output_placeholders
-                < request.num_prompt_tokens + request.max_tokens
-            )
+            and not final_sample_in_flight(request)
         ]
 
     def _decode_pages(self, requests) -> int:
@@ -667,24 +638,6 @@ class MoriScheduler(Scheduler):
             self._full_prefill_running = None
         elif batch.full and self.running and not tree.evictions_pending():
             self._full_prefill_running = set(self.running)
-        has_forward = bool(output.num_scheduled_tokens)
-        if self.failed_decodes:
-            self.new_token_ratio = 0.0
-        elif not batch.tokens and output.preempted_req_ids:
-            survivors = [request for request in self.running if not request.is_prefill_chunk]
-            generated = sum(request.num_output_tokens for request in survivors)
-            maximum = sum(request.max_tokens for request in survivors)
-            self.new_token_ratio = min(1.0, (generated + _RETRACT_DECODE_STEPS * len(survivors)) / (maximum + 1))
-        elif not batch.tokens and has_forward:
-            self.new_token_ratio = max(self.new_token_ratio - _RATIO_DECAY, _MIN_NEW_TOKEN_RATIO)
-        elif (
-            not has_forward
-            and (not self._overlap or not self._previous_step_had_forward)
-            and self.pause_state == PauseState.UNPAUSED
-        ):
-            # SGLang's overlap loop also considers the prior forward batch.
-            self._reset_idle_ratio()
-        self._previous_step_had_forward = has_forward
         if trace is not None:
             trace.emit(
                 "schedule",
@@ -704,19 +657,6 @@ class MoriScheduler(Scheduler):
                 after=trace.snapshot(self),
             )
         return output
-
-    def has_requests(self) -> bool:
-        pending = super().has_requests()
-        if (
-            not pending
-            and not self.requests
-            and self.pause_state == PauseState.UNPAUSED
-            and self.processed_step_seq == self.sched_step_seq
-        ):
-            # A quiescent EngineCore can block for input without scheduling
-            # another empty forward. Reset the policy at that idle boundary.
-            self._reset_idle_ratio()
-        return pending
 
     def update_from_output(self, scheduler_output, model_runner_output):
         previous_outputs = {

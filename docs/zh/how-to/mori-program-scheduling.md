@@ -79,7 +79,11 @@ MORI 只在缺省时补默认值。显式配置与 MORI 的要求冲突时，服
 | Program 结束 | 客户端显式请求 `/programs/release`，Router 清理队列及 KV 状态。 | 同一 HTTP 接口通过 `Release` 进入 Core。API 断开时用 `Cancel` 清理该请求的准入等待。 |
 | 周期调度 | Router 自己计时，读取后端容量后执行五个阶段。 | Core 内的 MORI 计时器投递本地唤醒，Core 读取有效容量并执行同一顺序。 |
 
-API 把 Program ID、原始字符数、前缀组、Chat 标识和采样子请求数随原生 ADD 交给 Bridge。
+API 统计上下文字符数时排除请求体和 `extra_body` 中的输出长度限制。MORI 按已知 token 核算 KV，
+保留每个活跃 Program 的 100 token 固定余量。批次调度只用输出上限判断异步末步是否已发出，避免重复调度。
+vLLM 继续执行请求指定的生成限制。
+
+API 把 Program ID、上下文字符数、前缀组、Chat 标识和采样子请求数随原生 ADD 交给 Bridge。
 首个 ADD 还记录 API 在本进程内测得的准备时长。策略用它修正 Program 的活跃与空闲时长，
 排队 Program 从实际唤醒开始计 reasoning，各原生队列继续使用自己的时间戳。
 每次 HTTP Chat 的首个原生 ADD 触发一次准入检查，策略根据该 Program 的状态判断能否放行。

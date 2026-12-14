@@ -98,6 +98,11 @@ from `extra_body`. Null and blank values fall through to the next source. Chat u
 `{"program_id":"default"}` to release the default Program.
 
 The API derives the Program ID, character count and prefix group from the original Chat JSON.
+The character count excludes output limits in the request body and `extra_body`.
+MORI budgets KV for known tokens and keeps the fixed 100-token margin per active Program.
+The batch scheduler uses the output cap only to skip another step when the final sample is already in flight.
+vLLM enforces the requested generation limits.
+
 Each HTTP Chat triggers one admission check for its Program when its first native ADD
 reaches the Bridge. One Chat with `n=2` requests two choices and shares one admission
 decision across both native sampling children. Two concurrent HTTP Chats with the same

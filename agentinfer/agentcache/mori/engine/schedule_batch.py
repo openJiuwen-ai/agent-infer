@@ -15,6 +15,12 @@ from vllm.v1.request import Request, RequestStatus
 from agentinfer.agentcache.mori.engine.kv.programs import request_program
 
 
+def final_sample_in_flight(request: Request) -> bool:
+    """Match vLLM's async stop check before planning pages or issuing another step."""
+    pending = request.num_output_placeholders
+    return pending > 0 and request.num_computed_tokens + 2 - pending >= request.num_prompt_tokens + request.max_tokens
+
+
 class ScheduleBatch:
     """Accumulate actual allocations before publishing one SchedulerOutput."""
 
@@ -53,10 +59,7 @@ class ScheduleBatch:
         for request in requests:
             if limit <= 0:
                 break
-            if request.num_output_placeholders and (
-                request.num_computed_tokens + 2 - request.num_output_placeholders
-                >= request.num_prompt_tokens + request.max_tokens
-            ):
+            if final_sample_in_flight(request):
                 continue
             if owner.current_step < request.next_decode_eligible_step:
                 continue
