@@ -3,12 +3,14 @@
 
 """Keep WorkSwarm 0.2.8 team rounds open during a teammate's first dispatch."""
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_STARTUP_GRACE_SECONDS = 30.0
 
 
 @dataclass
@@ -17,6 +19,7 @@ class _FirstDispatch:
     # before the startup transition to ready, which precedes the first busy.
     unstarted: set[str] = field(default_factory=set)
     pending: set[str] = field(default_factory=set)
+    fallback: asyncio.Task[None] | None = None
 
     def observe(self, event: dict[str, Any]) -> None:
         kind = event.get("event_type")
@@ -41,9 +44,11 @@ class _FirstDispatch:
             self.unstarted.add(member)
         elif status in {"busy", "working"}:
             self.unstarted.discard(member)
-        elif status in {"ready", "idle"} and member not in self.unstarted:
+        elif status == "idle" or (status == "ready" and member not in self.unstarted):
+            self.unstarted.discard(member)
             self.pending.discard(member)
-        elif action == "team.member.shutdown" or status in {
+        elif action in {"team.member.shutdown", "team.member.removed"} or status in {
+            "removed",
             "error",
             "stopped",
             "shutdown_requested",
@@ -68,14 +73,36 @@ def guard_team_completion(broadcast):
 
     @wraps(broadcast)
     async def guarded(self, session_id, event, **kwargs):
-        current = self._active_rounds.get(session_id)
-        if current is not None and not current.defer_terminal_release:
-            state = current.completion_state
+        current = getattr(self, "_active_rounds", {}).get(session_id)
+        state = getattr(current, "completion_state", None)
+        if isinstance(state, dict) and not getattr(current, "defer_terminal_release", True) and isinstance(event, dict):
             if "_agentbench_dispatch" not in state:
                 state["_agentbench_dispatch"] = _FirstDispatch()
             dispatch = state["_agentbench_dispatch"]
             dispatch.observe(event)
+            waiting = dispatch.pending & dispatch.unstarted
+            if dispatch.fallback is not None and (not waiting or "task_count" in event):
+                dispatch.fallback.cancel()
+                dispatch.fallback = None
             if dispatch.blocks_completion(event, current.request_id):
+                if waiting and dispatch.fallback is None:
+                    # A missing busy notification can leave this as the last terminal.
+                    # Replay it only for this round, never while a teammate is working.
+                    async def release_if_stalled():
+                        await asyncio.sleep(_STARTUP_GRACE_SECONDS)
+                        if self._active_rounds.get(session_id) is not current or current.defer_terminal_release:
+                            return
+                        dispatch.fallback = None
+                        stalled = dispatch.pending & dispatch.unstarted
+                        if not stalled:
+                            return
+                        logger.warning("First dispatch missing busy for %s: %s", session_id, sorted(stalled))
+                        dispatch.pending.difference_update(stalled)
+                        if not dispatch.pending:
+                            await broadcast(self, session_id, event, **kwargs)
+
+                    dispatch.fallback = asyncio.create_task(release_if_stalled())
+
                 # Do not wait here. The same stream must deliver the member's next status.
                 logger.info("Deferring team completion for %s pending %s", session_id, sorted(dispatch.pending))
                 return False
