@@ -80,8 +80,8 @@ Workspace-Bench 始终读取索引同级目录中的 `task-lists/all.txt`，通�
 | `executable` | `claude` | Agent CLI 命令名或路径。 |
 | `tmux_startup_seconds` | `2.0` | tmux 会话启动等待时间，必须 `>= 0`。 |
 | `terminal_capture_interval_seconds` | `30` | 终端证据采集间隔，必须 `>= 1`。 |
-| `context_window` | `262144` | DSH/ZCode 模型上下文容量；须与实际后端一致，仅支持 YAML 配置。 |
-| `max_tokens` | `8192` | DSH/ZCode 输出容量；须与实际后端一致，仅支持 YAML 配置。 |
+| `context_window` | `262144` | DSH/ZCode 模型上下文容量。可用 `--context-window` 指定模型服务的实际容量。 |
+| `max_tokens` | `8192` | DSH/ZCode 输出 token 上限。可用 `--max-tokens` 覆盖。 |
 | `max_subagents` | `1` | ZCode plan-subagent 统计每任务接受的子 Agent 启动次数，失败也计入。JiuwenSwarm 统计每任务成功启动的子 Agent 次数，包含队员和后代。 |
 | `max_concurrent_subagents` | `1` | ZCode plan-subagent 和 JiuwenSwarm 每任务子 Agent 并发上限。JiuwenSwarm 只统计正在执行模型或工具工作的子 Agent。不得超过 `max_subagents`。 |
 
@@ -113,6 +113,7 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 ## 路径解析
 
 YAML 中 Workspace-Bench 的 `dataset.output_dir` 相对于代码仓根目录解析。
+在仓库外运行时，默认目录仍位于已安装的包中，自定义相对路径以当前工作目录为基准。
 其他数据集路径、`result_dir` 和包含目录的 `agent.executable` 相对于 YAML 文件所在目录解析。仅包含命令名
 的 `agent.executable` 由 `PATH` 查找。CLI 覆盖中的路径相对于调用命令时的当前目录解析。
 

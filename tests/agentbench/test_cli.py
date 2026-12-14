@@ -98,6 +98,14 @@ def test_zcode_subagent_limit_cli_overrides():
     assert config.agent.max_concurrent_subagents == 2
 
 
+def test_shared_swebench_config_keeps_default_dsh_context_window() -> None:
+    config = load_config(Path("agentinfer/agentbench/configs/swebench_vllm.yaml"))
+    args = _parser().parse_args(
+        ["run", "--agent-type", "dsh", "--agent-profile", "plan-subagent", "--agent-executable", "dsh"]
+    )
+    assert _apply_cli_overrides(args, config).agent.context_window == 262144
+
+
 @pytest.mark.parametrize("profile", ["agent.code.normal", "team.code.normal"])
 def test_shared_swebench_config_selects_jiuwenswarm_with_cli_overrides(profile: str) -> None:
     args = _parser().parse_args(
@@ -690,6 +698,8 @@ def test_prepare_output_dir(
     monkeypatch.chdir(tmp_path)
     args = ["prepare", dataset_name]
     expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data" / dataset_name
+    if dataset_name == "swebench":
+        expected = tmp_path / "data/swebench"
     if custom_dir is not None:
         args.extend(["--output-dir", custom_dir])
         expected = tmp_path / custom_dir
@@ -712,7 +722,10 @@ def test_unsupported_cli_override_type_fails_during_discovery() -> None:
 
 
 @pytest.mark.parametrize("cli_dir", [None, "cli-data"])
-def test_workspacebench_prepare_and_run_use_same_data_root(tmp_path, monkeypatch, mock_benchmark, cli_dir):
+@pytest.mark.parametrize("inside_checkout", [True, False])
+def test_workspacebench_prepare_and_run_use_same_data_root(
+    tmp_path, monkeypatch, mock_benchmark, cli_dir, inside_checkout
+):
     checkout = tmp_path / "checkout"
     benchkit = checkout / "agentinfer/agentbench/benchkit"
     benchkit.mkdir(parents=True)
@@ -720,13 +733,15 @@ def test_workspacebench_prepare_and_run_use_same_data_root(tmp_path, monkeypatch
     configs = tmp_path / "configs"
     configs.mkdir()
     yaml_path = configs / "wsb.yaml"
-    yaml_path.write_text("dataset:\n  name: workspacebench\n  output_dir: agentinfer/agentbench/data/workspacebench\n")
-    monkeypatch.chdir(checkout)
+    yaml_path.write_text("dataset:\n  name: workspacebench\n  output_dir: custom-data\n")
+    cwd = (checkout if inside_checkout else tmp_path) / "work"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
     flags = ["--config", str(yaml_path)]
-    expected = checkout / "agentinfer/agentbench/data/workspacebench"
+    expected = (checkout if inside_checkout else cwd) / "custom-data"
     if cli_dir:
         flags += ["--output-dir", cli_dir]
-        expected = checkout / cli_dir
+        expected = cwd / cli_dir
     prepare = Mock(return_value=types.SimpleNamespace(rows=1, index_path=expected / "instances.jsonl"))
     monkeypatch.setattr("agentinfer.agentbench.benchkit.workspacebench.prepare.prepare", prepare)
     assert main(["prepare", "workspacebench", *flags]) == 0

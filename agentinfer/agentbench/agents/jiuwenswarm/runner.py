@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Run one SWE-bench task through the JiuwenSwarm JSONL CLI."""
+"""Run one benchmark task through the JiuwenSwarm JSONL CLI."""
 
 import asyncio
 import json
@@ -43,13 +43,7 @@ def build_chat_command(
     ]
 
 
-async def run_jiuwenswarm(
-    request: AgentRunRequest,
-    *,
-    workspace_prompt: str | None = None,
-    sandbox_python: Path | None = None,
-    collect_patch: bool = True,
-) -> AgentRunResult:
+async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
     """Execute one task in its own Jiuwen Gateway/AgentServer instance."""
 
     profile = get_profile(request.profile_name)
@@ -63,7 +57,7 @@ async def run_jiuwenswarm(
         started_at=datetime.now(timezone.utc).isoformat(),
     )
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
-    prompt = workspace_prompt if workspace_prompt is not None else profile.build_prompt(request.task)
+    prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
     await asyncio.to_thread((request.artifact_dir / "prompt.txt").write_text, prompt, encoding="utf-8")
     instance = JiuwenInstance(
         executable=request.executable,
@@ -76,7 +70,7 @@ async def run_jiuwenswarm(
         profile_name=profile.name,
         max_subagents=request.max_subagents,
         max_concurrent_subagents=request.max_concurrent_subagents,
-        sandbox_python=sandbox_python,
+        sandbox_python=request.sandbox_python,
     )
     process: asyncio.subprocess.Process | None = None
     cancellation: asyncio.CancelledError | None = None
@@ -150,7 +144,7 @@ async def run_jiuwenswarm(
 
     if cancellation is not None:
         raise cancellation
-    if collect_patch:
+    if request.collect_patch:
         try:
             if request.patch_flush_seconds:
                 await asyncio.sleep(request.patch_flush_seconds)

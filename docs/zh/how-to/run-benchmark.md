@@ -92,7 +92,7 @@ vllm bench serve --agentinfer run \
 vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
-在 YAML 中将 `dataset.output_dir` 写为相对于代码仓根目录的路径，`prepare` 和 `run` 就会使用同一份数据。
+`prepare` 和 `run` 共用 YAML 中的 `dataset.output_dir`。自定义相对路径在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
 也可在两条命令中都传入 `--output-dir 路径` 临时覆盖。默认数据目录为 `agentinfer/agentbench/data/workspacebench/`。
 无论如何指定目录，`prepare` 都将官方源码放在 `instances.jsonl` 同级的 `upstream/`。
 运行时，宿主机上的任务进程从 `upstream/evaluation/src/` 加载官方 runner。
@@ -111,7 +111,8 @@ Workspace-Bench 从准备好的数据目录读取 `task-lists/all.txt`，按题�
 文件系统支持写时复制时会自动使用，否则复制文件内容。同角色的下一题仍从标准目录开始。
 
 使用 JiuwenSwarm 时，激活安装了 AgentInfer、WorkSwarm 0.2.8 和 OpenJiuwen 0.1.20 的 Python 环境，并确保
-`jiuwenswarm`、`jiuwenbox-server`、`bwrap` 和 `uv` 可用。Workspace-Bench 使用 `/usr` 下的系统 Python，
+`jiuwenswarm` 和 `jiuwenbox-server` 可用。JiuwenSwarm 和 DSH 都需要 bubblewrap（`bwrap`）和 `uv`。
+Workspace-Bench 使用 `/usr` 下的系统 Python，
 在预检时自动准备独立环境，默认包含 `python-docx`、`pandas`、`openpyxl` 和 `python-pptx`。
 首次预检会通过 `uv` 下载依赖，使用镜像源时可设置 `UV_DEFAULT_INDEX`。
 任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
@@ -632,7 +633,7 @@ AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwen
 ## 精度 CI 配置
 
 四个 Agent 的精度 E2E 共用 `swebench_vllm.yaml`。各用例通过命令行指定 Agent、运行模式、可执行文件和端点。
-DSH 精度用例通过 `--context-window` 与 serve 上限对齐。
+DSH、ZCode 和 JiuwenSwarm 精度用例通过 `--context-window` 与 serve 上限对齐。
 Claude 精度用例通过环境变量传入 serve 上下文上限及 `8192` 的输出预算。
 pytest 按 root 运行时，E2E 公共 helper 在每个 case 开始前收回缓存所有权，运行时交给指定普通用户，
 并在 case 结束的 `finally` 中交回 root；case 失败时同样恢复。

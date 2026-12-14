@@ -15,14 +15,16 @@ DATA_DIR = Path("agentinfer/agentbench/data")
 
 
 def resolve_repo_path(path: Path) -> Path:
-    """Anchor a data path to the active AgentInfer checkout, or the installed package when outside it."""
+    """Use the checkout root, falling back to package data only for built-in directories."""
     if path.is_absolute():
         return path
     cwd = Path.cwd()
     for root in (cwd, *cwd.parents):
         if (root / "agentinfer/agentbench/benchkit/config.py").is_file():
             return (root / path).resolve()
-    return (Path(__file__).resolve().parents[3] / path).resolve()
+    if path in (DATA_DIR / "terminalbench", DATA_DIR / "workspacebench"):
+        return (Path(__file__).resolve().parents[3] / path).resolve()
+    return (cwd / path).resolve()
 
 
 class StrictModel(BaseModel):
@@ -222,7 +224,8 @@ def load_config(path: Path | None = None, *, dataset_name: str | None = None) ->
     When ``path`` is ``None``, build the config from model defaults and resolve
     relative paths against the current working directory. Passing a path keeps
     the YAML-anchored resolution where relative paths resolve from the file's
-    directory. Workspace-Bench dataset.output_dir is relative to the repository root.
+    directory. Custom Workspace-Bench dataset.output_dir paths use the repository
+    root inside a checkout and the current directory elsewhere.
     """
 
     if path is not None:
