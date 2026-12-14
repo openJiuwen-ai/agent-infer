@@ -32,7 +32,7 @@ steps:
   # The CPU queue runs on a separate Docker daemon. Share its image across both lanes.
   - label: ":docker: Build CI image (cpu)"
     key: ci-image-cpu
-    if: build.pull_request.labels includes "ready" || build.env("NIGHTLY") == "1"
+    if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     agents:
       queue: L20-cpu-small
     commands:
@@ -74,7 +74,7 @@ steps:
 
   - label: ":broom: Cleanup CPU image"
     key: cleanup-cpu-image
-    if: build.pull_request.labels includes "ready" || build.env("NIGHTLY") == "1"
+    if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     depends_on:
       - ci-image-cpu
       - upload-ready-pipeline

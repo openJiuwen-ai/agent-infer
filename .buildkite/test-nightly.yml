@@ -7,7 +7,7 @@
 steps:
   - label: ":card_index_dividers: Nightly UT coverage"
     key: nightly-unit-tests
-    if: build.env("NIGHTLY") == "1"
+    if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
     depends_on: ci-image-cpu
     mirror_hardwares: cpu_small
     timeout_in_minutes: 30
