@@ -78,6 +78,7 @@ def test_run_with_correctness(
 
 
 @pytest.mark.cpu
+@pytest.mark.local
 def test_evaluate_existing_run(pytestconfig: pytest.Config) -> None:
     raw = pytestconfig.getoption("--correctness-run-dir")
     if not raw:
@@ -95,6 +96,7 @@ def test_evaluate_existing_run(pytestconfig: pytest.Config) -> None:
 
 
 @pytest.mark.cpu
+@pytest.mark.local
 def test_compare_correctness(pytestconfig: pytest.Config) -> None:
     baseline = pytestconfig.getoption("--correctness-baseline")
     candidate = pytestconfig.getoption("--correctness-candidate")

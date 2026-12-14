@@ -10,9 +10,9 @@ from vllm.sampling_params import SamplingParams
 from vllm.v1.core.kv_cache_utils import BlockHash, make_block_hash_with_group_id
 from vllm.v1.request import Request
 
-from agentinfer.agentcache.mori.hiradix import HiRadix
-from agentinfer.agentcache.mori.offload import MoriHiCacheController
-from agentinfer.agentcache.mori.scheduler import MoriScheduler
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
+from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler
 
 
 def key(index: int) -> bytes:

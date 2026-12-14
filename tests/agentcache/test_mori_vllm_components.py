@@ -9,18 +9,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.marks import test_marks
-
-pytestmark = [*test_marks(hardware="cpu"), pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM")]
+pytestmark = [
+    pytest.mark.ready,
+    pytest.mark.skipif(find_spec("vllm") is None, reason="requires vLLM"),
+]
 
 
 @pytest.fixture(scope="module")
 def native_pool_class():
-    from agentinfer.agentcache.mori.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
 
     return MoriBlockPool
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("already_bound", [False, True])
 def test_hiradix_owns_the_scheduler_connector_controller(native_pool_class, already_bound):
     import torch
@@ -30,10 +32,10 @@ def test_hiradix_owns_the_scheduler_connector_controller(native_pool_class, alre
     from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec, KVCacheTensor
     from vllm.v1.simple_kv_offload.worker import SimpleCPUOffloadWorker
 
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
-    from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
-    from agentinfer.agentcache.mori.scheduler import MoriScheduler
-    from agentinfer.agentcache.mori.vllm_compat import mori_gpu_constructors
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+    from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_gpu_constructors
 
     spec = FullAttentionSpec(block_size=16, num_kv_heads=1, head_size=64, dtype=torch.float16)
     page = spec.page_size_bytes
@@ -120,8 +122,9 @@ def test_hiradix_owns_the_scheduler_connector_controller(native_pool_class, alre
     assert manager.coordinator.get_num_blocks_to_allocate == native_capacity_check
 
 
+@pytest.mark.cpu
 def test_connector_only_unbinds_its_own_tree_controller():
-    from agentinfer.agentcache.mori.connector import MoriCPUOffloadConnector
+    from agentinfer.agentcache.mori.engine.connector import MoriCPUOffloadConnector
 
     connector = MoriCPUOffloadConnector.__new__(MoriCPUOffloadConnector)
     controller = object()
@@ -136,12 +139,13 @@ def test_connector_only_unbinds_its_own_tree_controller():
 @pytest.mark.parametrize(
     "case", ["private", "boundary", "shared", "cached", "copy_on_write", "load", "writeback", "reserved", "lookahead"]
 )
+@pytest.mark.cpu
 def test_running_decode_shortcut_only_uses_an_owned_slot(monkeypatch, case):
     from vllm.v1.core.kv_cache_manager import KVCacheManager
     from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
     from vllm.v1.request import RequestStatus
 
-    from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
+    from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 
     rid = "decode"
     request = SimpleNamespace(
@@ -179,10 +183,11 @@ def test_running_decode_shortcut_only_uses_an_owned_slot(monkeypatch, case):
     assert result is (manager.empty_kv_cache_blocks if case == "private" else native_result)
 
 
+@pytest.mark.cpu
 def test_waiting_allocation_counts_protected_prefix_hits_and_waits_once():
     from unittest.mock import Mock
 
-    from agentinfer.agentcache.mori.kv_cache_manager import MoriKVCacheManager
+    from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 
     manager = MoriKVCacheManager.__new__(MoriKVCacheManager)
     manager.block_pool = SimpleNamespace(get_num_free_blocks=lambda: 10)
@@ -204,13 +209,16 @@ def test_waiting_allocation_counts_protected_prefix_hits_and_waits_once():
     assert tree.eviction_blocks_pending.call_args_list == [(((2, 3),), {})] * 2
 
 
+@pytest.mark.cpu
 def test_bridge_requires_the_program_strategy_before_native_initialization():
-    from agentinfer.agentcache.mori.bridge import MoriSyncSchedulerBridge
+    from agentinfer.agentcache.mori.runtime.bridge import MoriSyncSchedulerBridge
 
     with pytest.raises(ValueError, match="requires the MORI Program strategy"):
         MoriSyncSchedulerBridge(SimpleNamespace(additional_config={}), None)
 
 
+@pytest.mark.L20
+@pytest.mark.cards_1
 @pytest.mark.parametrize("flag", [None, "--async-scheduling", "--no-async-scheduling"])
 def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
     from vllm.config import DeviceConfig, ParallelConfig, SchedulerConfig, VllmConfig
@@ -219,19 +227,12 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
     from vllm.v1.core.sched.scheduler import Scheduler
 
     from agentinfer.agentcache.entrypoints.cli import serve_profile
-    from agentinfer.agentcache.mori.bridge import MoriAsyncSchedulerBridge, MoriSyncSchedulerBridge
-    from agentinfer.agentcache.mori.scheduler import MoriAsyncScheduler, MoriScheduler
+    from agentinfer.agentcache.mori.engine.scheduler import MoriAsyncScheduler, MoriScheduler
+    from agentinfer.agentcache.mori.runtime.bridge import MoriAsyncSchedulerBridge, MoriSyncSchedulerBridge
 
     parser = serve_profile._import_make_arg_parser()(serve_profile._build_parser())
     serve_profile.add_agentinfer_arguments(parser)
-    argv = [
-        "MODEL",
-        "--agentinfer",
-        "--agentinfer-strategy",
-        "mori",
-        "--kv-transfer-config",
-        '{"kv_connector":"SimpleCPUOffloadConnector","kv_role":"kv_both"}',
-    ]
+    argv = ["MODEL", "--agentinfer", "--agentinfer-strategy", "mori"]
     if flag is not None:
         argv.append(flag)
     namespace, explicit = serve_profile.parse_args_with_explicit_keys(parser, argv)
@@ -240,6 +241,11 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
 
     serve_profile.inject_profile(namespace, explicit)
     args = AsyncEngineArgs.from_cli_args(namespace)
+    assert args.enable_prefix_caching
+    assert namespace.enable_prompt_tokens_details
+    assert args.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert args.kv_transfer_config.kv_role == "kv_both"
+    assert args.kv_transfer_config.kv_connector_module_path == "agentinfer.agentcache.mori.engine.connector"
     config = VllmConfig(
         device_config=DeviceConfig(device="cpu"),
         parallel_config=ParallelConfig(distributed_executor_backend="uni"),
@@ -259,12 +265,13 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
     assert concrete._update_request_with_output is native._update_request_with_output
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("work", ["idle", "waiting", "previous_forward", "paused"])
 def test_mori_restores_admission_ratio_only_at_native_idle(work):
     from vllm.v1.core.sched.interface import PauseState
     from vllm.v1.core.sched.request_queue import FCFSRequestQueue
 
-    from agentinfer.agentcache.mori.scheduler import MoriAsyncScheduler
+    from agentinfer.agentcache.mori.engine.scheduler import MoriAsyncScheduler
 
     scheduler = MoriAsyncScheduler.__new__(MoriAsyncScheduler)
     scheduler.running = []
@@ -285,11 +292,12 @@ def test_mori_restores_admission_ratio_only_at_native_idle(work):
     assert scheduler.new_token_ratio == (0.7 if work == "idle" else 0.1)
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("overlap", [False, True])
 def test_mori_restores_admission_ratio_after_empty_forward_steps(overlap):
     from vllm.v1.core.sched.interface import PauseState
 
-    from agentinfer.agentcache.mori.scheduler import MoriScheduler, PrefillBatch
+    from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler, PrefillBatch
 
     scheduler = MoriScheduler.__new__(MoriScheduler)
     scheduler._pause_state = PauseState.UNPAUSED

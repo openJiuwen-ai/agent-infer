@@ -109,7 +109,8 @@ pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwen
 
 The pipeline puts shared invocation logs under `tests/run/acc/jiuwenswarm-<timestamp>/`, complete benchmark
 artifacts under `tests/run/acc/jiuwenswarm-agentinfer-<timestamp>/`, and exported score summaries under
-`tests/result/acc/jiuwenswarm-agentinfer-<timestamp>/`. It uploads both the run and result directories.
+`tests/result/acc/jiuwenswarm-agentinfer-<timestamp>/`. These paths are relative to the test container's `/app`.
+The job uploads the selected files using the same relative paths before Compose removes the container.
 Known sandbox failures fail the job; the namespace preflight checks the container settings before model startup.
 
 Jiuwen runs `jiuwenbox-server` as a local process in the benchmark environment. The CI preflight checks
@@ -204,9 +205,9 @@ The pipeline uploads score summaries and diagnostic evidence: pytest/worker logs
 run manifests and task indexes, task results/patches/transcripts, agent runtime/error logs, evaluation manifests,
 per-task scoring results, and raw harness reports/test logs. It excludes task workspaces, Git data,
 agent caches and bundled resources, repeated terminal snapshots, request traces, and copied evaluation datasets.
-Complete benchmark artifacts remain in the local `run` directory; CI uploads only this diagnostic subset.
-Both jobs use the `l20_2` hardware preset. Each job declares its accuracy `PYTEST_ADDOPTS` and Compose plugin
-configuration in `test-nightly.yml`; job-level plugins override the hardware preset's defaults.
+Complete artifacts stay in the container until it is removed. Both jobs use the `l20_2` hardware preset
+and select `agentinfer-accuracy` in their Compose plugin configuration. They declare their accuracy
+`PYTEST_ADDOPTS` and artifact globs in `test-nightly.yml`.
 The pytest command names its test target and group selector. Each job automatically saves `pytest.log` under
 `tests/run/acc/<scenario>-<timestamp>/`. Selecting just one agent uses that agent's name in place of the scenario.
 Explicit log paths take precedence. JUnit output is generated only when requested with `--junitxml`.
