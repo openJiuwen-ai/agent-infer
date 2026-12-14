@@ -661,6 +661,12 @@ def _run_task(
         if not result.finished_at:
             result.finished_at = utc_now().isoformat()
         result.started_at = result.started_at or started_at
+        transcript_path = output_dir / "transcript.jsonl"
+        if result.transcript is None and transcript_path.is_file():
+            result.transcript = str(transcript_path)
+        approvals = lineage.get("auto_plan_approvals") if isinstance(lineage, dict) else None
+        if type(approvals) is int and approvals >= 0:
+            result.auto_plan_approvals = approvals
         atomic_write_json(
             output_dir / "result.json",
             build_task_result(
@@ -713,12 +719,21 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
         context.tasks,
         arch=config.agent.container.arch,
     )
+    ensure = asyncio.create_task(asyncio.to_thread(_ensure_plans, context, plans, stop_event))
     try:
-        plans = await asyncio.to_thread(_ensure_plans, context, plans, stop_event)
+        plans = await asyncio.shield(ensure)
     except asyncio.CancelledError:
         # Stop starting new pulls and terminate the Docker client that is
-        # already waiting, so cancellation does not keep downloading images.
+        # already waiting, then keep this coroutine alive until the thread has
+        # released its temporary Docker config before propagating cancellation.
         stop_event.set()
+        while not ensure.done():
+            try:
+                await asyncio.shield(ensure)
+            except asyncio.CancelledError:
+                pass
+        if not ensure.cancelled():
+            ensure.exception()
         raise
     atomic_write_json(
         context.output_dir / "evidence" / "swebench-images.json",

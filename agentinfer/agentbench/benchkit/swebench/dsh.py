@@ -48,12 +48,19 @@ _STDERR_BOUNDARY = "===agentbench-dsh-stderr==="
 
 
 def _stop_dsh(runtime: ContainerRuntime) -> None:
-    """Terminate the in-container DSH process group after a host timeout."""
+    """Terminate the in-container DSH process group after a host timeout.
+
+    ``run`` records the supervisor's process group so this sweep also reaches
+    child commands such as ``pytest``. The ``pkill`` fallback brackets the
+    pattern to avoid matching the ``sh -lc`` wrapper that runs it.
+    """
 
     for signal in ("TERM", "KILL"):
         try:
             runtime.exec(
-                f"pkill -{signal} -f 'dsh --profile headless' || true",
+                "pgid=$(cat /tmp/agentbench-dsh.pgid 2>/dev/null); "
+                f'if [ -n "$pgid" ]; then kill -{signal} -- "-$pgid" 2>/dev/null || true; fi; '
+                f"pkill -{signal} -f '[d]sh -- profile headless' || true",
                 timeout=15,
             )
         except Exception as exc:  # the container may already be gone
@@ -263,7 +270,10 @@ def run(
     # GNU timeout treats zero as disabled. Keep fractional budgets positive.
     seconds = max(0.000001, timeout)
     command = (
-        "export PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
+        # Record this supervisor's process group before any child exists, so a
+        # host-side timeout can signal DSH together with its whole process tree.
+        'read _ _ _ _ pgid _ < /proc/$$/stat; echo "$pgid" > /tmp/agentbench-dsh.pgid; '
+        f"export PATH={REMOTE_NODE_DIR}:/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:$PATH; "
         f"timeout --verbose --signal=TERM --kill-after={KILL_GRACE_SECONDS}s {seconds:.6f}s "
         f"sh -c 'dsh --profile headless --patch {REMOTE_POLICY} --json < {REMOTE_PROMPT} "
         "2>/tmp/agentbench-dsh.stderr'; "

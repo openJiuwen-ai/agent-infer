@@ -169,6 +169,9 @@ def registry_login(
     if docker_config is not None:
         docker_config.mkdir(parents=True, exist_ok=True)
         environment["DOCKER_CONFIG"] = str(docker_config)
+    if stop_event is not None and stop_event.is_set():
+        raise RuntimeError(f"docker login to {registry} cancelled")
+    deadline = time.monotonic() + timeout
     process = subprocess.Popen(
         ["docker", "login", "--username", username, "--password-stdin", registry],
         stdin=subprocess.PIPE,
@@ -177,34 +180,35 @@ def registry_login(
         text=True,
         env=environment,
     )
-    deadline = time.monotonic() + timeout
+    sent = False
     try:
-        assert process.stdin is not None
-        try:
-            process.stdin.write(password)
-        except OSError:
-            pass
-        finally:
+        # Drain both pipes while waiting: polling without communicate() would
+        # deadlock on a chatty client and leak pipe handles when killed.
+        while True:
             try:
-                process.stdin.close()
-            except OSError:
-                pass
-        while process.poll() is None:
-            if stop_event is not None and stop_event.is_set():
-                process.kill()
-                process.wait()
-                raise RuntimeError(f"docker login to {registry} cancelled")
-            if time.monotonic() >= deadline:
-                process.kill()
-                process.wait()
-                raise RuntimeError(f"docker login to {registry} timed out after {timeout}s")
-            time.sleep(0.05)
-        stdout = process.stdout.read() if process.stdout is not None else ""
-        stderr = process.stderr.read() if process.stderr is not None else ""
+                stdout, stderr = process.communicate(
+                    input=password if not sent else None,
+                    timeout=max(0.0, min(0.5, deadline - time.monotonic())),
+                )
+                break
+            except subprocess.TimeoutExpired:
+                sent = True
+                if stop_event is not None and stop_event.is_set():
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    raise RuntimeError(f"docker login to {registry} cancelled") from None
+                if time.monotonic() >= deadline:
+                    process.kill()
+                    process.communicate()
+                    raise RuntimeError(f"docker login to {registry} timed out after {timeout}s") from None
     finally:
         if process.poll() is None:
             process.kill()
-        process.wait()
+            process.communicate()
     if process.returncode != 0:
         detail = (stderr or stdout).strip()
         raise RuntimeError(f"docker login to {registry} failed: {detail[-300:]}")

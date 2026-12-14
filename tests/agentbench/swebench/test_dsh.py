@@ -96,6 +96,30 @@ def test_run_uses_only_the_outer_deadline_marker(tmp_path):
     assert result.deadline_triggered is True
 
 
+def test_stop_dsh_signals_the_recorded_process_group_without_matching_itself(monkeypatch):
+    class RecordingRuntime(FakeRuntime):
+        def __init__(self) -> None:
+            super().__init__()
+            self.commands: list[str] = []
+
+        def exec(self, command, *, timeout, environment=None, workdir=None, user="root"):
+            self.commands.append(command)
+            return ExecResult(0, "", "")
+
+    monkeypatch.setattr(dsh.time, "sleep", lambda _seconds: None)
+    runtime = RecordingRuntime()
+
+    dsh._stop_dsh(runtime)
+
+    assert len(runtime.commands) == 2
+    term, kill = runtime.commands
+    assert "/tmp/agentbench-dsh.pgid" in term
+    assert "kill -TERM -- " in term
+    assert "kill -KILL -- " in kill
+    assert "pkill -TERM -f '[d]sh -- profile headless'" in term
+    assert "pkill -KILL -f '[d]sh -- profile headless'" in kill
+
+
 def test_container_dsh_runs_unconfined_and_reads_the_prompt_from_stdin(tmp_path):
     runtime = FakeRuntime()
     task = Task("django__django-11066", "django/django", "base", "problem")
@@ -117,3 +141,7 @@ def test_container_dsh_runs_unconfined_and_reads_the_prompt_from_stdin(tmp_path)
     assert ("envs/testbed" in prompt, snapshot["permission_mode"]) == (True, dsh.CONTAINER_PERMISSION_MODE)
     assert runtime.environment["DSH_PERMISSION_MODE"] == "danger-full-access"
     assert "--json" in runtime.command and "prompt.txt" in runtime.command
+    # The recorded process group and the injected Node binary must both come
+    # before any conda toolchain inside the image.
+    assert "/proc/$$/stat" in runtime.command and "/tmp/agentbench-dsh.pgid" in runtime.command
+    assert runtime.command.index(f"{dsh.REMOTE_NODE_DIR}:") < runtime.command.index("/opt/miniconda3/envs/testbed/bin")

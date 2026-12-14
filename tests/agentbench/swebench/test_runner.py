@@ -219,6 +219,31 @@ def test_cancelled_image_preparation_skips_remaining_tasks(tmp_path, monkeypatch
     assert all(not item.available and "cancelled" in item.reason for item in resolved)
 
 
+def test_cancellation_waits_for_image_preparation_before_propagating(tmp_path, monkeypatch):
+    batch = Batch(monkeypatch, tmp_path, tasks=(FIRST,))
+    entered, release = threading.Event(), threading.Event()
+
+    def ensure(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(runner, "ensure_image", ensure)
+
+    async def cancel() -> None:
+        task = asyncio.create_task(runner.run_swebench_container_tasks(batch.context, "http://proxy", []))
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            task.cancel()
+            await asyncio.sleep(0.1)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+
+
 def test_timeout_during_dsh_keeps_the_collected_patch(tmp_path, monkeypatch):
     harness = Harness(monkeypatch, tmp_path)
     harness.run_error = ContainerTimeout("task timed out")
@@ -517,6 +542,17 @@ def test_classification_writes_the_root_transcript(tmp_path):
     text = (tmp_path / "transcript.jsonl").read_text()
     assert root in text
     assert "child-only" not in text
+
+
+def test_task_result_records_the_transcript_path_and_plan_approvals(tmp_path, monkeypatch):
+    harness = Harness(monkeypatch, tmp_path)
+    harness.lineage = {"task_id": SESSION, "sessions": [], "auto_plan_approvals": 2}
+
+    result, _files = harness.run_task()
+
+    expected = tmp_path / "tasks" / FIRST.instance_id / "transcript.jsonl"
+    assert result.transcript == str(expected)
+    assert result.auto_plan_approvals == 2
 
 
 @pytest.mark.parametrize(

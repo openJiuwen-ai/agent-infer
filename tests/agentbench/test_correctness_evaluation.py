@@ -323,8 +323,16 @@ def test_container_execution_evidence_must_confirm_completed_task(source, filena
         prepare_inputs(source)
 
 
-@pytest.mark.parametrize("fault", ["same_length", "wrong_image", "missing_status", "another_session"])
-def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing(source, fault):
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("same_length", "container patch"),
+        ("wrong_image", "container image"),
+        ("missing_status", "container evidence is missing"),
+        ("another_session", "not bound to the task session"),
+    ],
+)
+def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing(source, fault, message):
     _container_run(source)
     task = source / "tasks" / "astropy__astropy-0"
     if fault == "same_length":
@@ -335,13 +343,16 @@ def test_container_evaluation_rejects_changed_or_unbound_patches_before_freezing
     elif fault == "missing_status":
         (task / "dsh-run-status.json").unlink()
     else:
-        # Restore one whole receipt group of another run of this instance. Its
-        # patch has the same length and every digest in the group agrees.
+        # Restore the receipts of another run of this instance while keeping
+        # this task's own image and base commit: only the session binding
+        # differs, and the patch bytes and digests still agree.
         other = source / "tasks" / "astropy__astropy-1"
-        for name in ("model.patch", "patch.json", "container.json", "dsh-run-status.json"):
+        other_session = json.loads((other / "container.json").read_bytes())["session_id"]
+        for name in ("model.patch", "patch.json", "dsh-run-status.json"):
             (task / name).write_bytes((other / name).read_bytes())
+        update(task / "container.json", lambda d: d.update(session_id=other_session))
 
-    with pytest.raises(ValueError, match="container (patch|image|evidence)"):
+    with pytest.raises(ValueError, match=message):
         runner.evaluate(source, config())
     assert not (source / "evaluations").exists()
 
