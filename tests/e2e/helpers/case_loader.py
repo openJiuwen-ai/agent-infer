@@ -574,10 +574,14 @@ def benchmark_params_to_run_args(params: dict[str, Any], result_dir: Path, repo:
         "agent-type": "--agent-type",
         "agent-executable": "--agent-executable",
         "agent-profile": "--agent-profile",
+        "max-subagents": "--max-subagents",
+        "max-concurrent-subagents": "--max-concurrent-subagents",
         "context-window": "--context-window",
         "max-tokens": "--max-tokens",
         "endpoint": "--endpoint",
         "metrics-url": "--metrics-url",
+        "index-path": "--index-path",
+        "selection-path": "--selection-path",
         "task-num": "--task-num",
         "max-concurrency": "--max-concurrency",
         "timeout": "--timeout",
@@ -587,7 +591,7 @@ def benchmark_params_to_run_args(params: dict[str, Any], result_dir: Path, repo:
         if key not in params:
             continue
         value = params[key]
-        if key in {"config", "evaluation-config"}:
+        if key in {"config", "evaluation-config", "index-path", "selection-path"}:
             path = Path(str(value)).expanduser()
             if not path.is_absolute():
                 path = (repo / path).resolve()

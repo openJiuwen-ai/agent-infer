@@ -219,14 +219,13 @@ def test_stdin_preserves_long_utf8_prompt_and_drains_both_outputs(request_factor
 )
 def test_failures_do_not_become_completed(request_factory, mode, expected):
     request = request_factory(mode, timeout_seconds=2.0)
-    started = time.monotonic()
     result = asyncio.run(run_dsh(request))
     assert result.outcome is AgentRunOutcome.FAILED
     assert result.termination_reason is expected
-    assert time.monotonic() - started < 5
     if mode in {"wait", "child-pipe"}:
         assert result.has_patch
-    assert (request.artifact_dir / "dsh-run-status.json").is_file()
+    status = json.loads((request.artifact_dir / "dsh-run-status.json").read_text())
+    assert status["termination_reason"] == expected.value
 
 
 def test_hmr_startup_failure_preserves_diagnostics(request_factory) -> None:

@@ -87,6 +87,23 @@ def test_build_runtime_bundles_managed_python_and_source(tmp_path, monkeypatch):
         {"workswarm": jiuwenswarm_runtime.WORKSWARM_VERSION, "openjiuwen": jiuwenswarm_runtime.OPENJIUWEN_VERSION}.get,
     )
     monkeypatch.setattr(jiuwenswarm_runtime.shutil, "which", lambda _name: "/fake/uv")
+    temporary_directory = jiuwenswarm_runtime.tempfile.TemporaryDirectory
+    monkeypatch.setattr(
+        jiuwenswarm_runtime.tempfile,
+        "TemporaryDirectory",
+        lambda *, prefix, dir: temporary_directory(prefix=prefix, dir=tmp_path),
+    )
+    local_site, system_site = tmp_path / "local-site", tmp_path / "system-site"
+    for site, name, version in ((local_site, "Example_Pkg", "2.0"), (system_site, "example-pkg", "1.0")):
+        info = site / f"example_pkg-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+    distributions = jiuwenswarm_runtime.metadata.distributions
+    monkeypatch.setattr(
+        jiuwenswarm_runtime.metadata,
+        "distributions",
+        lambda *, path=None: distributions(path=path if path is not None else [str(local_site), str(system_site)]),
+    )
 
     def uv(command, **_options):
         args = command[1:3]
@@ -96,6 +113,9 @@ def test_build_runtime_bundles_managed_python_and_source(tmp_path, monkeypatch):
             stdout = "workswarm==0.2.8\n"
         else:
             assert args in (["python", "install"], ["pip", "install"])
+            if args == ["pip", "install"]:
+                constraints = Path(command[command.index("--constraint") + 1])
+                assert constraints.read_text(encoding="utf-8").splitlines() == ["example-pkg==2.0"]
             stdout = ""
         return subprocess.CompletedProcess(command, 0, stdout)
 

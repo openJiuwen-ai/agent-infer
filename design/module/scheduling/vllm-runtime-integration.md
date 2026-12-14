@@ -397,3 +397,10 @@ The bridge extends vLLM scheduler classes because vLLM does not yet expose a sta
 boundary. Changes to vLLM constructor arguments, request fields, output placeholders, queue events, or KV-manager APIs
 require an adapter compatibility review. The host-neutral scheduling package must not absorb version-specific vLLM
 branches.
+
+### vLLM 0.31.0 serving baseline
+
+[#114](https://github.com/openJiuwen-ai/agent-infer/issues/114) moves the Progress-TTL serving baseline to vLLM 0.31.0.
+The bridge returns native `Request` objects from `finish_requests` and counts both `waiting` and `kv_holding_waiting`.
+Use the [integration guide](../../../docs/en/how-to/integrate-vllm.md) for current deployment commands and the
+[test guide](../../../tests/README.md) for validation.

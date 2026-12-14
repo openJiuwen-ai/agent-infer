@@ -2,8 +2,8 @@
 
 InferRSI connects optimization conditions, measurements and verdicts. Start with
 [quickstart](quickstart.md), the [module boundaries](architecture.md), and the
-[Qwen B300](qwen-image-2.1-turbo-b300.md) or
-[Qwen Ascend](qwen-image-2.1-turbo-ascend.md) case that matches your hardware.
+[Qwen B300](field-notes/qwen-image-2.1-turbo-b300.md) or
+[Qwen Ascend](field-notes/qwen-image-2.1-turbo-ascend.md) case that matches your hardware.
 
 ## Development
 
@@ -11,7 +11,7 @@ Use a task branch and keep each change reviewable. Sign commits with DCO:
 
 ```bash
 python -m pip install -e '.[dev,image]'
-ruff check src tests benchmarks/harness
+ruff check src tests tools
 pytest
 git commit -s
 ```
@@ -28,42 +28,125 @@ Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
 snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current runnable
 examples are the three Qwen scripts under `examples/`.
 
-Use `harness/scenarios` and `model/protocols` / `model/validators` for new models,
-`infra/targets` with `data/repo_packs` for repositories, and `infra/platforms` with
-`data/platform_packs` for hardware. Reuse the common AB/BA loop, cleanup and
-adjudication. See [extension contracts](architecture.md#where-to-extend).
+Run the [Codex Qwen-Image E2E case](e2e-qwen-image-codex.md) on a prepared
+Ascend A2 host to optimize the model and independently measure the delivered patch.
 
-For knowledge, edit one named JSON record under
-`data/repo_packs/<repo>/knowledge/<backend>/<component>/` for contribution sources,
-or `data/knowledge_packs/<dependency|peer>/<repo>/<backend>/<component>/` for
-external sources, and add its navigation link to the owning README. See the
-[three learning tiers](../src/inferrsi/data/knowledge_packs/README.md).
-Do not maintain a second per-entry Markdown summary.
-Keep IDs stable, omit PR links, retain source attribution and negative results,
-and qualify new backends independently. See the
-[knowledge maintenance guide](../src/inferrsi/data/repo_packs/vllm_omni/knowledge/README.md#maintaining-the-pack).
+Git treats recorded bundles under `evidence/` and `tests/fixtures/legacy/` as
+exact bytes (`-text`), so checkout and add do not normalize their line endings.
+The evidence README and reusable `_template/` remain ordinary LF text. This
+policy does not renormalize existing blobs or authorize edits to frozen files.
+Nightly checks cover Linux and Windows checkouts with `core.autocrlf` set to
+`false`, `true` and `input`.
 
-The [skill library](../src/inferrsi/data/skill_library/README.md) owns complete
-procedures, metadata, references and cases. Place platform-specific skills under
-`hardware/ascend`, `hardware/cuda` or `hardware/host`; use `frameworks/<name>`,
-`repositories/<name>`, `methods` or `workflows` for other primary owners. Maintain
-the 48 stable IDs and their categorized paths in `skill-index.json`, then refresh
-their generated abstracts with `tools/build_skill_index.py`. Keep all skill
+Use `harness/executor/serving` for a new model's server and request protocol and
+`benchmark/metrics.py` with `benchmark/validators` for its metric and quality checks.
+`harness/executor/trials/external.py` runs any external command as one trial and is the
+same for every model. Use `apps/host/targets` with `resources/repo_packs` for
+repositories, and
+`apps/host/platforms` for hardware. A backend is registered in
+`apps/host/platforms/__init__.py`; its probe command is defined in the
+implementing module under `apps/host/platforms/`. That
+module owns the command name and the discovery boundary. Reuse the common AB/BA loop,
+cleanup and adjudication. See [extension contracts](architecture.md#where-to-extend).
+
+For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
+
+Regenerate the checkout [SearchSpace coordinate index](searchspace-index.json)
+after changing the SearchSpace Matrix, Skill registry or Skill metadata source
+files with `python tools/build_skill_coverage.py --searchspace-index`. Add
+`--check` to verify without writing. The index records resource and lifecycle
+stage pairs from the numbered matrix's Candidate Skills column. Supplementary,
+unknown, explicitly excluded and conflicting Skills have no matchable pairs.
+The Python reader `load_searchspace_index(checkout)` verifies both the source
+digests and the generated entries against the same canonical projection. It
+qualifies entries by Skill root, id and path. Coordinate verification reads
+checkout Skill metadata with PyYAML, which is included in the core install.
+
+To filter Find by a matrix coordinate, supply the checkout's Skill root explicitly:
+
+```sh
+inferrsi find "graph mode" --skill-root src/inferrsi/knowledge/data/skill_library --searchspace-coordinate SSD Diagnose
+```
+
+Find ranks the chosen corpus and applies the coordinate before the result limit.
+The filter ranks the Skill inputs verified with the index and checks for source
+changes before returning matches. In Python, pass `coordinate.index` to
+`load_corpus(searchspace_index=...)` and the coordinate to `find`. External
+channels receive the original query. JSON reports the selected pair and matrix,
+registry and Skill source fingerprints. A wheel install can use the filter with
+an explicit matching source checkout because the wheel does not include the
+matrix or its generated index.
+
+Protected changes also require a current-head
+[knowledge authorship declaration](knowledge-model-policy.md). Every material AI
+author must use an approved model at `xhigh` or `max`; human-only work is declared
+explicitly. Mechanical/generated changes have no automatic exemption. The check
+is a required status on `main`, so a failing declaration blocks merging; the
+`protect-main` ruleset is the source of truth for that enforcement. A passing
+check establishes declaration compliance only, not execution settings or results.
+
+The [skill library](../src/inferrsi/knowledge/data/skill_library/README.md) owns complete
+procedures, metadata, references and cases. The seven primary inference skills live in
+`tasks/`. The main agent loads one before searching for evidence. The historical router
+supports explicit reads. Categorize supporting knowledge by its primary purpose as
+system-specific implementation, engineering playbook, cross-stage workflow or casebook. Follow the library navigation for its subcategory. Maintain
+the registered stable IDs and their categorized paths in `skill-index.json`, then refresh
+the compiled build inputs with `tools/build_skill_index.py`. Keep all skill
 content in the canonical library. Preserve source state and
 `UNKNOWN` license declarations; moving content does not resolve licensing.
 
 Keep all library content in English. Engine procedures belong under
-`repositories/<engine>/` and the collection router under
-`workflows/inference-engine-research/`, with their sub-skills and references.
-Keep supporting Markdown and JSON with their owner; the library
-root contains only `README.md` and `skill-index.json`.
+`systems/engines/<engine>/` and the collection router under
+`workflows/research/inference-engine-research/`, with their sub-skills and references.
+Keep a skill's supporting Markdown and JSON in its owner directory. At the
+library root, `README.md` describes the library and `skill-index.json` maps
+stable skill IDs to their owners. Place independent findings in `records/`
+and shared search configuration in `config/`. The index builder writes the
+two generated catalog inputs to `_compiled/`. See the
+[directory contract](guides/knowledge/knowledge-layout.md#directory-contract).
 Catalog abstracts link to packaged bodies via `skill_documents.original` for
 migrated skills or `skill_documents.en` for engine procedures. Update
 affected source content and catalog records together. Source snapshot revisions
 identify research evidence, not campaign defaults. Check linked resources,
 licenses, local links and reads from a noneditable wheel installation.
 
+## Documentation during a refactor
+
+When a command, module or workflow changes owners, search the old name and path
+across the checkout. Include module READMEs, CLI help, plugin builders, workflow
+files, tests and generated indexes. Use each match in context. For example,
+`SkillEval` names GitHub workflows, while local skill evaluation runs through
+[`python -m tools.skill_eval_compare`](guides/skill-evaluation/local-skill-evaluation.md). Verify the
+actual entry point before renaming it in a guide.
+
+Update the owning module README or task guide in the same PR as the code.
+Keep cross-module decisions in the [architecture](architecture.md) or the
+relevant [contract](contracts/). Keep a proposed design in its issue until
+adopted, then link the decision to the implementation and its tests. When a
+design is superseded, move its surviving guidance to the current owner and
+remove the obsolete page if no reader needs its path.
+
+Keep recorded results, artifact hashes and names at their original revision.
+Cite that commit or release alongside the successor. Check links in published
+packages and frozen receipts. If they still use the old path, keep a short
+page there linking to both revisions. In the PR, record the old and new entry
+points, regenerate affected indexes, check incoming links and anchors, and
+try the documented entry point.
+Record any hardware, external service or historical run that was not verified.
+
 ## Acceptance checklist
+
+Use user-provided acceptance criteria, including those in a referenced accepted
+plan. When none are supplied, use
+[performance-ceiling-analysis](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md)
+to formulate evidence-backed targets. Retain partial requirements and label
+derived fields; record their source, calibration, uncertainty and freeze
+authority. Missing evidence stays unresolved, and estimates never lower an
+existing gate. Freeze resolved criteria before candidate search.
+
+For software packaging and automatic daily Releases, follow the
+[release guide](release-notes/README.md). Release preparation is separate from campaign
+acceptance and the four CI lanes.
 
 Open an issue using the [acceptance form](../.github/ISSUE_TEMPLATE/campaign-acceptance.yml)
 before claiming a result. Record:
@@ -90,10 +173,17 @@ research spikes.
 ```text
 evidence/<campaign-id>/
   plan/        Hypothesis, RunSpec, frozen gates and environment
-  results/     Raw measurements, outputs, profiler data and verdict rationale
+  results/     Metric summaries, complete trial index, archive references and rationale
   patch/       Candidate diff or exact revision pointer
   validator/   Frozen validation code, versions and inputs
 ```
+
+Follow the [archiving contract](guides/evidence-archiving.md) and
+[bundle template](../evidence/_template/README.md). Keep large raw measurements,
+logs, profiler data and generated inventories in versioned external archives.
+The campaign's `results/artifacts.json` owns metadata; index every attempt and
+retain executable replay and comparison criteria. Existing frozen evidence is
+not rewritten to match the template.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -126,6 +216,25 @@ positive measured-image group coverage before accepting first-request quality;
 a retained warmup image cannot substitute for the measured workload.
 
 ## Validation levels
+
+Run `python tools/validate_evidence.py` for a read-only check of every committed
+evidence bundle. [The inventory](../tools/evidence_inventory.json) declares
+campaign, template, source-import, review-summary and external-archive layouts;
+new directories and recognizable manifests require an explicit classification.
+The nightly lane runs this CPU-only check. It verifies available bytes using
+existing bundle SHA-256 maps, historical file mappings or archive SHA-256/size
+records. Historical mappings point only to preserved snapshots, never current
+implementations. Do not invent hashes or update frozen manifests to silence a
+failure.
+
+The JSON result separates structural/hash errors (nonzero exit) from unavailable
+external dependencies. Remote archives are not downloaded; if supplied at their
+declared inventory paths, their recorded size and digest are checked. A missing
+locally required hashed file is an error. Raw outputs and original source files
+not committed here remain explicitly unavailable. Successful inventory checks
+do not verify those external bytes, replay validators, qualify hardware, or
+change any campaign verdict. This inventory is editable validation policy;
+the evidence it describes remains frozen.
 
 | Level | Evidence | Scope |
 | --- | --- | --- |
@@ -162,7 +271,7 @@ explicit, separately budgeted experiments.
 - Freeze new references when helpers change; replay historical evidence with its
   original bundle. Never rewrite old manifests to fit a new validator.
 
-The [B300 guide](qwen-image-2.1-turbo-b300.md#review-lessons-and-evidence) links the
+The [B300 guide](field-notes/qwen-image-2.1-turbo-b300.md#review-lessons-and-evidence) links the
 review history and source-pinned evidence behind these rules.
 
 ## CI and repository reuse
@@ -173,8 +282,49 @@ Keep the existing four lanes:
 | --- | --- |
 | [Draft](../.github/workflows/ci-draft.yml) | Lint and lightweight CPU smoke |
 | [Ready](../.github/workflows/ci-ready.yml) | Full repository checks for PRs |
-| [Merge](../.github/workflows/ci-merge.yml) | Lightweight manifest check on main |
-| [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests and evidence layout |
+| [Merge](../.github/workflows/ci-merge.yml) | Manifest check and lightweight CPU smoke on main |
+| [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests, evidence layout and label drift |
+
+Ready CI builds the source distribution and wheel, installs the core wheel
+without extras in a fresh virtual environment, and runs
+`tests/repository/check_installed.py` outside the checkout with `PYTHONPATH` unset and Python
+isolated mode enabled. This checks packaged knowledge, skill bodies, licenses,
+helpers and CLI reads without installing any inference engine.
+The ready test and installed-package jobs cover the declared minimum Python
+3.10 alongside Python 3.11. This matrix does not certify later Python releases
+or accelerator runtime compatibility.
+
+The ready `host-compatibility` jobs on Windows and macOS are **advisory and
+non-blocking**. They continue to run the selected host tests and installed-wheel
+checks and retain available logs and artifacts, with job-level
+`continue-on-error: true`. Failure, cancellation, queued or not-run status does
+not block PR approval or merging; a successful rerun or equivalent host-validation
+artifact is not an approval prerequisite. Keep these jobs out of branch-protection
+and ruleset required checks, and do not make gating jobs depend on them. Reviewers
+and integrators assess required checks individually rather than treating the
+aggregate Ready workflow status as a merge gate. Preserve actual test outcomes:
+an advisory failure or missing run does not establish host compatibility.
+
+For non-draft PRs, the ready `dashboard-browser` job installs Playwright and
+Chromium on Python 3.11 and runs the dashboard navigation and experiment browser
+tests. Its verbose log identifies each executed case, and the
+`dashboard-browser-results` artifact retains the JUnit report for 30 days.
+These checks cover offline/live layouts, keyboard navigation and refresh/recovery;
+they do not certify other browsers or replace independent review.
+The `pr-references` job fails when the PR body uses GitHub closing syntax,
+including a standalone closing line or a negated sentence. Use `Refs #N` and
+follow the [closure rules](agent-collaboration.md#closure-authorization) for the
+separate Issue closure. This advisory job reads the body at the triggering
+event. The integrator rechecks the live body and GitHub closing links at merge.
+The nightly `safety-net` job compares the repository labels with
+[`labels.json`](../.github/labels.json) and fails on drift
+([labels](agent-collaboration.md#labels)). It reads labels with `issues: read` and never
+changes them.
+
+The merge lane runs the same small smoke selection as draft on every main push,
+including direct pushes. It is a post-push safety check, not a branch-protection
+rule or a substitute for the full ready checks before merging. Required checks
+and permission to push directly remain repository-owner settings.
 
 Do not add default model downloads, GPU jobs or campaign thresholds to these
 lanes. Dependency drift and hardware qualification require their own evidence.
@@ -182,7 +332,7 @@ lanes. Dependency drift and hardware qualification require their own evidence.
 When copying the repository, rename `src/inferrsi`, update package metadata,
 imports and tests, and keep the three module boundaries explicit. Copy the
 [evidence template](../evidence/_template/) for each campaign. Reuse portable
-[workflows](../src/inferrsi/data/skill_library/workflows/) as workflow guidance; keep campaign pins out of them.
+[workflows](../src/inferrsi/knowledge/data/skill_library/workflows/) as workflow guidance; keep campaign pins out of them.
 
 For a standalone engine delivery, start with the
 [engine delivery template](template/README.md) in `docs/template/` instead of
@@ -192,5 +342,10 @@ recipes for [InferMatrixLab/recipe](https://github.com/InferMatrixLab/recipe).
 The engine owns implementation and recipes; catalog maintainers own collection,
 schema and website; the acceptance owner owns performance verdicts. Follow the
 template's copy, validation and catalog-registration steps. Missing hardware
-verification remains explicit, and existing InferRSI scenario recipes and four
-CI lanes retain their current roles.
+verification remains explicit. Workbench experiments use the
+[quickstart](quickstart.md) and [evidence template](../evidence/_template/);
+the four CI lanes retain their current roles.
+
+For feedback-coupled models, stochastic audio and streaming/graph experiments,
+use the [Omni experiment contract](../src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/references/omni-experiments.md) to select
+reference, preflight and executable per-trial qualification checks.

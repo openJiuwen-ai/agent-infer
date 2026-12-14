@@ -348,3 +348,10 @@ Two omni-derived watch items:
   guard; otherwise it is omitted.
 - omni sets `VLLM_LOGGING_COLOR` before importing vLLM so piped logs keep color. AgentInfer sets no logging
   environment by default; the transparency line is plain text and unaffected.
+
+### vLLM 0.31.0 serving baseline
+
+[#114](https://github.com/openJiuwen-ai/agent-infer/issues/114) moves the serving baseline to vLLM 0.31.0.
+The shim applies the upstream `cli_env_setup` before dispatch. An unavailable initializer is reported as a CLI
+usage error. See the [integration guide](../../../docs/en/how-to/integrate-vllm.md) for current launch commands
+and the [test guide](../../../tests/README.md) for validation.

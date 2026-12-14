@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentinfer"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.10"
 dependencies = ["datasets", "fastapi", "httpx", "huggingface-hub", "matplotlib", "numpy", "prometheus-client", "psutil>=6", "pyarrow>=14.0.1", "PyYAML", "pydantic>=2", "tomli>=2; python_version < '3.11'", "tqdm", "uvicorn", "websockets", "zstandard"]
 description = "vLLM based inference framework for agentic workload."
@@ -29,6 +29,7 @@ markers = [
     "cards_16: sixteen accelerator cards",
     "ready: selected by the ready pipeline",
     "nightly: selected by the nightly pipeline",
+    "local: selected for local runs",
 ]
 
 [tool.setuptools.packages.find]

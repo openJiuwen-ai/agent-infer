@@ -18,7 +18,7 @@ RUN git init . \
  && pnpm --filter @zcode/cli... build \
  && test "$(node apps/zcode-cli/packages/cli/dist/zcode.cjs --version)" = "0.17.1"
 
-FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/vllm/vllm-openai:v0.23.0 AS ci-deps
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/vllm/vllm-openai:v0.31.0 AS ci-deps
 
 # Unit tests create throwaway repos with `git init` / `git commit`.
 # curl/xz unpack the Node tarball used by the DSH functional E2E.
@@ -32,12 +32,16 @@ RUN apt-get update \
 # so the non-root user from ci-entrypoint.sh can execute node and dsh.
 # Node 24 is inside the supported range (^22.19.0 || >=24).
 ARG NODE_VERSION=24.22.1
-# Prefer upstream nodejs.org / registry.npmjs.org over npmmirror so freshly
-# published transitive deps (e.g. @aws-sdk/*) are visible during CI image build.
-RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+# Keep the pinned Node distribution intact and verify it against upstream hashes.
+# npm stays upstream so newly published transitive dependencies remain available.
+RUN curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
       -o /tmp/node.tar.xz \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o /tmp/node-shasums.txt \
+ && expected_node_sha="$(awk -v name="node-v${NODE_VERSION}-linux-x64.tar.xz" '$2 == name {print $1}' /tmp/node-shasums.txt)" \
+ && test -n "$expected_node_sha" \
+ && printf '%s  /tmp/node.tar.xz\n' "$expected_node_sha" | sha256sum -c - \
  && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
- && rm /tmp/node.tar.xz \
+ && rm /tmp/node.tar.xz /tmp/node-shasums.txt \
  && npm install --global --prefix /usr/local \
       --registry https://registry.npmjs.org \
       --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs \
@@ -47,6 +51,12 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
 
 # Accept the CI agent's Python index without invalidating the Node layers.
 ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple/
+
+# Restore nvJitLink from its versioned wheel and check imports during the build.
+RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
+ && pip install --no-cache-dir --no-deps --force-reinstall \
+      "nvidia-nvjitlink==${nvjitlink_version}" \
+ && python3 -c "import torch; import vllm"
 
 # Install deps before COPY so unchanged deps hit layer cache across PRs (vllm-omni deps-cache pattern).
 RUN pip install --no-cache-dir \
@@ -71,7 +81,7 @@ RUN python3_target="$(readlink -f /usr/bin/python3)" \
     fi
 
 # Copy the entrypoint before the repo so dependency layers stay cached.
-# It drops root to whatever UID owns the checkout. See docker/ci-entrypoint.sh.
+# It preserves the Buildkite user's UID for unprivileged tests.
 COPY docker/ci-entrypoint.sh /usr/local/bin/ci-entrypoint.sh
 RUN chmod 755 /usr/local/bin/ci-entrypoint.sh \
  && mkdir -p /tmp/ci-home
@@ -89,16 +99,6 @@ RUN npm install --global --prefix /usr/local \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && claude --version
 
-# Keep the workspace and adjacent resources: the CLI bundles external runtime assets.
-COPY --from=zcode-build /opt/zcode /opt/zcode
-COPY --from=zcode-build /usr/local/bin/node /opt/zcode-node/bin/node
-RUN sed -i '1{/^#!/d;}' /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
- && sed -i '1i#!/opt/zcode-node/bin/node' /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
- && chmod 755 /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
- && ln -s /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs /usr/local/bin/zcode \
- && ln -s /usr/local/bin/zcode /usr/local/bin/zcode-launcher \
- && test "$(zcode --version)" = "0.17.1"
-
 # WorkSwarm provides the JiuwenSwarm commands in an isolated Python environment.
 ARG JIUWENSWARM_VERSION=0.2.8
 RUN python3 -m venv --system-site-packages /opt/jiuwenswarm \
@@ -110,7 +110,8 @@ RUN python3 -m venv --system-site-packages /opt/jiuwenswarm \
 
 # The scorer uses a separate Python environment to preserve vLLM dependencies.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends docker.io \
+ && apt-get install -y --no-install-recommends docker.io docker-compose-v2 \
+ && docker compose version \
  && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/agentbench/swebench-venv \
@@ -121,8 +122,27 @@ RUN python3 -m venv /opt/agentbench/swebench-venv \
       'harness_python: /opt/agentbench/swebench-venv/bin/python' \
       >/opt/agentbench/evaluation.yaml
 
+# Copy ZCode after Python dependencies so its source changes preserve their cache.
+# Keep the complete workspace and adjacent resources used by the CLI.
+# Independent copy layers also survive changes to the earlier dependency layers.
+COPY --link --from=zcode-build /opt/zcode /opt/zcode
+COPY --link --from=zcode-build /usr/local/bin/node /opt/zcode-node/bin/node
+RUN sed -i '1{/^#!/d;}' /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
+ && sed -i '1i#!/opt/zcode-node/bin/node' /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
+ && chmod 755 /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs \
+ && ln -s /opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs /usr/local/bin/zcode \
+ && ln -s /usr/local/bin/zcode /usr/local/bin/zcode-launcher \
+ && test "$(zcode --version)" = "0.17.1"
+
 # One target serves ready, nightly and CPU jobs; dependency layers precede the checkout.
 FROM agent-deps AS ci
+
+# Keep Harbor separate from the Python environment used by vLLM and pytest.
+ARG CI_INSTALL_HARBOR=0
+RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
+      python3 -m venv --system-site-packages /opt/agentbench/harbor-venv \
+      && /opt/agentbench/harbor-venv/bin/python -m pip install --no-cache-dir 'harbor==0.25.0'; \
+    fi
 
 # Apply to root preparation and sudo benchmarks without rebuilding agent dependencies.
 ARG GITHUB_GIT_BASE_URL
