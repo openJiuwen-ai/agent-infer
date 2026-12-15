@@ -11,9 +11,90 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..agents.contracts import AgentPluginSpec
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class AgentPluginConfig(StrictModel):
+    id: str | None = None
+    path: Path | None = None
+    package: str | None = None
+    install: str | None = None
+    config: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_shorthand(cls, value: object) -> object:
+        """Accept shorthand strings or paths alongside structured plugin objects."""
+
+        from ..agents.dsh.plugins import parse_plugin_shorthand
+
+        if isinstance(value, Path):
+            return parse_plugin_shorthand(str(value))
+        if isinstance(value, str):
+            return parse_plugin_shorthand(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_plugin_entry(self) -> "AgentPluginConfig":
+        """Validate source selection, config pairing, and plugin identifier."""
+
+        from ..agents.dsh.plugins import (
+            derive_plugin_id,
+            validate_plugin_id,
+            validate_plugin_install,
+            validate_plugin_package,
+        )
+
+        if self.path is None and self.package is None and self.install is None:
+            raise ValueError("agent.plugins entry must specify 'path', 'package', or 'install'")
+        if self.path is not None and (self.package is not None or self.install is not None):
+            raise ValueError("agent.plugins entry cannot combine 'path' with 'package' or 'install'")
+        if self.package is not None:
+            self.package = validate_plugin_package(self.package)
+        if self.install is not None:
+            self.install = validate_plugin_install(self.install)
+        if self.install is not None and self.package is None and self.config and not self.id:
+            raise ValueError("agent.plugins install-only entry with 'config' requires an explicit 'id'")
+        if self.id is None:
+            self.id = derive_plugin_id(path=self.path, package=self.package, install=self.install)
+        else:
+            self.id = validate_plugin_id(self.id)
+        return self
+
+    def to_spec(self) -> AgentPluginSpec:
+        """Convert this validated configuration entry into an immutable runtime spec."""
+
+        if self.id is None:
+            raise ValueError("agent.plugins entry is missing a validated id")
+        return AgentPluginSpec(
+            id=self.id,
+            path=self.path,
+            package=self.package,
+            install=self.install,
+            config=dict(self.config),
+        )
+
+
+def resolve_plugin_config_paths(plugin: AgentPluginConfig, base_dir: Path) -> AgentPluginConfig:
+    """Resolve relative plugin paths and local install targets against ``base_dir``."""
+
+    from ..agents.dsh.plugins import parse_local_install_target
+
+    if plugin.path is not None:
+        expanded = plugin.path.expanduser()
+        plugin.path = expanded if expanded.is_absolute() else (base_dir / expanded).resolve()
+    if plugin.install is not None:
+        local = parse_local_install_target(plugin.install)
+        if local is not None:
+            scheme, target = local
+            expanded = target.expanduser()
+            resolved = expanded if expanded.is_absolute() else (base_dir / expanded).resolve()
+            plugin.install = f"{scheme}{resolved}"
+    return plugin
 
 
 class ExperimentConfig(StrictModel):
@@ -67,6 +148,10 @@ class AgentConfig(StrictModel):
         description="Maximum concurrent children per task for profiles supporting subagent limits",
         json_schema_extra={"cli": True},
     )
+    plugins: list[AgentPluginConfig] = Field(
+        default_factory=list,
+        description="Plugins provisioned automatically into each task-local DSH instance",
+    )
 
     @model_validator(mode="after")
     def validate_runtime_profile(self) -> "AgentConfig":
@@ -74,10 +159,11 @@ class AgentConfig(StrictModel):
 
         from ..agents.registry import get_runtime
 
+        runtime = get_runtime(self.type)
         if self.max_concurrent_subagents > self.max_subagents:
             raise ValueError("agent.max_concurrent_subagents must not exceed agent.max_subagents")
         try:
-            profile = get_runtime(self.type).get_profile(self.profile)
+            profile = runtime.get_profile(self.profile)
         except ValueError as exc:
             raise ValueError(f"agent.profile {self.profile!r} is invalid for agent.type {self.type!r}") from exc
         self.profile = profile.name
@@ -86,6 +172,15 @@ class AgentConfig(StrictModel):
             raise ValueError(
                 f"agent.profile {self.profile!r} for agent.type {self.type!r} does not support subagent limits"
             )
+        if self.plugins:
+            if not runtime.supports_plugins:
+                raise ValueError(f"agent.plugins is not supported for agent.type {self.type!r}")
+            from ..agents.dsh.plugins import DshPluginError, validate_plugin_specs
+
+            try:
+                validate_plugin_specs([plugin.to_spec() for plugin in self.plugins], check_filesystem=False)
+            except DshPluginError as exc:
+                raise ValueError(str(exc)) from exc
         return self
 
 
@@ -181,6 +276,8 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     executable = config.agent.executable
     if not executable.is_absolute() and len(executable.parts) > 1:
         config.agent.executable = (base_dir / executable).resolve()
+    for plugin in config.agent.plugins:
+        resolve_plugin_config_paths(plugin, base_dir)
     return config
 
 

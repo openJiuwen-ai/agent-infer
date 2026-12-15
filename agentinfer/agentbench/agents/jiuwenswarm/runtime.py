@@ -21,6 +21,7 @@ class JiuwenSwarmRuntime:
     agent_type = "jiuwenswarm"
     required_endpoint = REQUIRED_ENDPOINT
     supports_api_key_env = True
+    supports_plugins = False
     usage_observer_class = _OpenAISSEUsageObserver
 
     def get_profile(self, name: str) -> AgentProfile:

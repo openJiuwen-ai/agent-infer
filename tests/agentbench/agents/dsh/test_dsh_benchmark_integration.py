@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
+from agentinfer.agentbench.agents.contracts import AgentPluginSpec, AgentRunOutcome, AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.dsh.runner import run_dsh
 from agentinfer.agentbench.agents.dsh.transcript import DshTranscriptNormalizer, load_session_log
 from agentinfer.agentbench.benchkit.dataset import Task
@@ -281,3 +281,26 @@ def test_real_dsh_enforces_bounded_exploration_and_plan_recovery(real_request, s
     if scenario == "repeat":
         assert sum(row["identity"]["agent_role"] == "subagent" for row in server.requests) <= 5
     assert (request.artifact_dir / "transcript.jsonl").is_file()
+
+
+@pytest.mark.parametrize("throws", [False, True])
+def test_dsh_bridge_requires_actual_plugin_activation(tmp_path, real_request, throws):
+    plugin = tmp_path / "activation.mjs"
+    action = "throw new Error('activation fixture failed')" if throws else ""
+    plugin.write_text("export default function activate(ctx) { " + action + " }\n")
+    with DshMockServer("single") as server:
+        request = replace(
+            real_request, api_base_url=server.base_url, plugins=(AgentPluginSpec(id="activation", path=plugin),)
+        )
+        result = asyncio.run(run_dsh(request))
+        report = json.loads((request.artifact_dir / "dsh-plugin-load.json").read_text())
+        assert report["ok"] is (not throws)
+        assert any(row["id"] == "activation" and row["active"] is (not throws) for row in report["plugins"])
+        if throws:
+            assert result.termination_reason is TerminationReason.AGENT_STARTUP_FAILED
+            assert not server.requests
+            status = json.loads((request.artifact_dir / "dsh-run-status.json").read_text())
+            assert status["exit_code"] is not None
+        else:
+            assert result.outcome is AgentRunOutcome.COMPLETED
+            assert server.requests
