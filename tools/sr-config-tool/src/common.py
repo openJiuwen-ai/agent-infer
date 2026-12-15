@@ -220,7 +220,17 @@ def run_on_node(config, cmd, env=None):
         # script, so the caller remains responsible for ensuring the command
         # and any interpolated values are trustworthy; this change does not
         # provide injection protection on its own.
-        return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
+        try:
+            return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
+        except FileNotFoundError:
+            # Align with srun/docker branches: report missing interpreter as a
+            # non-zero exit rather than raising an exception.
+            return subprocess.CompletedProcess(
+                args=["bash", "-c", cmd],
+                returncode=127,
+                stdout="",
+                stderr="bash: command not found",
+            )
     elif ltype == "srun":
         parts = [
             "srun",
