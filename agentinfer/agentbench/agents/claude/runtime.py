@@ -19,6 +19,7 @@ class ClaudeRuntime:
     agent_type = "claude"
     required_endpoint = REQUIRED_ENDPOINT
     supports_api_key_env = True
+    supports_plugins = False
     usage_observer_class = _AnthropicSSEUsageObserver
 
     def get_profile(self, name: str) -> AgentProfile:

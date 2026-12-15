@@ -56,6 +56,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--agent-type {claude,jiuwenswarm,dsh}` | 枚举 | `agent.type` |
 | `--agent-profile PROFILE` | 枚举 | `agent.profile` |
 | `--agent-executable PATH` | 路径或命令名 | `agent.executable` |
+| `--agent-plugin SPEC` | 可重复的插件路径、包名或安装规格 | `agent.plugins` |
 | `--context-window INT` | `>= 1` | `agent.context_window` |
 | `--max-tokens INT` | `>= 1` | `agent.max_tokens` |
 | `--base-url URL` | HTTP URL | `backend.base_url` |
@@ -67,6 +68,9 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 
 DSH 和 ZCode 会使用这些 Agent token 预算。`--context-window` 应与模型服务的上下文上限一致。
 未传入参数时沿用 YAML 值或内置默认值。Claude Code 通过自身环境变量配置 token 预算。
+
+`--agent-plugin SPEC` 仅 DSH 支持且可重复传入。显式传入时会覆盖 YAML 中的 `agent.plugins`，相对路径按当前目录解析，
+并在每个任务独立的 `DSH_HOME` 中完成隔离准备。若需为插件指定 `id` 或结构化 `config`，请在 YAML 的 `agent.plugins` 中配置。
 
 Terminal-Bench 的 `run` 默认跳过评分，加 `--with-correctness` 时启用 Harbor 逐题评分。
 批次执行结束后，如果请求了评分却没有任何有效奖励，命令返回 1。有效奖励可以为 0。
