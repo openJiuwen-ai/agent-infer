@@ -10,7 +10,7 @@ these exports to exchange requests, results, and terminal outcome values.
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-from .contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from .contracts import AgentPluginSpec, AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from .runtime import AgentProfile, AgentRuntime
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .registry import RUNTIMES, get_runtime
 
 __all__ = [
+    "AgentPluginSpec",
     "AgentProfile",
     "AgentRunOutcome",
     "AgentRunRequest",
