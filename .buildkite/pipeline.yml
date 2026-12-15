@@ -24,6 +24,10 @@ steps:
     commands:
       - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu" || true
       - |
+        export CI_PREPARE_TERMINALBENCH_RUNTIME=0
+        case ",$${BUILDKITE_PULL_REQUEST_LABELS:-}," in
+          *,ready,*) export CI_PREPARE_TERMINALBENCH_RUNTIME=1 ;;
+        esac
         COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
           docker compose -f docker/docker-compose.yml build --pull agentinfer-ci
       - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-ci-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
