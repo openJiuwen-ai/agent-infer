@@ -15,8 +15,9 @@ _NETWORK_ERROR = re.compile(
     r"HTTP/2 stream|\bcurl (?:5|6|7|16|18|28|35|52|55|56|92)\b"
     r"|\b(?:error|HTTP(?:/[\d.]+)?)[: ]+(?:408|429|50[0234])\b"
     r"|could not resolve (?:host|proxy)|failed to connect|timed? out"
+    r"|TLS handshake timeout|temporary failure in name resolution|network is unreachable|no route to host"
     r"|connection (?:reset|refused|closed)|TLS connection was non-properly terminated"
-    r"|SSL_read|early EOF|remote end hung up",
+    r"|SSL_read|SSL_ERROR_SYSCALL|early EOF|remote end hung up",
     flags=re.IGNORECASE,
 )
 
@@ -39,10 +40,12 @@ def _uses_checkout_remote(git: str, args: list[str], repo: str) -> bool:
     return origin.returncode == 0 and origin.stdout.strip() == repo
 
 
-def _checkout_git(git: str, args: list[str], repo: str, state: Path) -> int:
+def _checkout_git(git: str, args: list[str], repo: str, state: Path, *, allow_proxy: bool = True) -> int:
     failures = int(state.read_text(encoding="ascii") or "0")
-    if failures >= 2 * _ATTEMPTS_PER_ROUTE:
-        print("[checkout] GitHub and ghfast.top attempts exhausted", file=sys.stderr, flush=True)
+    limit = _ATTEMPTS_PER_ROUTE * (2 if allow_proxy else 1)
+    if failures >= limit:
+        routes = "GitHub and ghfast.top" if allow_proxy else "GitHub"
+        print(f"[checkout] {routes} attempts exhausted", file=sys.stderr, flush=True)
         return 128
 
     proxy = failures >= _ATTEMPTS_PER_ROUTE
@@ -81,7 +84,8 @@ def main() -> int:
     state = os.environ.get("AGENTINFER_CHECKOUT_STATE")
     repo = os.environ["AGENTINFER_CHECKOUT_REPO"]
     if state and _uses_checkout_remote(git, args, repo):
-        return _checkout_git(git, args, repo, Path(state))
+        allow_proxy = os.environ.get("AGENTINFER_CHECKOUT_PROXY_FALLBACK") != "0"
+        return _checkout_git(git, args, repo, Path(state), allow_proxy=allow_proxy)
     os.execv(git, [git, *args])
 
 
