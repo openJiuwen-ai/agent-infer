@@ -95,6 +95,7 @@ class MoriProgramAdmissionController:
         self._attempts: dict[str, _Admission] = {}
         self._aborted: list[Request] = []
         self._operations: list[ProgramOperation] = []
+        self._atomic_acks = 0
         self._inactive: set[ProgramRef] = set()
         self._admitted: dict[str, None] = {}
         self.observation = cache.observe_backend()
@@ -272,9 +273,10 @@ class MoriProgramAdmissionController:
         prior = self._flush_operations()
         if prior is None:
             return False
+        atomic_acks = self._atomic_acks
         self.runtime.run_host_check(self._backend)
         applied = self._flush_and_publish()
-        return bool(prior or applied)
+        return bool(prior or applied or self._atomic_acks != atomic_acks)
 
     def release(self, program_id: str) -> bool:
         ref = self.runtime.registry.current_ref(program_id)
@@ -336,6 +338,7 @@ class MoriProgramAdmissionController:
             return False
         for operation in operations:
             self._track_placement(operation.program, operation.placement)
+        self._atomic_acks += 1
         return True
 
     def _track_placement(self, program: ProgramRef, placement: ProgramPlacement | None) -> None:

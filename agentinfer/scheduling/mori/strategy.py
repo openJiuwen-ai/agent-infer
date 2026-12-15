@@ -125,6 +125,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         state.warm.pop(ref, None)
         state.waiting.pop(ref, None)
         program.future_credit = None
+        state.drain_marks.pop(ref, None)
         if event.field("placement") == ProgramPlacement.ASYNC.value:
             state.warm[ref] = program.tokens
         else:
@@ -137,6 +138,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         state.warm.pop(event.program, None)
         state.waiting.pop(event.program, None)
         factors.remove_program_factors(event.program)
+        state.drain_marks.pop(event.program, None)
         if self.config.relief_enabled:
             self._clear_ready(state, event.program)
 
@@ -156,6 +158,26 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         if state.drain_holder == ref:
             state.drain_holder = None
             state.holder_dispatched = False
+
+    def _current_holder(self, ledger: MoriLedger, transitions: TransitionController) -> ProgramRef | None:
+        holder = age_holder(ledger, self.config.aging_threshold_s)
+        self._clear_obsolete_drain_marks(ledger, transitions)
+        return holder
+
+    def _clear_obsolete_drain_marks(self, ledger: MoriLedger, transitions: TransitionController) -> None:
+        state = ledger.factors.global_factors
+        for ref, owner in tuple(state.drain_marks.items()):
+            if owner != state.drain_holder or state.holder_dispatched:
+                self._clear_pause_mark(ledger, transitions, ref)
+
+    def _clear_pause_mark(self, ledger: MoriLedger, transitions: TransitionController, ref: ProgramRef) -> None:
+        self._apply(transitions, TransitionKind.CLEAR_PAUSE_MARK, ref, "mori_complete_mark")
+        ledger.factors.for_program(ref).future_credit = None
+        ledger.factors.global_factors.drain_marks.pop(ref, None)
+
+    def _can_fit_first_step(self, ledger: MoriLedger, ref: ProgramRef) -> bool:
+        capacity = ledger.snapshot.total_kv_tokens
+        return self.config.aging_threshold_s is None or capacity is None or ledger.safety_required(ref) <= capacity
 
     def handle_admission(
         self,
@@ -178,7 +200,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             or not snapshot.backend_healthy
         ):
             return self._admit_arrival(ledger, transitions, candidate)
-        if holder := age_holder(ledger, self.config.aging_threshold_s):
+        if holder := self._current_holder(ledger, transitions):
             self._queue(ledger, transitions, candidate)
             self._drain(ledger, transitions, holder)
             outcome = AdmissionOutcome(AdmissionDisposition.QUEUED, "mori_queued", ledger.required(candidate))
@@ -204,6 +226,8 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             if program.reasoning_since is None:
                 program.reasoning_since = snapshot.observed_at_monotonic_s
             return AdmissionOutcome(AdmissionDisposition.ADMITTED, "mori_active", required)
+        if not self._can_fit_first_step(ledger, candidate):
+            return self._queue(ledger, transitions, candidate)
         if candidate in state.warm and snapshot.total_kv_tokens is not None and ledger.hbm_room >= required:
             self._resume(ledger, transitions, candidate, "mori_warm_arrival")
             return AdmissionOutcome(AdmissionDisposition.ADMITTED, "mori_warm_arrival", required)
@@ -211,6 +235,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             ref != candidate
             and ledger.is_reasoning(ref)
             and (ref in state.warm or factors.for_program(ref).steps > 1)
+            and self._can_fit_first_step(ledger, ref)
             and ledger.required(ref) <= ledger.hbm_room
             for ref in (*state.warm, *state.waiting)
         )
@@ -249,10 +274,15 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             self._complete_marked(ledger, transitions, completed)
             return
 
-        holder = age_holder(ledger, self.config.aging_threshold_s)
-        program = strategy_factors.for_program(completed)
-        if holder and program.future_credit is not None and not ledger.is_reasoning(completed):
+        holder = self._current_holder(ledger, transitions)
+        state = strategy_factors.global_factors
+        if holder is not None and state.drain_marks.get(completed) == holder and not ledger.is_reasoning(completed):
             if not apply_placement_plan(ledger, transitions, displacement_plan(ledger, (completed,), holder)):
+                # The finished request cannot supply deferred credit after
+                # the cache refuses its placement. Reassess ordinary overflow.
+                self._complete_marked(ledger, transitions, completed)
+                ledger.update_shared_prefix(snapshot.observed_at_monotonic_s)
+                self._repair_hbm(ledger, transitions, snapshot.observed_at_monotonic_s)
                 return
         else:
             self._complete_marked(ledger, transitions, completed)
@@ -265,8 +295,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         program = ledger.factors.for_program(completed)
         if program.future_credit is None or ledger.snapshot.program(completed).status is not ProgramStatus.ACTING:
             return
-        self._apply(transitions, TransitionKind.CLEAR_PAUSE_MARK, completed, "mori_complete_mark")
-        program.future_credit = None
+        self._clear_pause_mark(ledger, transitions, completed)
         if ledger.dram_room >= program.tokens:
             self._pause(transitions, completed, ProgramPlacement.ASYNC, "mori_complete_warm")
         else:
@@ -285,7 +314,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
         if not self.config.relief_enabled or not snapshot.backend_healthy:
             self._run_tick(ledger, transitions, now)
             return
-        if holder := age_holder(ledger, self.config.aging_threshold_s):
+        if holder := self._current_holder(ledger, transitions):
             self._drain(ledger, transitions, holder)
             return
         ready = self._parked_order(ledger, now)
@@ -344,13 +373,13 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
     def _parked_order(self, ledger, now):
         state = ledger.factors.global_factors
         warm = sorted(
-            (ref for ref in state.warm if ledger.is_reasoning(ref)),
+            (ref for ref in state.warm if ledger.is_reasoning(ref) and self._can_fit_first_step(ledger, ref)),
             key=lambda ref: ledger.factors.for_program(ref).idleness(now),
         )
         returning: list[ProgramRef] = []
         new: list[ProgramRef] = []
         for ref in state.waiting:
-            if ledger.is_reasoning(ref):
+            if ledger.is_reasoning(ref) and self._can_fit_first_step(ledger, ref):
                 (new if ledger.factors.for_program(ref).steps <= 1 else returning).append(ref)
         returning.sort(key=lambda ref: ledger.factors.for_program(ref).idleness(now))
         new.sort(key=ledger.required)
@@ -391,7 +420,11 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
 
     def _parked_demand(self, ledger: MoriLedger) -> list[int]:
         state = ledger.factors.global_factors
-        return [ledger.required(ref) for ref in (*state.warm, *state.waiting) if ledger.is_reasoning(ref)]
+        return [
+            ledger.required(ref)
+            for ref in (*state.warm, *state.waiting)
+            if ledger.is_reasoning(ref) and self._can_fit_first_step(ledger, ref)
+        ]
 
     def _emergency(self, ledger: MoriLedger, transitions: TransitionController, *, after_tick: bool = False) -> None:
         now = ledger.snapshot.observed_at_monotonic_s
@@ -415,17 +448,19 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
             # The allocator owns the reservation until its first compute
             # commit. Other Programs can still use headroom charged after it.
             for ref, reason in ordered:
-                if ledger.safety_required(ref) < ledger.hbm_room:
+                if ledger.safety_required(ref) < ledger.backfill_room(holder):
                     self._resume(ledger, transitions, ref, reason)
             return
 
         need = ledger.safety_required(holder)
         if need <= ledger.hbm_room:
             self._resume(ledger, transitions, holder, "mori_safe_drain_holder")
+            self._clear_obsolete_drain_marks(ledger, transitions)
             return
         plan = pressure_relief_plan(ledger, [(holder, "")], force=True)
         if plan is not None:
-            apply_placement_plan(ledger, transitions, plan)
+            if apply_placement_plan(ledger, transitions, plan):
+                self._clear_obsolete_drain_marks(ledger, transitions)
             return
         for ref in state.active:
             if ledger.hbm_room + ledger.future_release >= need:
@@ -435,6 +470,7 @@ class MoriStrategy(SchedulingStrategy[MoriGlobalFactors, MoriProgramFactors]):
                 result = transitions.apply(TransitionRequest(TransitionKind.MARK_FOR_PAUSE, ref, "mori_safe_drain"))
                 if result.applied:
                     program.future_credit = ledger.required(ref)
+                    state.drain_marks[ref] = holder
         for ref, _ in ordered:
             if ref != holder and ledger.safety_required(ref) < ledger.backfill_room(holder):
                 self._resume(ledger, transitions, ref, "mori_safe_protected_backfill")

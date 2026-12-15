@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from agentinfer.scheduling.domain import ProgramStatus
+
 if TYPE_CHECKING:
     from agentinfer.scheduling.domain import ProgramRef
     from agentinfer.scheduling.mori.ledger import MoriLedger
@@ -17,13 +19,27 @@ def age_holder(ledger: MoriLedger, threshold: float | None) -> ProgramRef | None
     if threshold is None or capacity is None:
         return None
     state = ledger.factors.global_factors
-    if state.drain_holder is not None:
-        return state.drain_holder
+    if (holder := state.drain_holder) is not None:
+        program = ledger.snapshot.program(holder)
+        if program is not None and program.status is ProgramStatus.REASONING:
+            if state.holder_dispatched and holder in state.active:
+                return holder
+            if holder in state.warm or holder in state.waiting:
+                if ledger.safety_required(holder) <= capacity:
+                    return holder
+        state.drain_holder = None
+        state.holder_dispatched = False
     now = ledger.snapshot.observed_at_monotonic_s
     for ref, since in state.queued_since.items():
         if now - since < threshold:
             continue
-        if ref not in state.active and ledger.is_reasoning(ref) and ledger.safety_required(ref) <= capacity:
+        program = ledger.snapshot.program(ref)
+        if (
+            program is not None
+            and program.status is ProgramStatus.REASONING
+            and ref not in state.active
+            and ledger.safety_required(ref) <= capacity
+        ):
             state.drain_holder = ref
             return ref
     return None

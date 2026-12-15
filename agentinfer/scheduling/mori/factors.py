@@ -58,6 +58,7 @@ class MoriGlobalFactors:
     first_step_tokens: dict[ProgramRef, int] = field(default_factory=dict)
     drain_holder: ProgramRef | None = None
     holder_dispatched: bool = False
+    drain_marks: dict[ProgramRef, ProgramRef] = field(default_factory=dict)  # blocker -> holder
     atomic_rejections: int = 0
 
 

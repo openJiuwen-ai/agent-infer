@@ -35,6 +35,10 @@ pytestmark = test_marks(hardware="cpu", ci="ready")
 
 @pytest.fixture(params=[MoriSyncSchedulerBridge, MoriAsyncSchedulerBridge])
 def scheduler(request, monkeypatch):
+    return _scheduler(request.param, monkeypatch, {"policy": "mori"})
+
+
+def _scheduler(bridge, monkeypatch, mori):
     device = MoriBlockPool(num_gpu_blocks=76, enable_caching=True, hash_block_size=4)
     host = MoriBlockPool(num_gpu_blocks=41, enable_caching=True, hash_block_size=4)
     tree = HiRadix(device, host, 4)
@@ -57,8 +61,8 @@ def scheduler(request, monkeypatch):
         owner.connector = None
 
     monkeypatch.setattr(MoriScheduler, "__init__", initialize_engine)
-    return request.param(
-        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori", "mori": {"policy": "mori"}}}),
+    return bridge(
+        SimpleNamespace(additional_config={"agentcache": {"strategy": "mori", "mori": mori}}),
         SimpleNamespace(num_blocks=9999),
     )
 
@@ -275,3 +279,34 @@ def test_failed_admission_setup_closes_the_initialized_engine(scheduler, monkeyp
     (owner,) = released
     assert owner is not scheduler
     assert owner.program_admission is None
+
+
+@pytest.mark.parametrize("bridge_type", [MoriSyncSchedulerBridge, MoriAsyncSchedulerBridge])
+def test_default_safe_commits_arrival_relief_before_dispatch_and_releases_victim(bridge_type, monkeypatch):
+    scheduler = _scheduler(bridge_type, monkeypatch, {})
+    admission = scheduler.program_admission
+    cache = admission.cache
+    assert admission.config.policy == "safe" and admission.config.aging_threshold_s is None
+    a = chat("a", "a", "A", 500)
+    scheduler.add_request(a)
+    ref = request_program(a)
+    publish(scheduler, a, b"victim")
+    admission.finish("a", 180, 100, 0)
+    b = chat("b", "b", "B", 500)
+    apply = cache.apply_program_ops_atomic
+    acknowledgements = []
+
+    def acknowledge(operations):
+        apply(operations)
+        assert "b" not in scheduler.requests
+        assert cache.tree.placement.type_for_id(ref) is CacheClass.INACTIVE
+        acknowledgements.append(operations)
+
+    monkeypatch.setattr(cache, "apply_program_ops_atomic", acknowledge)
+    scheduler.add_request(b)
+    assert len(acknowledgements) == 1 and scheduler.requests["b"] is b
+    assert cache.tree.placement.type_for_id(request_program(b)) is CacheClass.BUSY
+    assert ref in cache.tree.forced_cold_programs
+    assert admission.release("A")
+    assert not cache.tree.placement.has_program(ref)
+    assert ref not in cache.tree.forced_cold_programs

@@ -86,6 +86,11 @@ class MoriLedger:
 
     def backfill_room(self, holder: ProgramRef, *, room: int | float | None = None) -> int:
         state = self.factors.global_factors
+        room = self.hbm_room if room is None else room
+        need = self.safety_required(holder)
+        if state.holder_dispatched and state.drain_holder == holder:
+            # Active Programs already contribute their ordinary charge.
+            return max(0, int(room) - (need - self.required(holder)))
         # Physical sharing of unfinished requests can make the net release
         # order-dependent. In that case use only present, unpledged room.
         releases = ()
@@ -93,5 +98,4 @@ class MoriLedger:
             releases = tuple(
                 self.required(ref) for ref in state.active if self.factors.for_program(ref).future_credit is not None
             )
-        room = self.hbm_room if room is None else room
-        return protected_backfill_room(int(room), self.safety_required(holder), releases)
+        return protected_backfill_room(int(room), need, releases)

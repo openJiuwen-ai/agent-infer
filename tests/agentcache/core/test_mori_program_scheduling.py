@@ -19,9 +19,14 @@ from agentinfer.agentcache.mori.runtime.controller import (
     BackendObservation,
     InvalidMoriAdmission,
     MoriProgramAdmissionController,
+    ProgramOperation,
 )
 from agentinfer.scheduling import runtime
 from agentinfer.scheduling.mori import MoriConfig
+from agentinfer.scheduling.mori.ledger import MoriLedger
+from agentinfer.scheduling.mori.safe.relief import displacement_plan, pressure_relief_plan
+from agentinfer.scheduling.mori.safe.reservations import protected_backfill_room
+from agentinfer.scheduling.transitions import ProgramPlacement, TransitionKind, TransitionRequest
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -841,3 +846,282 @@ def test_safe_program_holder_backfills_with_two_marks_and_clears_on_native_commi
 def test_mori_rejects_invalid_policy_options(options):
     with pytest.raises(ValueError, match=r"agentcache\.mori\."):
         MoriProgramAdmissionController.from_settings(ReliefHost(1100, 0), {"mori": options}, "local")
+
+
+def _controller_with_drain_marks(clock):
+    host = ReliefHost(1100, 0)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "one", "one", 1750)
+    assert submit(control, "two", "two", 1150)
+    waiting = submit(control, "holder", "holder", 4250)
+    assert not waiting
+    clock.now = 31
+    control.tick()
+    factors = control.runtime.strategy_factors
+    state = factors.global_factors
+    holder = control.runtime.registry.current_ref("holder")
+    assert state.drain_holder == holder
+    assert {ref.program_id for ref in state.drain_marks} == {"one", "two"}
+    return host, control, waiting
+
+
+def test_safe_reselects_aging_holder_if_another_chat_cannot_fit(clock):
+    host = ReliefHost(1000, 0)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "active", "active", 3000)
+    assert not submit(control, "holder", "holder", 2250)
+    clock.now = 31
+    control.tick()
+    state = control.runtime.strategy_factors.global_factors
+    old = state.drain_holder
+    active = control.runtime.registry.current_ref("active")
+    assert state.drain_marks == {active: old}
+    host.first_step = 1200
+    assert not submit(control, "waiting", "holder", 2250)
+    assert state.drain_holder is None and not state.drain_marks
+    assert not control.runtime.registry.require(active).marked_for_pause
+    assert state.first_step_tokens[old] == 1200 and state.queued_since[old] == 1
+    assert control.release("active")
+    assert state.drain_holder is None and not state.active
+    assert submit(control, "small", "small", 180)
+
+
+def test_safe_reselects_aging_holder_after_capacity_shrinks(clock):
+    host, control, old_waiter = _controller_with_drain_marks(clock)
+    state = control.runtime.strategy_factors.global_factors
+    old_holder = state.drain_holder
+    clock.now = 32
+    next_waiter = submit(control, "next", "next", 2000)
+    assert not next_waiter
+    host.observation = BackendObservation(True, 800, 0)
+    control.observe_backend()
+    clock.now = 63
+    control.tick()
+    new_holder = control.runtime.registry.current_ref("next")
+    assert state.drain_holder == new_holder
+    assert state.drain_marks and set(state.drain_marks.values()) == {new_holder}
+    assert old_holder in state.waiting and not old_waiter
+    assert control.release("one") and control.release("two")
+    assert len(next_waiter) == 1 and state.holder_dispatched
+
+
+def test_rejected_completion_revokes_credit_before_repairing_hbm(clock, monkeypatch):
+    host, control, waiting = _controller_with_drain_marks(clock)
+    state = control.runtime.strategy_factors.global_factors
+    resident = control.runtime.registry.current_ref("one")
+
+    def reject(_operations):
+        raise ValueError("injected cache rejection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "apply_program_ops_atomic", reject)
+        control.finish("one", 1370, 3, 0)
+
+    ledger = MoriLedger(control.runtime._snapshot(), control.runtime.strategy_factors)
+    assert state.atomic_rejections == 1 and not waiting
+    assert not control.runtime.registry.require(resident).marked_for_pause
+    assert ledger.factors.for_program(resident).future_credit is None
+    assert resident in state.waiting and ledger.hbm_room >= 0
+    control.finish("two", 230, 3, 0)
+    control.tick()
+    assert len(waiting) == 1
+
+
+@pytest.mark.parametrize("exit_reason", ["dispatch", "cancel"])
+def test_safe_retires_only_the_holders_marks(clock, exit_reason):
+    host, control, waiting = _controller_with_drain_marks(clock)
+    state = control.runtime.strategy_factors.global_factors
+    old_holder = state.drain_holder
+    blocker = control.runtime.registry.current_ref("one")
+    if exit_reason == "dispatch":
+        host.observation = BackendObservation(True, 1900, 0)
+        control.observe_backend()
+    else:
+        control.cancel("holder")
+    control.tick()
+    assert not state.drain_marks
+    assert not control.runtime.registry.require(blocker).marked_for_pause
+    if exit_reason == "dispatch":
+        assert len(waiting) == 1 and state.holder_dispatched
+        assert control.safe_reservation()[0] == old_holder
+        control.native_first_step(old_holder)
+        assert control.safe_reservation() == (None, 0)
+    else:
+        assert not waiting and control.safe_reservation() == (None, 0)
+    control.finish("one", 350, 3, 0)
+    assert blocker in state.active
+    assert all(op.program != blocker for plan in host.plans for op in plan)
+
+
+@pytest.mark.parametrize(
+    "first_step, peer_chars, admitted", [(700, 2200, False), (400, 2200, True), (700, 1500, False)]
+)
+def test_dispatched_holder_backfill_accounts_for_first_step_gap(clock, first_step, peer_chars, admitted):
+    host = ReliefHost(1100, 0, first_step=first_step)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "resident", "resident", 3000)
+    waiting = submit(control, "waiting", "holder", 2000)
+    assert not waiting
+    clock.now = 31
+    control.tick()
+    assert control.release("resident") and waiting
+    state = control.runtime.strategy_factors.global_factors
+    holder = state.drain_holder
+    assert state.holder_dispatched
+    assert control.safe_reservation() == (holder, first_step)
+    peer = submit(control, "peer", "peer", peer_chars)
+    assert bool(peer) is admitted
+    control.native_first_step(holder)
+    control.tick()
+    assert len(peer) == 1
+
+
+def test_safe_drain_forces_acting_displacement_at_the_age_boundary(clock):
+    host = ReliefHost(1000, 0)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "running", "running", 2000)
+    assert submit(control, "victim", "victim", 1500)
+    clock.now = 2
+    control.finish("victim", 300, 300, 0)
+    waiting = submit(control, "holder", "holder", 2000)
+    assert not waiting and not host.plans
+    clock.now = 32
+    control.tick()
+    assert len(waiting) == 1
+    assert host.operations[-2:] == [("victim", "inactive"), ("holder", "interactive")]
+
+
+def test_mori_relief_charges_lost_shared_prefix_once_per_departing_member(clock):
+    host = ReliefHost(2000, 0)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
+    for name in ("first", "second"):
+        assert submit(control, name, name, 1500)
+        control.finish(name, 300, 300, 0)
+    factors = control.runtime.strategy_factors
+    state = factors.global_factors
+    victims = tuple(state.active)
+    for ref in victims:
+        factors.for_program(ref).prefix_group = "shared"
+    state.prefix_lengths["shared"] = 200
+    ledger = MoriLedger(control.runtime._snapshot(), factors)
+    ledger.update_shared_prefix(clock.now)
+    assert state.shared_tokens == 200
+    assert list(ledger.release_prefixes(victims, clock.now)) == [200, 600]
+    transition = TransitionRequest(TransitionKind.PAUSE, victims[0], "test", placement=ProgramPlacement.INACTIVE)
+    assert control.runtime.transition_controller().apply_atomic((transition,))
+    ledger.update_shared_prefix(clock.now)
+    assert state.shared_tokens == 0
+
+
+@pytest.mark.parametrize(
+    "host_capacity,warm_tokens,ready,expected",
+    [
+        (500, 100, False, [("victim", ProgramPlacement.ASYNC)]),
+        (300, 100, False, [("warm", ProgramPlacement.INACTIVE), ("victim", ProgramPlacement.ASYNC)]),
+        (300, 100, True, [("victim", ProgramPlacement.INACTIVE)]),
+        (299, 100, False, [("victim", ProgramPlacement.INACTIVE)]),
+    ],
+)
+def test_mori_relief_plans_warm_placement_and_idle_reclaim(clock, host_capacity, warm_tokens, ready, expected):
+    host = ReliefHost(1000, host_capacity)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
+    assert submit(control, "warm", "warm", 500)
+    control.finish("warm", warm_tokens, 100, 0)
+    warm = control.runtime.registry.current_ref("warm")
+    transition = TransitionRequest(TransitionKind.PAUSE, warm, "test", placement=ProgramPlacement.ASYNC)
+    assert control.runtime.transition_controller().apply_atomic((transition,))
+    assert submit(control, "victim", "victim", 1500)
+    control.finish("victim", 300, 300, 0)
+    victim = control.runtime.registry.current_ref("victim")
+    assert submit(control, "target", "target", 500)
+    target = control.runtime.registry.current_ref("target")
+    ledger = MoriLedger(control.runtime._snapshot(), control.runtime.strategy_factors)
+    if ready:
+        # Model a queued Chat on a warm Program, using the same snapshot
+        # status the host supplies when that Program remains parked.
+        from dataclasses import replace
+
+        from agentinfer.scheduling.domain import ProgramStatus
+
+        snapshot = ledger.snapshot
+        programs = tuple(
+            replace(program, status=ProgramStatus.REASONING) if program.ref == warm else program
+            for program in snapshot.programs
+        )
+        ledger = MoriLedger(replace(snapshot, programs=programs), ledger.factors)
+    assert [(op.program.program_id, op.placement) for op in displacement_plan(ledger, (victim,), target)] == expected
+
+
+def test_mori_protected_backfill_keeps_every_first_feasible_release_order():
+    # Deficit is 450. The first feasible subset with the least slack is 155 + 300.
+    assert protected_backfill_room(500, 950, (155, 180, 300)) == 5
+    assert protected_backfill_room(500, 950, (155, 180, 295)) == 0
+
+
+def test_mori_protected_relief_checks_room_after_acting_displacement(clock):
+    host = ReliefHost(1000, 0)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "running", "running", 1750)
+    assert submit(control, "victim", "victim", 1250)
+    clock.now = 2
+    control.finish("victim", 220, 250, 0)
+    factors = control.runtime.strategy_factors
+    state = factors.global_factors
+    assert not submit(control, "holder", "holder", 4000)
+    holder = control.runtime.registry.current_ref("holder")
+    assert not submit(control, "peer", "peer", 950)
+    peer = control.runtime.registry.current_ref("peer")
+    running = control.runtime.registry.current_ref("running")
+    factors.for_program(running).future_credit = 450
+    ledger = MoriLedger(control.runtime._snapshot(), factors)
+    # Displacing the acting victim leaves 550. Holding 900 requires a
+    # release of 450, so the protected boundary leaves 100 for backfill.
+    factors.for_program(holder).tokens = 790
+    state.first_step_tokens[holder] = 900
+    factors.for_program(peer).tokens = 0
+    assert pressure_relief_plan(ledger, [(peer, "")], force=True, holder=holder) is None
+    state.first_step_tokens[holder] = 899
+    plan = pressure_relief_plan(ledger, [(peer, "")], force=True, holder=holder)
+    assert plan is not None and [op.program.program_id for op in plan] == ["victim", "peer"]
+
+
+@pytest.mark.parametrize("work", ["atomic_ack", "atomic_rejection", "ordinary_ack", "empty"])
+def test_mori_timer_rearms_from_ack_only_when_placement_commits(clock, monkeypatch, work):
+    from agentinfer.agentcache.mori.runtime import timer as timer_module
+
+    host = ReliefHost(1100, 50)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe"))
+
+    def reject(_operations):
+        raise ValueError("injected cache rejection")
+
+    if work.startswith("atomic_"):
+        assert submit(control, "victim", "victim", 3000)
+        waiting = submit(control, "waiting", "waiting", 3100)
+        assert not waiting
+        with monkeypatch.context() as patched:
+            patched.setattr(host, "apply_program_ops_atomic", reject)
+            control.finish("victim", 600, 600, 0)
+        if work == "atomic_rejection":
+            monkeypatch.setattr(host, "apply_program_ops_atomic", reject)
+    elif work == "ordinary_ack":
+        assert submit(control, "resident", "resident", 500)
+        ref = control.runtime.registry.current_ref("resident")
+        control._operations.append(ProgramOperation(ref, ProgramPlacement.INTERACTIVE))
+
+    check = control.runtime.run_host_check
+
+    def advance_during_check(backend):
+        check(backend)
+        clock.now += 2
+
+    monkeypatch.setattr(control.runtime, "run_host_check", advance_during_check)
+    monkeypatch.setattr(timer_module, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    timer = timer_module.MoriTimer(control, lambda: None)
+    deadlines = []
+    monkeypatch.setattr(timer, "_arm", deadlines.append)
+    clock.now = 100
+    timer.on_deadline()
+    assert deadlines == [107 if work in ("atomic_ack", "ordinary_ack") else 105]
+    if work.startswith("atomic_"):
+        assert len(waiting) == int(work == "atomic_ack")
