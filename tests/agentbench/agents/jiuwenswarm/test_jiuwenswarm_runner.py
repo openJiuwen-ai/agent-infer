@@ -101,12 +101,13 @@ def _request(tmp_path: Path) -> AgentRunRequest:
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-def test_startup_reason_survives_worker_cleanup_error(tmp_path, monkeypatch, caplog, cancelled):
+def test_startup_reason_survives_worker_cleanup_error(tmp_path, monkeypatch, caplog, cancelled, request):
     from agentinfer.agentbench.agents.jiuwenswarm import runner
 
     started = asyncio.Event()
 
     async def fail_initialize(self):
+        request.addfinalizer(self._release_port_leases)
         started.set()
         if cancelled:
             await asyncio.Event().wait()
@@ -545,3 +546,15 @@ def test_jsonl_status_tracker_handles_lines_split_across_chunks() -> None:
     tracker.finish()
 
     assert tracker.classify(0) is None
+
+
+@pytest.mark.parametrize("failure", [PermissionError, RuntimeError])
+def test_port_reservation_failure_is_per_task(tmp_path, monkeypatch, failure):
+    from agentinfer.agentbench.agents.jiuwenswarm import instance, runner
+
+    def unavailable(*args, **kwargs):
+        raise failure("port reservation failed")
+
+    monkeypatch.setattr(instance, "_reserve_ports", unavailable)
+    result = asyncio.run(runner.run_jiuwenswarm(_request(tmp_path)))
+    assert result.termination_reason is TerminationReason.AGENT_STARTUP_FAILED
