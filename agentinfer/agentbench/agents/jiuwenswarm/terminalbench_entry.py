@@ -44,21 +44,22 @@ class HarborJiuwenInstance(JiuwenInstance):
 async def run(config: dict) -> None:
     logs = Path(config["logs"])
     logs.mkdir(parents=True, exist_ok=True)
-    instance = HarborJiuwenInstance(
-        executable=Path(config["executable"]),
-        artifact_dir=logs,
-        workspace=Path.cwd(),
-        session_id=config["session_id"],
-        api_base_url=config["proxy_url"],
-        model=config["model"],
-        completion_timeout_seconds=config["timeout_seconds"],
-        profile_name=config["profile"],
-        max_subagents=config["max_subagents"],
-        max_concurrent_subagents=config["max_concurrent_subagents"],
-    )
+    instance: HarborJiuwenInstance | None = None
     deadline = time.monotonic() + config["timeout_seconds"]
     process = None
     try:
+        instance = HarborJiuwenInstance(
+            executable=Path(config["executable"]),
+            artifact_dir=logs,
+            workspace=Path.cwd(),
+            session_id=config["session_id"],
+            api_base_url=config["proxy_url"],
+            model=config["model"],
+            completion_timeout_seconds=config["timeout_seconds"],
+            profile_name=config["profile"],
+            max_subagents=config["max_subagents"],
+            max_concurrent_subagents=config["max_concurrent_subagents"],
+        )
         await asyncio.wait_for(instance.start(), max(0, deadline - time.monotonic()))
         command = build_chat_command(
             instance.executable,
@@ -91,10 +92,11 @@ async def run(config: dict) -> None:
         if process is not None and process.returncode is None:
             await _kill_cli_process_group(process)
         try:
-            await asyncio.wait_for(instance.stop(), 30)
+            if instance is not None:
+                await asyncio.wait_for(instance.stop(), 30)
         finally:
             (logs / "container-runtime.json").write_text(
-                json.dumps({"isolation": "harbor-docker", "profile": instance.profile_name}) + "\n"
+                json.dumps({"isolation": "harbor-docker", "profile": config["profile"]}) + "\n"
             )
 
 
