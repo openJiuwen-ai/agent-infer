@@ -5,9 +5,9 @@
 
 ## 来源与目录
 
-- 来源版本：[`76384cfb2c2af08eaa90753a18a45557ceed7ce0`][source-revision]（`main`，于 2026-10-21 同步）。
-- 全部 536 个跟踪文件在 `inferrsi/` 下保留原始内容和相对路径，包括隐藏文件、源码、测试、文档、
-  配方、基准测试、证据、打包技能及许可证声明。
+- 来源版本：[`5798ec47650442c3303f16f423d64328bcd1b08d`][source-revision]（`main`，于 2026-11-30 同步）。
+- 全部 2,973 个跟踪文件在 `inferrsi/` 下保留原始内容和相对路径，包括隐藏文件、源码、测试、文档、
+  示例、证据、插件、打包技能及许可证声明。
 - `inferrsi` 发行包使用 [`inferrsi/pyproject.toml`](../../../inferrsi/pyproject.toml)，
   与仓根目录的 `agentinfer` 发行包分别安装。
 - `inferrsi/.github/` 保留上游工作流和 Issue 模板。GitHub 从仓根目录的 `.github/workflows/` 发现活动工作流，
@@ -16,14 +16,29 @@
 
 ## 安装与本地检查
 
-从 AgentInfer 仓根目录开始，使用 Python 3.10 或更高版本：
+使用 Python 3.10 或更高版本。`setuptools-scm` 通常从 InferRSI 自己的 Git 标签推导版本号。
+安装这份快照时需要传入对应的版本号。在 Bash 中从 AgentInfer 仓根目录执行以下命令。
 
 ```bash
 cd inferrsi
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI=0.3.5.dev41+g5798ec476 python -m pip install -e ".[dev]"
+```
+
+使用 PowerShell 时，从 AgentInfer 仓根目录执行以下命令。
+
+```powershell
+cd inferrsi
+$env:SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI = '0.3.5.dev41+g5798ec476'
 python -m pip install -e ".[dev]"
+Remove-Item Env:SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI
+```
+
+在 `inferrsi/` 目录运行 CPU 冒烟测试和静态检查。
+
+```bash
 python -m inferrsi --help
-python -m pytest tests
-python -m ruff check src tests benchmarks/harness
+python -m pytest tests/repository/test_smoke.py tests/contracts/test_claim.py
+python -m ruff check src tests tools
 ```
 
 CPU 测试验证工作台行为；加速器实验和性能结论需要各自的目标环境与证据。
@@ -33,7 +48,7 @@ CPU 测试验证工作台行为；加速器实验和性能结论需要各自的�
 
 从 [InferRSI README](../../../inferrsi/README.md)、
 [快速开始](../../../inferrsi/docs/quickstart.md)、
-[操作指南](../../../inferrsi/docs/operations.md)及
+[操作指南](../../../inferrsi/docs/guides/operations.md)及
 [贡献指南](../../../inferrsi/docs/contributing.md)开始。
 
-[source-revision]: https://github.com/InferMatrixLab/InferRSI/tree/76384cfb2c2af08eaa90753a18a45557ceed7ce0
+[source-revision]: https://github.com/InferMatrixLab/InferRSI/tree/5798ec47650442c3303f16f423d64328bcd1b08d

@@ -28,7 +28,7 @@ class ExperimentConfig(StrictModel):
 
 
 class DatasetConfig(StrictModel):
-    name: Literal["swebench_verified"] = Field(
+    name: Literal["swebench_verified", "smoke", "terminalbench"] = Field(
         "swebench_verified", json_schema_extra={"cli": {"flag": "--dataset-name"}}
     )
     index_path: Path = Field(Path("data/swebench/instances.jsonl"), json_schema_extra={"cli": True})
@@ -46,8 +46,15 @@ class AgentConfig(StrictModel):
     )
     tmux_startup_seconds: float = Field(2.0, ge=0)
     terminal_capture_interval_seconds: int = Field(30, ge=1)
-    context_window: int = Field(262144, ge=1)
-    max_tokens: int = Field(8192, ge=1)
+    context_window: int = Field(
+        262144, ge=1, description="Context capacity for runtimes supporting this field", json_schema_extra={"cli": True}
+    )
+    max_tokens: int = Field(
+        8192,
+        ge=1,
+        description="Output token budget for runtimes supporting this field",
+        json_schema_extra={"cli": True},
+    )
     max_subagents: int = Field(
         1,
         ge=1,
@@ -73,6 +80,7 @@ class AgentConfig(StrictModel):
             profile = get_runtime(self.type).get_profile(self.profile)
         except ValueError as exc:
             raise ValueError(f"agent.profile {self.profile!r} is invalid for agent.type {self.type!r}") from exc
+        self.profile = profile.name
         # Defaults are also serialized by CLI overrides for profiles without limit support.
         if (self.max_subagents, self.max_concurrent_subagents) != (1, 1) and not profile.supports_subagent_limits:
             raise ValueError(

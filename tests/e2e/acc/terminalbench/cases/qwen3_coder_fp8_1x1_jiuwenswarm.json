@@ -1,0 +1,35 @@
+{
+  "test_name": "terminalbench_qwen3_coder_fp8_1x1",
+  "scenario": "baseline",
+  "mark": {
+    "hardware": "L20",
+    "num_cards": 2,
+    "ci": "ready"
+  },
+  "description": "Run one official Terminal-Bench task with JiuwenSwarm and Harbor scoring",
+  "server_params": {
+    "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+    "serve_args": {
+      "tensor-parallel-size": 2,
+      "seed": 1024,
+      "enable-auto-tool-choice": true,
+      "tool-call-parser": "qwen3_coder",
+      "max-model-len": 65536,
+      "gpu-memory-utilization": 0.92
+    }
+  },
+  "result_root": "tests/run/acc",
+  "benchmark_params": {
+    "config": "agentinfer/agentbench/configs/terminalbench_vllm.yaml",
+    "prepare_dataset": "terminalbench",
+    "prepare_output_dir": "agentinfer/agentbench/data/terminalbench",
+    "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+    "agent-type": "jiuwenswarm",
+    "agent-profile": "agent.code.normal",
+    "agent-executable": "jiuwenswarm",
+    "task-num": 1,
+    "max-concurrency": 1,
+    "timeout": 600,
+    "with-correctness": true
+  }
+}

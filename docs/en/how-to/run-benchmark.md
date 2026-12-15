@@ -8,7 +8,7 @@ It also covers SWE-bench Verified correctness evaluation, including automatic sc
 
 The workflow requires:
 
-- Linux, Python 3.10 or later, and vLLM 0.23.0.
+- Linux, Python 3.10 or later, and vLLM 0.31.0.
 - CUDA GPUs capable of running the target model.
 - Git and the CLI and runtime dependencies of your selected agent.
 - A model service with tool calling: `/v1/messages` for Claude Code, `/v1/chat/completions` for the other three agents.
@@ -33,7 +33,7 @@ Create an environment and install AgentInfer from the repository root:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "vllm==0.23.0"
+python -m pip install "vllm==0.31.0"
 python -m pip install -e .
 ```
 
@@ -46,7 +46,7 @@ path with `--agent-executable`.
 | Agent | Adapter requirements | Additional dependencies |
 | --- | --- | --- |
 | Claude Code | No pinned CLI version; record `claude --version` and validate one task first | tmux, bubblewrap, socat |
-| JiuwenSwarm | `code.normal`; CLI capability checks, no pinned package version | Separate Python environment, jiuwenbox-server, bubblewrap |
+| JiuwenSwarm | WorkSwarm `0.2.8` with OpenJiuwen `0.1.20` | Separate Python environment, jiuwenbox-server, bubblewrap |
 | DSH | Exactly `0.2.1-rc.2`; other versions fail preflight | Node `^22.19.0` or `>=24`, a working local sandbox |
 | ZCode | Exactly CLI `0.17.1`, built from the source commit below | Node `24.14.0`, pnpm `10.33.2`, an external sandbox or container for benchmarks |
 
@@ -100,14 +100,15 @@ Provide credentials when the backend requires them. Run `plan-subagent` as a non
 ### JiuwenSwarm
 
 The official Python package is [`workswarm`](https://pypi.org/project/workswarm/0.2.8/).
-This installation example pins `0.2.8`, whose published package requires Python `>=3.11,<3.14`.
-It assumes Python 3.12 is already installed:
+Use WorkSwarm `0.2.8` with OpenJiuwen `0.1.20` and Python 3.11–3.13.
+Install AgentInfer in the same environment so the worker can load the AgentBench extension.
+Run these commands from the repository root with Python 3.12 available.
 
 ```bash
 JIUWEN_VENV="$HOME/.venvs/agentbench-jiuwenswarm"
 python3.12 -m venv "$JIUWEN_VENV"
-"$JIUWEN_VENV/bin/python" -m pip install "workswarm==0.2.8"
-"$JIUWEN_VENV/bin/python" -m pip show workswarm
+"$JIUWEN_VENV/bin/python" -m pip install "workswarm==0.2.8" "openjiuwen==0.1.20" -e ".[dev]"
+"$JIUWEN_VENV/bin/python" -m pip show workswarm openjiuwen
 JIUWEN_EXECUTABLE="$JIUWEN_VENV/bin/jiuwenswarm"
 "$JIUWEN_EXECUTABLE" --help
 "$JIUWEN_EXECUTABLE" chat --help
@@ -118,8 +119,7 @@ test -x "$JIUWEN_VENV/bin/jiuwenswarm-start"
 
 See the [official JiuwenSwarm repository](https://github.com/openJiuwen-ai/jiuwenswarm) for package and entry points.
 `chat --help` must include `--jsonl`, `--mode`, `--session`, `--cwd`, `--project-dir`, `--gateway-url`, and `--timeout`.
-If an entry point or option is missing, select a version that provides it. This guide has not validated `0.2.8`
-with a real benchmark task.
+Check the virtual environment and package versions if a command or option is missing.
 
 Pass `"$JIUWEN_EXECUTABLE"` to `--agent-executable`. AgentBench initializes each task, writes isolated configuration,
 and starts its services. Do not run `jiuwenswarm-init` or `jiuwenswarm-start` manually beforehand.
@@ -191,6 +191,47 @@ vllm bench serve --agentinfer prepare swebench \
 ```
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
+
+## Run Terminal-Bench 4.1.0
+
+Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0
+installed in a Python 3.12 environment. Agent binaries must match the Docker platform.
+Set `HARBOR_EXECUTABLE` to select the Harbor CLI for `prepare` and `run`.
+The default data directory is `agentinfer/agentbench/data/terminalbench`.
+
+```bash
+vllm bench serve --agentinfer prepare terminalbench
+vllm bench serve --agentinfer prepare terminalbench --with-images --task-nums 4
+```
+
+An existing complete export of the same version can be reused with `--with-images`. Increasing `--task-nums`
+extends the prefix and reuses compatible images. Docker selects the native platform for each pinned image.
+The preparation report is `images.json`. Retry an interrupted export with the same `--output-dir`.
+For a new export, choose an empty directory and update the dataset paths in the run config.
+
+The example config defaults to JiuwenSwarm 0.2.8 `agent.code.normal`. Build its container runtime once
+from an environment with WorkSwarm 0.2.8, OpenJiuwen 0.1.20, and uv. Set `AGENTBENCH_JIUWENSWARM_RUNTIME`
+to an existing runtime directory to reuse it.
+
+```bash
+"$JIUWEN_VENV/bin/python" -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime --output-dir "$PWD/.runtime/jiuwen"
+export AGENTBENCH_JIUWENSWARM_RUNTIME="$PWD/.runtime/jiuwen"
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/terminalbench_vllm.yaml \
+  --agent-executable "$JIUWEN_EXECUTABLE" --task-num 4 --max-concurrency 2 --result-dir results/terminalbench
+```
+
+Set the model and URL in the example config. To select Claude `single` or DSH `single`/`plan-subagent`,
+use the commented examples with their endpoints and replace `"$JIUWEN_EXECUTABLE"` with the selected CLI.
+Claude needs a native Linux CLI. DSH needs 0.2.1-rc.2
+and Node.js 22.19.0 or later within the 22.x series, or Node.js 24 or later.
+Use `DSH_NODE_EXECUTABLE` to select a specific Node binary.
+
+By default, `run` executes the agent, keeps its artifacts and logs, and records requests in `requests.jsonl`.
+Image preparation covers only what the agent needs and the summary marks scoring as `skipped`.
+Add `--with-correctness` to enable Harbor's official verifier for each task. `correctness.json` then records
+rewards and coverage, including available rewards after an incomplete run. Both modes prepare the required
+images before timing starts and show per-task progress.
 
 ## Evaluate SWE-bench Verified correctness
 
@@ -319,18 +360,37 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 
 ## Select an Agent and Transparent Router
 
-The default example is `agentinfer/agentbench/configs/swebench_vllm.yaml`. Claude Code supports `single` and
-`plan-subagent` and requires the Claude CLI and tmux. JiuwenSwarm supports `code.normal`; DSH and ZCode support
-`single` and `plan-subagent`. [Install the CLI](#install-an-agent), then change the runtime, profile,
-executable, and endpoint together:
+The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
+The `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
+with a text-only summary of the changes and test results. Claude Code also supports `single` and requires the
+Claude CLI and tmux.
+DSH and ZCode both support `single` and `plan-subagent`. [Install the CLI](#install-an-agent) for your agent,
+then set its type, profile, executable and endpoint together.
+
+The same YAML includes the commented JiuwenSwarm settings. This command selects WorkSwarm team mode for one task,
+with up to eight child launches and four children executing model or tool work at a time.
+For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile code.normal \
-  --agent-executable "$JIUWEN_EXECUTABLE" --endpoint /v1/chat/completions \
+  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable "$JIUWEN_EXECUTABLE" \
+  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-run
 ```
+
+The aliases `code.normal` and `code.team` normalize to
+`agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
+
+Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
+N counts cumulative successful child launches across the entire task, including teammates and descendants,
+excluding the main agent/leader. Closing a child does not refund a launch; resuming an instance does not count again.
+C limits distinct children executing model/tool work. Idle, queued, and child-waiting operations consume no slot.
+Team members reserve a launch when registered. A member that fails to start releases the reservation.
+A quota denial is returned to the calling tool so it can choose how to handle the remaining work.
+
+The model request records whether the parent is waiting without doing other work at the time of the child's request.
+It also marks teammates and asynchronous subagents as able to receive later work.
 
 See [DSH](#dsh) above for installation and version requirements. The examples use the saved `DSH_EXECUTABLE`.
 
@@ -365,14 +425,30 @@ vllm bench serve --agentinfer run \
 
 BenchKit creates the result directory; it must not already exist. For a global installation, replace
 `--agent-executable` with the actual DSH path. Use `--agent-profile single` for a single agent.
+The `single` profile runs without plan mode and omits `exit_plan_mode` from the model's tool list.
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
 
-Adjust task count and task concurrency with `--task-num` and `--max-concurrency`; use a new result directory each time.
-DSH currently supports only unauthenticated model services; leave `backend.api_key_env` empty.
-Runtime versions are recorded in `evidence/dsh-runtime.json`. See [Run artifacts](../reference/run-artifacts.md)
-for step limits and loop termination reasons.
+The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
+A fourth identical read within the last eight tool calls
+(same file, offset, and limit) stops the task. These limits produce `subagent_step_limit` and `subagent_read_loop`;
+other unsuccessful child endings produce `subagent_failed`.
+If the lead tries to finish in plan mode after all children have completed, it receives one recovery reminder
+to submit its plan. Finishing again without approval produces `plan_not_approved`. The reminder does not exit
+plan mode or approve the plan. Model length truncation is reported as `max_tokens`.
+For both roles, four equivalent argument-validation errors or inactive-plan exit errors from the same tool
+within the last eight tool results produce `validation_error_loop`. Successful calls age old errors out of the window.
+In `plan-subagent`, the lead receives guidance to continue implementation or reply with the final result if it calls
+`exit_plan_mode` after plan mode closes.
+These controls run on DSH lifecycle events; the overall task timeout still applies.
+
+DSH uses pi-ai Chat Completions through the Request Proxy and receives the prompt on stdin.
+Runtime versions and the npm lockfile hash are recorded in `evidence/dsh-runtime.json`.
+DSH runs currently reject a nonempty `backend.api_key_env`.
+
+Adjust task count and concurrency with `--task-num` and `--max-concurrency`. Use a new result directory each time.
+See [Run artifacts](../reference/run-artifacts.md) for step limits and loop termination reasons.
 
 The default DSH cleanup budget is 10 seconds. Configure it through YAML's `experiment.cleanup_timeout_seconds`.
 For example, increase it for large logs or slow storage:
@@ -382,8 +458,10 @@ experiment:
   cleanup_timeout_seconds: 60.0
 ```
 
-Log collection, patch flush waiting, and patch export share this budget. An exhausted budget is reported as
-`cleanup_timeout`; see `tasks/<instance_id>/dsh-run-status.json` for details.
+Log collection, patch flush waiting, and patch export share this budget. Flush waiting is limited to the smaller of
+`patch_flush_seconds` and half the budget. An exhausted budget is reported as `cleanup_timeout`; existing execution
+timeout or cancellation reasons are preserved. Cleanup details are recorded in
+`tasks/<instance_id>/dsh-run-status.json`; successful completion still requires validated session evidence.
 
 For Router runs use `swebench_agentinfer.yaml`, with `backend.base_url` pointing to the Router and
 `backend.metrics_url` directly to vLLM. The Router forwards transparently without the old registration/cleanup API.
@@ -468,3 +546,41 @@ See [Benchmark CLI](../reference/benchmark-cli.md) for command options,
 [Run artifacts](../reference/run-artifacts.md) for output files. `completed` means that the agent process completed,
 not that its patch is correct; read [Benchmark methodology](../explanation/benchmark-methodology.md) before making a
 release claim.
+
+## Validate JiuwenSwarm 0.2.8
+
+Run the adapter tests without a model service.
+
+```bash
+"$JIUWEN_VENV/bin/python" -m pytest tests/agentbench/agents/jiuwenswarm -q
+```
+
+The following command exercises the real runtime with a local simulated model.
+
+```bash
+AGENTBENCH_JIUWEN_NATIVE=1 "$JIUWEN_VENV/bin/python" -m pytest \
+  tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
+```
+
+For the live SWE-bench test, set `AGENTBENCH_VLLM_URL`, `AGENTBENCH_VLLM_MODEL`, and
+`AGENTBENCH_JIUWENSWARM_EXECUTABLE`. The test uses `swebench_vllm.yaml` and selects the JiuwenSwarm settings
+through CLI flags. Set `AGENTBENCH_JIUWEN_TEST_CONFIG` to use a different YAML file.
+Prepare the dataset and official evaluation environment before running `test_live_swebench.py`. Both modes
+use the first task of the same selection. Pytest skips the test when the model URL or name is unavailable.
+
+## Accuracy CI configuration
+
+The accuracy E2E cases reuse `swebench_vllm.yaml` for Claude and `swebench_vllm_dsh.yaml` for DSH,
+preserving those shared YAMLs. DSH cases pass `--context-window` to match their serve limit;
+other callers keep the original defaults when they omit the override.
+Claude accuracy cases pass the serve context limit and an 8,192-token output budget through the Claude
+environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
+hands it to the requested regular user, and returns it to root after the case, including on failure.
+The cases use `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8` with a 65,536-token server context and
+reserve a loopback port per serve group. Ready selects JiuwenSwarm; nightly selects all four agents.
+Jiuwen runs as root in CI. Its tracked native sandbox issue can still cause the job to fail.
+
+The functional and accuracy jobs share the `ci` target in `docker/Dockerfile`. Its image contains all four
+agent CLIs, WorkSwarm 0.2.8 with OpenJiuwen 0.1.20, and an isolated SWE-bench scoring environment.
+The preflight initializes an isolated temporary home before checking the model client and execution hooks.
+See the [accuracy E2E guide](../../../tests/e2e/acc/README.md) for triggers, scoring artifacts, and commands.

@@ -38,6 +38,8 @@ pip-delete-this-directory.txt
 
 # Unit test / coverage reports
 test-results/
+/tests/run/
+/tests/result/
 htmlcov/
 .tox/
 .nox/
@@ -223,3 +225,6 @@ __marimo__/
 
 # opencode
 .opencode/
+
+# Downloaded Terminal-Bench task packages and generated indexes
+agentinfer/agentbench/data/terminalbench/

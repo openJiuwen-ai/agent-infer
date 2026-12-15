@@ -7,6 +7,14 @@ a versioned section.
 
 ### Added
 
+- Added Terminal-Bench 4.1.0 support in AgentBench with Harbor task containers, optional official scoring,
+  and per-task model request traces.
+- Added `ReplayPlan.from_dict` / `ReplayPlan.load` and `validate_loaded_plan` so a written
+  `replay-plan.json` can be reconstructed and structurally validated from disk (fail-closed on malformed
+  fields, enum values, reference closure, and `send_after` cycles). This makes the plan a self-contained
+  loadable artifact; a runner pass that resumes execution from it is tracked separately (RFC issue #45). Every key
+  `to_dict()` writes unconditionally is now required on load, including the nullable ones, and `interval_model.mode`
+  must match its parameters.
 - Added the `vllm serve MODEL --agentinfer` single-flag serving path: the delegating `vllm` console script takes over
   serve parsing, injects the agent-aware scheduler (async or sync, following `--async-scheduling`/`--no-async-scheduling`),
   the identity and lifecycle middleware, and the embedded Progress-TTL controller, then dispatches upstream vLLM. The
@@ -24,6 +32,14 @@ a versioned section.
 
 ### Changed
 
+- MORI component paths moved under `agentinfer.agentcache.mori`. Update explicitly pinned paths from `attention`,
+  `bridge`, `connector`, and `admission_api` to `engine.attention`, `runtime.bridge`, `engine.connector`, and
+  `serving.admission_api`, respectively. This includes the documented `MORIFlashAttentionPrefillWorker` path.
+  Logger filters for MORI's `admission`, `admission_api`, `sse_framing`, and `timer` modules should use
+  `runtime.controller`, `serving.admission_api`, `serving.sse_framing`, and `runtime.timer` under that package.
+- MORI serving fills omitted options and reports conflicting settings at startup. Specify
+  `MoriCPUOffloadConnector` with `kv_role=kv_both` in place of the former `SimpleCPUOffloadConnector` alias,
+  or omit both fields to use profile defaults.
 - Inferact replay counts complete conversations with the configured chat template and its parameters, using a
  validated local tokenizer when available. Current-turn calibration preserves historical messages and requires exact
  input lengths; clipping checks prefixes from longest to shortest to handle nonmonotone token counts.

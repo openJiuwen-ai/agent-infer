@@ -8,8 +8,9 @@ import pytest
 
 from agentinfer.scheduling import AgentIdentity, encode_agent_identity
 from agentinfer.scheduling.identity import MetadataError, parse_agent_identity
+from tests.helpers.marks import test_marks
 
-pytestmark = pytest.mark.cpu_test
+pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 def test_public_identity_encoder_round_trips_explicit_taskless_context() -> None:
@@ -17,6 +18,9 @@ def test_public_identity_encoder_round_trips_explicit_taskless_context() -> None
         program_id="agent-sess-abc123",
         task_id=None,
         session_id="agent-sess-abc123",
+        spawn_reason="engineer",
+        workflow_profile_id="coding_assistant",
+        profile_version="pythia-min-adaptive-v1",
         blocks_parent=False,
         expected_resume=True,
     )

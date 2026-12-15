@@ -8,7 +8,7 @@ BenchKit 通过 Request Proxy 记录模型请求，并保存任务结果、日�
 
 需要以下环境：
 
-- Linux、Python 3.10 或更高版本，以及 vLLM 0.23.0。
+- Linux、Python 3.10 或更高版本，以及 vLLM 0.31.0。
 - 可运行目标模型的 CUDA GPU。
 - Git，以及下文所选 Agent 的命令行和运行依赖。
 - 支持工具调用的模型服务：Claude Code 使用 `/v1/messages`，其余三种使用 `/v1/chat/completions`。
@@ -31,7 +31,7 @@ Claude 启动时，框架会在工作区信任提示中选择 `Yes, I trust this
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "vllm==0.23.0"
+python -m pip install "vllm==0.31.0"
 python -m pip install -e .
 ```
 
@@ -43,7 +43,7 @@ AgentInfer 的 Python 环境与 Agent 自身的环境可以分开，运行时用
 | Agent | 本仓适配要求 | 额外依赖 |
 | --- | --- | --- |
 | Claude Code | 未锁定 CLI 版本；记录 `claude --version` 并先做单任务验证 | tmux、bubblewrap、socat |
-| JiuwenSwarm | `code.normal`；按 CLI 能力校验，未锁定包版本 | 独立 Python 环境、jiuwenbox-server、bubblewrap |
+| JiuwenSwarm | WorkSwarm `0.2.8` 和 OpenJiuwen `0.1.20` | 独立 Python 环境、jiuwenbox-server、bubblewrap |
 | DSH | 固定 `0.2.1-rc.2`；其他版本预检不通过 | Node `^22.19.0` 或 `>=24`，可用的本地沙箱 |
 | ZCode | 固定 CLI `0.17.1`，使用下文指定源码构建 | Node `24.14.0`、pnpm `10.33.2`，评测用外部沙箱或容器 |
 
@@ -96,13 +96,15 @@ socat -V
 ### JiuwenSwarm
 
 官方 Python 包名是 [`workswarm`](https://pypi.org/project/workswarm/0.2.8/)。
-以下安装示例固定为 `0.2.8`，该发布包要求 Python `>=3.11,<3.14`，这里使用已安装的 Python 3.12：
+使用 WorkSwarm `0.2.8`、OpenJiuwen `0.1.20` 和 Python 3.11–3.13。
+为确保工作进程能加载 AgentBench 扩展，请在同一环境中安装 AgentInfer。
+以下命令在仓库根目录执行，假设已安装 Python 3.12。
 
 ```bash
 JIUWEN_VENV="$HOME/.venvs/agentbench-jiuwenswarm"
 python3.12 -m venv "$JIUWEN_VENV"
-"$JIUWEN_VENV/bin/python" -m pip install "workswarm==0.2.8"
-"$JIUWEN_VENV/bin/python" -m pip show workswarm
+"$JIUWEN_VENV/bin/python" -m pip install "workswarm==0.2.8" "openjiuwen==0.1.20" -e ".[dev]"
+"$JIUWEN_VENV/bin/python" -m pip show workswarm openjiuwen
 JIUWEN_EXECUTABLE="$JIUWEN_VENV/bin/jiuwenswarm"
 "$JIUWEN_EXECUTABLE" --help
 "$JIUWEN_EXECUTABLE" chat --help
@@ -113,7 +115,7 @@ test -x "$JIUWEN_VENV/bin/jiuwenswarm-start"
 
 包名和入口说明见 [JiuwenSwarm 官方仓库](https://github.com/openJiuwen-ai/jiuwenswarm)。
 `chat --help` 必须包含 `--jsonl`、`--mode`、`--session`、`--cwd`、`--project-dir`、`--gateway-url` 和 `--timeout`。
-缺少命令或参数时，需选择包含这些能力的版本；本节未完成 `0.2.8` 的真实任务验证。
+如缺少命令或参数，请检查虚拟环境和安装的包版本。
 
 运行时将 `--agent-executable` 设为 `"$JIUWEN_EXECUTABLE"`。AgentBench 会为每项任务调用初始化程序、
 生成独立配置并启动服务，无需预先手动运行 `jiuwenswarm-init` 或 `jiuwenswarm-start`。
@@ -184,6 +186,41 @@ vllm bench serve --agentinfer prepare swebench \
 ```
 
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
+
+## 运行 Terminal-Bench 4.1.0
+
+使用 Linux 宿主机，准备 Docker Compose、本机可达的 Docker 网桥和安装在 Python 3.12 环境中的
+Harbor 0.25.0。Agent 二进制须与 Docker 平台匹配。用 `HARBOR_EXECUTABLE` 为 `prepare` 和 `run`
+指定 Harbor 程序。默认数据目录是 `agentinfer/agentbench/data/terminalbench`。
+
+```bash
+vllm bench serve --agentinfer prepare terminalbench
+vllm bench serve --agentinfer prepare terminalbench --with-images --task-nums 4
+```
+
+`--with-images` 可复用同版本的完整任务数据。增大 `--task-nums` 会扩大选题范围并复用兼容镜像。
+Docker 按原生架构使用任务指定的镜像，准备记录保存在 `images.json`。导出中断后，使用相同的
+`--output-dir` 重试。重新导出时选择空目录，并同步运行配置的数据路径。
+
+示例默认使用 JiuwenSwarm 0.2.8 的 `agent.code.normal`。在已安装 WorkSwarm 0.2.8、OpenJiuwen 0.1.20 和 uv
+的环境中构建一次容器运行时。已有运行时可直接将 `AGENTBENCH_JIUWENSWARM_RUNTIME` 指向其目录。
+
+```bash
+"$JIUWEN_VENV/bin/python" -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime --output-dir "$PWD/.runtime/jiuwen"
+export AGENTBENCH_JIUWENSWARM_RUNTIME="$PWD/.runtime/jiuwen"
+vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/terminalbench_vllm.yaml \
+  --agent-executable "$JIUWEN_EXECUTABLE" --task-num 4 --max-concurrency 2 --result-dir results/terminalbench
+```
+
+在示例配置中设置模型名和服务地址。需要 Claude `single` 或 DSH `single`/`plan-subagent` 时，
+使用配置中对应的注释示例及端点，并将 `"$JIUWEN_EXECUTABLE"` 替换为所选的命令行程序。
+Claude 需要原生 Linux CLI。DSH 需要 0.2.1-rc.2，Node.js 支持 22.x 中的
+22.19.0 及以上版本，或 24 及以上版本。可用 `DSH_NODE_EXECUTABLE` 指定 Node 程序。
+
+`run` 默认只执行 Agent，保留任务提交、逐题日志和 `requests.jsonl`。镜像准备只补齐解题所需镜像，评分在汇总中标记为
+`skipped`。加 `--with-correctness` 时，Harbor 对每题运行官方评分，并在 `correctness.json` 记录奖励和覆盖率，
+执行中断时仍汇总已有奖励。两种模式都在测评计时前补齐所需镜像，并显示题目进度。
 
 ## 验证 SWE-bench Verified 任务精度
 
@@ -294,17 +331,33 @@ vllm bench serve --agentinfer compare-correctness \
 
 ## 选择 Agent 与透明 Router
 
-默认配置位于 `agentinfer/agentbench/configs/swebench_vllm.yaml`。Claude Code 使用 `single` 或 `plan-subagent`，需要 Claude CLI 和
-tmux。JiuwenSwarm 使用 `code.normal`；DSH 和 ZCode 使用 `single` 或 `plan-subagent`。
-按[安装 Agent](#安装-agent)准备对应命令行后，切换运行时时同时指定类型、profile、可执行文件和匹配端点：
+默认示例 `agentinfer/agentbench/configs/swebench_vllm.yaml` 使用 Claude Code 的 `plan-subagent`。
+该模式的提示词要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
+Claude Code 也支持 `single`，需要 Claude CLI 和 tmux。
+DSH 和 ZCode 均支持 `single` 和 `plan-subagent`。按[安装 Agent](#安装-agent)准备好命令行工具后，
+切换运行时时，请一并指定类型、profile、可执行文件和匹配端点。
+
+同一份 YAML 的注释中提供了 JiuwenSwarm 配置。
+以下命令选择 WorkSwarm 团队模式运行一题，累计最多启动 8 个子 Agent，同时最多 4 个执行模型请求或工具。
+如需使用单 Agent 模式，把参数改为 `--agent-profile agent.code.normal`。
 
 ```bash
 vllm bench serve --agentinfer run \
   --config agentinfer/agentbench/configs/swebench_vllm.yaml \
-  --agent-type jiuwenswarm --agent-profile code.normal \
-  --agent-executable "$JIUWEN_EXECUTABLE" --endpoint /v1/chat/completions \
+  --agent-type jiuwenswarm --agent-profile team.code.normal --agent-executable "$JIUWEN_EXECUTABLE" \
+  --endpoint /v1/chat/completions --max-subagents 8 --max-concurrent-subagents 4 \
   --task-num 1 --result-dir results/jiuwenswarm-run
 ```
+
+主 Agent、团队成员和后代统一使用本次配置的模型。
+`code.normal`、`code.team` 分别归一为 `agent.code.normal`、`team.code.normal`。
+
+两个模式均支持 `--max-subagents N --max-concurrent-subagents C`（默认 1/1，要求 C ≤ N）。
+N 统计整个任务累计成功启动的子执行实例，包含团队成员和后代，不包含主 Agent/Leader；
+关闭实例不返还累计额度，同一实例恢复不重复计数。C 限制同时执行模型或实际工具工作的子执行实体，
+排队、空闲和纯等待不占槽位。团队动态组队、成员可以继续委派；队员共享任务工作区，关闭独立 worktree。
+登记团队成员时先预留启动名额，启动失败则释放名额。配额耗尽会返回给调用工具，便于 Agent 调整剩余工作安排。
+子 Agent 构造模型请求时会记录父 Agent 是否正在等待且没有其他工作，也会标记队员和异步子 Agent 能否继续接收工作。
 
 DSH 的安装和版本要求见上文 [DSH](#dsh)。以下使用安装时保存的 `DSH_EXECUTABLE`。
 
@@ -338,13 +391,24 @@ vllm bench serve --agentinfer run \
 ```
 
 结果目录必须尚不存在，由 BenchKit 创建。使用全局安装时，将 `--agent-executable` 改为实际 DSH 路径。
-使用 `--agent-profile single` 可运行单 Agent 模式。`plan-subagent` 强制初始计划模式、子 Agent 只读工具和
-计划审批；主 Agent 必须等待所有子 Agent 正常完成，再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+使用 `--agent-profile single` 可运行单 Agent 模式。该模式直接执行任务，模型的工具清单中没有 `exit_plan_mode`。
+`plan-subagent` 强制初始计划模式、子 Agent 只读工具和计划审批；主 Agent 必须等待所有子 Agent 正常完成，
+再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+
+主 Agent 最多执行 200 个步骤（`agent_step_limit`），探索子 Agent 最多执行 100 个步骤；最近 8 次工具调用中，第 4 次读取相同文件、offset 和 limit 时会终止任务，
+并分别记录为 `subagent_step_limit` 或 `subagent_read_loop`。其他子 Agent 异常结束记录为 `subagent_failed`。
+主 Agent 在子 Agent 全部完成后仍停留在计划模式并尝试结束时，会收到一次提交计划的恢复提醒；
+再次结束仍未获批则记录为 `plan_not_approved`。提醒不会自动退出计划模式，原有审批要求继续生效。
+主、子 Agent 最近 8 次工具结果中，同一工具的同类参数错误或计划模式已关闭后的退出调用错误达到 4 次，
+会记录为 `validation_error_loop` 并终止。有效调用会将旧错误逐步移出窗口。
+在 `plan-subagent` 中，主 Agent 在计划模式关闭后调用 `exit_plan_mode` 会收到继续实施或直接回复最终结果的提示。
+模型长度截断明确记录为 `max_tokens`。这些规则使用 DSH 生命周期事件执行，不改变整次任务超时。
+
+DSH 通过 pi-ai Chat Completions 请求 Request Proxy，prompt 经 stdin 发送，运行时版本和 npm lockfile 哈希
+记录在 `evidence/dsh-runtime.json`。当前 DSH run 不支持非空的 `backend.api_key_env`。
 
 通过 `--task-num` 和 `--max-concurrency` 调整任务数和任务并发，每次使用新的结果目录。
-DSH 当前仅支持无鉴权模型服务，`backend.api_key_env` 应为空。
-运行时版本记录在 `evidence/dsh-runtime.json`，步骤上限和循环终止原因见
-[运行产物参考](../reference/run-artifacts.md)。
+步骤上限和循环终止原因见[运行产物参考](../reference/run-artifacts.md)。
 
 DSH 默认收尾预算为 10 秒，可通过 YAML 的 `experiment.cleanup_timeout_seconds` 调整。
 例如，日志较大或存储较慢时可设置：
@@ -354,8 +418,9 @@ experiment:
   cleanup_timeout_seconds: 60.0
 ```
 
-日志收集、补丁刷新等待和补丁导出共用该预算。预算耗尽会记录为 `cleanup_timeout`，
-详情见 `tasks/<instance_id>/dsh-run-status.json`。
+日志收集、补丁刷新等待和补丁导出共用该预算；刷新等待不超过 `patch_flush_seconds` 和预算的一半。
+预算耗尽会记录为 `cleanup_timeout`，已有的执行超时或取消原因会保留。
+清理详情见 `tasks/<instance_id>/dsh-run-status.json`，任务成功仍要求会话证据通过校验。
 
 通过 Router 运行时使用 `swebench_agentinfer.yaml`，设置 `backend.base_url` 和直接指向 vLLM 的 `backend.metrics_url`。Router
 仅透明转发，不需要旧注册/清理接口。
@@ -438,3 +503,41 @@ vllm bench serve --agentinfer summarize \
 [基准配置参考](../reference/benchmark-config.md)，输出文件见[运行产物参考](../reference/run-artifacts.md)。
 `completed` 只表示 Agent 进程完成，不表示补丁正确；发布结论前请阅读
 [基准方法](../explanation/benchmark-methodology.md)。
+
+## JiuwenSwarm 0.2.8 适配验证
+
+无需模型服务的适配器测试：
+
+```bash
+"$JIUWEN_VENV/bin/python" -m pytest tests/agentbench/agents/jiuwenswarm -q
+```
+
+在安装了 WorkSwarm 0.2.8 和 AgentInfer 的运行环境中执行真实依赖、受控 HTTP 模型、服务启动及取消测试：
+
+```bash
+AGENTBENCH_JIUWEN_NATIVE=1 "$JIUWEN_VENV/bin/python" -m pytest \
+  tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
+```
+
+真实 SWE-bench 测试使用 `AGENTBENCH_VLLM_URL`、`AGENTBENCH_VLLM_MODEL`、
+`AGENTBENCH_JIUWENSWARM_EXECUTABLE`。测试读取 `swebench_vllm.yaml`，通过命令行参数选择 JiuwenSwarm。
+可以用 `AGENTBENCH_JIUWEN_TEST_CONFIG` 指定其他 YAML 文件。
+准备数据与官方评测环境后执行 `test_live_swebench.py`；两个模式使用同一任务清单的第一题。
+缺少真实模型服务时，该项跳过，不代表已完成实题精度验证。
+
+## 精度 CI 配置
+
+精度 E2E 的 Claude、DSH 分别复用 `swebench_vllm.yaml` 和 `swebench_vllm_dsh.yaml`，
+保留共享 YAML 的原值。DSH 精度 case 通过 `--context-window` 与 serve 上限对齐，
+其他入口未传覆盖参数时继续沿用原有默认值。
+Claude 精度用例通过环境变量传入 serve 上下文上限及 `8192` 的输出预算。
+pytest 按 root 运行时，E2E 公共 helper 在每个 case 开始前收回缓存所有权，运行时交给指定普通用户，
+并在 case 结束的 `finally` 中交回 root；case 失败时同样恢复。
+用例使用 `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`，serve 上限为 65536，每组自动申请一个本地端口。
+ready 只执行九问精度，nightly 执行四个 agent。九问在 CI 中按 root 运行，
+已跟踪的原生沙箱问题仍可能导致用例失败。
+
+功能测试和精度测试共用 `docker/Dockerfile` 的 `ci` 构建目标。镜像包含四种 Agent 的命令行工具、
+WorkSwarm 0.2.8、OpenJiuwen 0.1.20 和独立的 SWE-bench 评分环境。
+预检先初始化独立临时目录，再检查模型客户端和执行 hook。
+触发方式、评分产物及命令见[精度 E2E 文档](../../../tests/e2e/acc/README.md)。
