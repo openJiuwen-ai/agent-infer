@@ -68,6 +68,7 @@ steps:
             AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu and ready" \
               tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py \
               --basetemp=test-results/function/agentbench/native-runtime --timeout=240
+          - python3 -m tests.e2e.helpers.ci_artifacts --stage test-results/function/agentbench/native-runtime
           - pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py --benchmark-run-as-user test-user
 
   - group: ":card_index_dividers: e2e accuracy"

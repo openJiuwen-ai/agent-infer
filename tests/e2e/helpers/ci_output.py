@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
@@ -33,6 +34,22 @@ def _expand_braces(pattern: str) -> Iterator[str]:
         yield from _expand_braces(prefix + choice + suffix)
 
 
+def iter_artifact_files(root: Path, patterns: str) -> Iterator[tuple[Path, os.stat_result]]:
+    for pattern in patterns.splitlines():
+        for expanded in _expand_braces(pattern):
+            if not expanded:
+                continue
+            for path in root.glob(expanded):
+                try:
+                    if path.resolve(strict=True) != path:
+                        continue
+                    info = path.stat()
+                except (OSError, RuntimeError):
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    yield path, info
+
+
 def _log_group(path: Path) -> str | None:
     if "vllm-logs" in path.parts and path.suffix == ".log":
         return "vLLM"
@@ -46,25 +63,13 @@ def _log_group(path: Path) -> str | None:
 def print_failure_logs(root: Path, patterns: str) -> None:
     root = root.resolve()
     latest: dict[str, tuple[int, Path]] = {}
-    for pattern in patterns.splitlines():
-        for expanded in _expand_braces(pattern):
-            if not expanded:
-                continue
-            for path in root.glob(expanded):
-                group = _log_group(path)
-                if group is None:
-                    continue
-                try:
-                    if path.resolve(strict=True) != path or not path.is_file():
-                        continue
-                    info = path.stat()
-                except (OSError, RuntimeError):
-                    continue
-                if not info.st_size:
-                    continue
-                candidate = (info.st_mtime_ns, path)
-                if group not in latest or candidate > latest[group]:
-                    latest[group] = candidate
+    for path, info in iter_artifact_files(root, patterns):
+        group = _log_group(path)
+        if group is None or not info.st_size:
+            continue
+        candidate = (info.st_mtime_ns, path)
+        if group not in latest or candidate > latest[group]:
+            latest[group] = candidate
 
     for group, (_, path) in sorted(latest.items()):
         try:

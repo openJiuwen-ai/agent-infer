@@ -137,10 +137,10 @@ pipeline, while pytest markers select the cases inside its jobs. Both `ready` an
 The CPU UT coverage job runs when `NIGHTLY=1` or a PR has the `nightly-test` label. Its Buildkite log
 shows coverage and missing lines, and its artifacts include `test-results/nightly-ut/coverage.xml.gz`.
 
-Buildkite Output shows benchmark task progress, run summaries and accuracy scores. On failure,
-the job prints short excerpts from the latest vLLM, proxy and worker or scoring logs that match
-its artifact patterns. The exit upload keeps the complete reports and diagnostic files available
-at their workspace-relative paths.
+Buildkite Output shows benchmark task progress, run summaries and accuracy scores. Each finished
+scenario uploads its matching reports and diagnostics at teardown, so they are available while
+later scenarios run. The job uploads shared logs and remaining files at exit. On failure, Output
+also includes short excerpts from the latest vLLM, proxy and worker or scoring logs.
 
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,

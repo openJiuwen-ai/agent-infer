@@ -19,6 +19,7 @@ from tests.e2e.function.agentbench.artifact_validation import validate_agent_art
 from tests.e2e.function.agentbench.create_smoke_task import TASK_ID, create_smoke_task
 from tests.e2e.helpers.benchmark import run_benchmark, validate_completed_run
 from tests.e2e.helpers.case_loader import E2EConfig, load_pytest_case, validate_benchmark_user
+from tests.e2e.helpers.ci_artifacts import upload_case_artifacts_on_exit
 
 
 def resolve_agent_type(config: E2EConfig) -> str:
@@ -95,9 +96,10 @@ def test_agent_smoke(
     config = create_smoke_task(config)
     config = agentbench_server(config)
     run_dir = run_benchmark(config, manage_server=False)
-    print(f"{agent_type} functional artifacts: {run_dir}", flush=True)
-    summary = validate_completed_run(run_dir)
-    assert summary["tasks"]["completed"] == config.task_num, summary["tasks"]
-    assert summary["tasks"]["failed"] == 0, summary["tasks"]
-    validate_agent_artifacts(run_dir)
-    validate_smoke_task(run_dir)
+    with upload_case_artifacts_on_exit(run_dir):
+        print(f"{agent_type} functional artifacts: {run_dir}", flush=True)
+        summary = validate_completed_run(run_dir)
+        assert summary["tasks"]["completed"] == config.task_num, summary["tasks"]
+        assert summary["tasks"]["failed"] == 0, summary["tasks"]
+        validate_agent_artifacts(run_dir)
+        validate_smoke_task(run_dir)
