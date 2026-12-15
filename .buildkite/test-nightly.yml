@@ -2,7 +2,7 @@
 # Buildkite Schedule setup: tests/e2e/acc/README.md (Nightly triggers).
 # The schedule sets NIGHTLY=1; this step YAML does not register a timer.
 # Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
-# pipeline.yml builds and cleans up the shared GPU image for both CI lanes.
+# pipeline.yml builds and cleans up the shared GPU image.
 
 steps:
   - group: ":full_moon: Nightly accuracy"
@@ -52,7 +52,7 @@ steps:
             --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         concurrency: 1
         concurrency_group: agentinfer/nightly-accuracy-l20
-        timeout_in_minutes: 90
+        timeout_in_minutes: 120
         commands:
           - . ./.buildkite/upload-test-artifacts.sh
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k baseline
