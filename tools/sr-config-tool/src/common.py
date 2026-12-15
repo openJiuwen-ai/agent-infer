@@ -215,10 +215,11 @@ def run_on_node(config, cmd, env=None):
         full_env.update(env)
 
     if ltype == "local":
-        # Avoid shell=True so the caller-supplied command string is executed
-        # by an explicit /bin/sh replacement (bash -c) rather than through
-        # subprocess's shell interpolation. The caller remains responsible for
-        # ensuring the command and any interpolated values are trustworthy.
+        # Use an explicit bash -c invocation so the shell interpreter is
+        # visible and controllable. Note that cmd is still parsed as a shell
+        # script, so the caller remains responsible for ensuring the command
+        # and any interpolated values are trustworthy; this change does not
+        # provide injection protection on its own.
         return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
     elif ltype == "srun":
         parts = [
