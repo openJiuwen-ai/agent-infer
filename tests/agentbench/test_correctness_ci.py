@@ -667,7 +667,7 @@ def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config
     ("kind", "services", "expected_consumers"),
     [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 7), ("cpu", ("agentinfer-cpu",), 3)],
 )
-def test_ci_images_are_built_once_and_retained_until_both_pipelines_finish(kind, services, expected_consumers):
+def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services, expected_consumers):
     import runpy
     import shlex
 
@@ -678,7 +678,7 @@ def test_ci_images_are_built_once_and_retained_until_both_pipelines_finish(kind,
     render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
     pipelines = {
         name: yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
-        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml")
+        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml", "test-cpu.yml")
     }
 
     def jobs(steps, inherited=()):
@@ -708,7 +708,7 @@ def test_ci_images_are_built_once_and_retained_until_both_pipelines_finish(kind,
         argv = shlex.split(command)
         if argv[:3] == ["buildkite-agent", "meta-data", "set"]:
             metadata[argv[3]] = argv[4]
-    consumers = 0
+    consumers = []
     for job, dependencies in all_jobs:
         for plugin in job.get("plugins", []):
             for config in plugin.values():
@@ -718,16 +718,25 @@ def test_ci_images_are_built_once_and_retained_until_both_pipelines_finish(kind,
                 key = f"docker-compose-plugin-built-image-tag-{service}-docker/docker-compose.yml"
                 assert key in metadata, "a consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
-                consumers += 1
-    assert consumers == expected_consumers
+                consumers.append(job)
+    assert len(consumers) == expected_consumers
     assert len(set(metadata.values())) == 1
     cleanup = next(job for job, _ in all_jobs if job.get("key") == f"cleanup-{kind}-image")
-    uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}
-    assert set(cleanup["depends_on"]) == uploads | {producer["key"]}
+    bootstrap = pipelines["pipeline.yml"]["steps"]
+    if kind == "cpu":
+        cpu_jobs = [job for job, _ in jobs(pipelines["test-cpu.yml"]["steps"])]
+        assert cleanup in cpu_jobs and all(consumer in cpu_jobs for consumer in consumers)
+        cpu_upload = next(job for job in bootstrap if job.get("key") == "upload-cpu-pipeline")
+        assert cpu_upload["command"] == "python3 .buildkite/upload_pipeline.py .buildkite/test-cpu.yml"
+        assert cpu_upload["if"] == producer["if"]
+        dependencies = {consumer["key"] for consumer in consumers}
+    else:
+        assert cleanup in bootstrap
+        dependencies = {"upload-ready-pipeline", "upload-nightly-pipeline"}
+    assert set(cleanup["depends_on"]) == dependencies | {producer["key"]}
     assert cleanup["allow_dependency_failure"] is True
-    # A child pipeline must not remove the image while the other lane still uses it.
-    for name in ("test-ready.yml", "test-nightly.yml"):
-        for job, _ in jobs(pipelines[name]["steps"]):
+    for job, _ in all_jobs:
+        if job not in (producer, cleanup):
             assert not any("docker rmi" in command and f"-{kind}" in command for command in job.get("commands", []))
 
 
@@ -748,7 +757,7 @@ def test_ci_test_jobs_use_container_workspaces():
             assert target != "/app" and not target.startswith("/app/")
 
     checked = 0
-    for name in ("test-ready.yml", "test-nightly.yml"):
+    for name in ("test-ready.yml", "test-nightly.yml", "test-cpu.yml"):
         path = buildkite / name
         declared = yaml.safe_load(path.read_text(encoding="utf-8"))
         pipeline = yaml.safe_load(render(path, buildkite / "hardware.yml"))

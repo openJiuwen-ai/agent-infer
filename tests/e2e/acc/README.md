@@ -134,8 +134,9 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
-The CPU UT coverage job runs when `NIGHTLY=1` or a PR has the `nightly-test` label. Its Buildkite log
-shows coverage and missing lines, and its artifacts include `test-results/nightly-ut/coverage.xml.gz`.
+The CPU UT coverage job in `.buildkite/test-cpu.yml` runs when `NIGHTLY=1` or a PR has the
+`nightly-test` label. Its Buildkite log shows coverage and missing lines, and its artifacts include
+`test-results/nightly-ut/coverage.xml.gz`.
 
 Buildkite Output shows benchmark task progress, run summaries and accuracy scores. Each finished
 scenario uploads its matching reports and diagnostics at teardown, so they are available while
@@ -149,9 +150,10 @@ The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same im
 `agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
 scheduled nightly builds use the same entry point even when ready is not selected.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The shared image is removed only after both selected pipelines and their uploaded jobs finish,
+The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
+CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
 Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation retries
 transient Git fetch connection failures up to three attempts, with five seconds between attempts and
 the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.

@@ -176,21 +176,3 @@ steps:
             pytest -v --capture=tee-sys -m "L20 and cards_2 and ready" --correctness-ci
             tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
             --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
-
-  - group: ":card_index_dividers: ut"
-    depends_on: ci-image-cpu
-    steps:
-      - label: "ut"
-        key: unit-tests
-        commands:
-          - pytest tests -sv -m "cpu and ready"
-        timeout_in_minutes: 20
-        mirror_hardwares: cpu_small
-      - label: "Terminal-Bench adapters"
-        key: terminalbench-adapters
-        commands:
-          - >-
-            HARBOR_EXECUTABLE=/opt/agentbench/harbor-venv/bin/harbor
-            /opt/agentbench/harbor-venv/bin/python -m pytest -q tests/agentbench/test_terminalbench_offline.py
-        timeout_in_minutes: 10
-        mirror_hardwares: cpu_small
