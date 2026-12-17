@@ -152,6 +152,21 @@ RUN git config --system http.version HTTP/1.1 \
     fi
 
 WORKDIR /app
+
+# Cache the runtime layer against its source and keep downloads across source changes.
+ARG CI_PREPARE_TERMINALBENCH_RUNTIME=0
+RUN --mount=type=bind,source=agentinfer,target=/app/agentinfer \
+    --mount=type=cache,id=agentinfer-terminalbench-uv,target=/var/cache/agentinfer-terminalbench,sharing=locked \
+    if [ "${CI_PREPARE_TERMINALBENCH_RUNTIME}" = "1" ]; then \
+      UV_DEFAULT_INDEX=https://mirrors.huaweicloud.com/repository/pypi/simple/ \
+      UV_HTTP_TIMEOUT=60 UV_NO_PROGRESS=1 \
+      UV_CACHE_DIR=/var/cache/agentinfer-terminalbench/wheels \
+      UV_PYTHON_INSTALL_DIR=/var/cache/agentinfer-terminalbench/python \
+      PYTHONDONTWRITEBYTECODE=1 \
+      /opt/jiuwenswarm/bin/python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime \
+        --output-dir /opt/agentbench/terminalbench-runtime; \
+    fi
+
 COPY . .
 RUN pip install --no-cache-dir \
       -e . --no-deps
