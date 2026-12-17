@@ -18,6 +18,7 @@ x-ci-base: &ci-base
       ZCODE_REPOSITORY:
       GITHUB_GIT_BASE_URL:
       CI_INSTALL_HARBOR: "1"
+      CI_PREPARE_TERMINALBENCH_RUNTIME:
   # The entrypoint sets up the private workspace before dropping privileges.
   entrypoint: ["/usr/local/bin/ci-entrypoint.sh"]
   working_dir: /app
