@@ -142,12 +142,15 @@ def dataset_marker_paths(output_dir: Path, dataset: str = "swebench") -> tuple[P
     """Return local files that must exist after a BenchKit prepare command.
 
     Terminal-Bench exports a full selection list and a versioned task index.
-    The Git-based suites use ``task-lists/default.txt``.
+    SWE-bench also requires a full task index and manifest. Other Git-based
+    suites use ``task-lists/default.txt`` without requiring a manifest.
     """
 
     if dataset == "terminalbench":
         return (output_dir / "task-lists" / "all.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
-    return (output_dir / "task-lists" / "default.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
+    if dataset == "swebench":
+        return (output_dir / "task-lists" / "default.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
+    return (output_dir / "task-lists" / "default.txt",)
 
 
 def dataset_is_ready(output_dir: Path, dataset: str = "swebench") -> bool:
