@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Expand mirror_hardwares presets and upload the GPU pipeline to Buildkite.
+"""Expand mirror_hardwares presets and upload a test pipeline to Buildkite.
 
 Buildkite does not read hardware.yml. This script is the step that turns
 `mirror_hardwares: l20_1` into agents, plugins, and env.
