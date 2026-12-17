@@ -9,7 +9,9 @@ from typing import Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ..proxy_headers import normalize_forward_headers
 
 
 class StrictModel(BaseModel):
@@ -109,6 +111,12 @@ class RequestProxyConfig(StrictModel):
     request_timeout_seconds: int = Field(3600, ge=1)
     startup_timeout_seconds: float = Field(120.0, ge=0)
     shutdown_timeout_seconds: float = Field(30.0, gt=0)
+    forward_request_headers: tuple[str, ...] = ()
+
+    @field_validator("forward_request_headers")
+    @classmethod
+    def validate_forward_headers(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        return normalize_forward_headers(names)
 
     @model_validator(mode="after")
     def validate_loopback_listener(self) -> "RequestProxyConfig":
