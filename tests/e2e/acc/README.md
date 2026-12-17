@@ -154,16 +154,20 @@ The GPU image is removed only after both selected GPU pipelines and their upload
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
-Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation retries
-transient Git fetch connection failures up to three attempts, with five seconds between attempts and
-the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.
+Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
+two direct GitHub attempts and, when `GITHUB_GIT_BASE_URL` is configured, two attempts through that mirror.
+Each fetch has a 60-second timeout, with five seconds between transport failures and the original
+preparation deadline. This applies to all agents, including Jiuwen running directly as root.
 Authentication, ownership, missing-commit and other errors fail immediately.
-The bootstrap sets `GITHUB_GIT_BASE_URL=https://ghfast.top/https://github.com/` for Git fetches inside the CI image.
-Compose forwards this optional build argument, and the image installs a system-level Git URL rewrite for both
-root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the configured base followed by
-`astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
-for your own mirror. The setting is applied after the agent dependency layers, so those layers
-remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
+Compose forwards `GITHUB_GIT_BASE_URL` as an optional build argument for the SWE-bench fetch fallback.
+For example, `https://mirror.example/https://github.com/` produces
+`https://mirror.example/https://github.com/astropy/astropy.git` after both direct attempts fail.
+The default is direct GitHub access. The ZCode build uses its separate `ZCODE_REPOSITORY` argument.
+The accuracy service mounts `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}` from
+the Docker host at `/app/agentinfer/agentbench/data/swebench`. Baseline, AgentInfer, Ready and subsequent
+builds reuse the prepared task metadata and cached repository commits on that host. Per-repository
+locks serialize cache writes. Each run creates its own task workspaces from the specified base commits.
+Fetches retain a ref for each cached commit so Git maintenance can preserve it.
 See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
 The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
 minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90

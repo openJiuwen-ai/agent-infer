@@ -46,6 +46,19 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+Preparing the same directory again reuses a complete SWE-bench Verified export. Preparation
+uses a file lock and publishes the manifest after the index and selection, allowing interrupted
+exports to be retried. Repository caches reuse each task's `base_commit`, and each run exports
+a separate workspace for agent edits. Cache writes are locked and fetched commits retain Git refs.
+Missing commits use two direct GitHub attempts over HTTP/1.1, followed by two mirror attempts
+when `GITHUB_GIT_BASE_URL` is set to an HTTPS GitHub replacement base URL. Each attempt has a
+60-second timeout and also respects the caller's deadline.
+
+The CI accuracy service persists the dataset directory on the Docker host at
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`. Set this variable before
+running Compose to choose another location. Subsequent builds on that host reuse task inputs
+and source commits while producing fresh workspaces and evaluation results.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0

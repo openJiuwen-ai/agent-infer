@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_PROXY = "https://ghfast.top/"
+_PROXY = os.environ.get("GITHUB_GIT_BASE_URL", "").rstrip("/")
 _ATTEMPTS_PER_ROUTE = 2
 _NETWORK_ERROR = re.compile(
     r"HTTP/2 stream|\bcurl (?:5|6|7|16|18|28|35|52|55|56|92)\b"
@@ -42,19 +42,20 @@ def _uses_checkout_remote(git: str, args: list[str], repo: str) -> bool:
 
 def _checkout_git(git: str, args: list[str], repo: str, state: Path, *, allow_proxy: bool = True) -> int:
     failures = int(state.read_text(encoding="ascii") or "0")
+    allow_proxy = allow_proxy and bool(_PROXY)
     limit = _ATTEMPTS_PER_ROUTE * (2 if allow_proxy else 1)
     if failures >= limit:
-        routes = "GitHub and ghfast.top" if allow_proxy else "GitHub"
+        routes = f"GitHub and {_PROXY}" if allow_proxy else "GitHub"
         print(f"[checkout] {routes} attempts exhausted", file=sys.stderr, flush=True)
         return 128
 
     proxy = failures >= _ATTEMPTS_PER_ROUTE
-    route = "ghfast.top (HTTP/1.1)" if proxy else "GitHub (direct)"
-    remote = f"{_PROXY}{repo}" if proxy else repo
+    route = f"{_PROXY} (HTTP/1.1)" if proxy else "GitHub (direct, HTTP/1.1)"
+    remote = f"{_PROXY}/{repo.removeprefix('https://github.com/')}" if proxy else repo
     # This exact-repository match takes precedence over the host's GitHub-wide rewrite.
-    config = ["-c", f"url.{remote}.insteadOf={repo}"]
+    config = ["-c", f"url.{remote}.insteadOf={repo}", "-c", "http.version=HTTP/1.1"]
     if proxy:
-        config += ["-c", f"http.{_PROXY}.version=HTTP/1.1", "-c", "credential.helper=", "-c", "http.extraHeader="]
+        config += ["-c", "credential.helper=", "-c", "http.extraHeader="]
 
     # Charge the attempt before launching Git so it also counts if Buildkite
     # terminates the checkout on its deadline. Successful operations stay on
