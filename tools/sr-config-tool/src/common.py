@@ -216,10 +216,12 @@ def run_on_node(config, cmd, env=None):
 
     if ltype == "local":
         # Use an explicit bash -c invocation so the shell interpreter is
-        # visible and controllable. Note that cmd is still parsed as a shell
-        # script, so the caller remains responsible for ensuring the command
-        # and any interpolated values are trustworthy; this change does not
-        # provide injection protection on its own.
+        # visible and controllable, and so bash-specific features such as
+        # ${PIPESTATUS[0]} used by the generated script work correctly. The
+        # command string is still parsed by bash, so the caller remains
+        # responsible for ensuring the command and any referenced values are
+        # trustworthy; this change does not provide injection protection on its
+        # own.
         try:
             return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
         except FileNotFoundError:
