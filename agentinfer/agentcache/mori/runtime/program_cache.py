@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 """EngineCore-local Program cache operations on the scheduler's two HiRadix tiers."""
 
-from agentinfer.agentcache.mori.admission import BackendObservation, ProgramOperation
-from agentinfer.agentcache.mori.hiradix import HiRadix
+from agentinfer.agentcache.mori.engine.kv.hiradix import HiRadix
+from agentinfer.agentcache.mori.runtime.controller import BackendObservation, ProgramOperation
 from agentinfer.scheduling.domain import ProgramRef
 
 

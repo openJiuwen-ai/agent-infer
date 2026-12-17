@@ -48,9 +48,10 @@ def test_explicit_benchmark_directory_hands_off_parent_to_benchmark_user(monkeyp
         path.mkdir(parents=True)
         owners[path] = run_as_user
 
-    def invoke(config, argv):
+    def invoke(config, argv, result_dir):
         assert owners[output.parent] == "benchmark-user"
-        output.mkdir()
+        assert result_dir == output
+        result_dir.mkdir()
 
     monkeypatch.setattr(E2EConfig, "validate_prerequisites", lambda self: [])
     monkeypatch.setattr(E2EConfig, "resolve_run_hardware_slug", lambda self: "test-hardware")
@@ -61,6 +62,130 @@ def test_explicit_benchmark_directory_hands_off_parent_to_benchmark_user(monkeyp
     monkeypatch.setattr(benchmark, "_invoke_benchmark", invoke)
     assert benchmark.run_benchmark(config, result_dir=output, manage_server=False) == output
     assert output.is_dir()
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_benchmark_reports_tasks_while_running_and_limits_failure_output(tmp_path, monkeypatch, capsys, exit_code):
+    from tests.e2e.helpers import benchmark
+
+    child = """
+import json
+import sys
+import time
+from pathlib import Path
+
+run_dir = Path(sys.argv[1])
+result = run_dir / "tasks" / "example" / "result.json"
+result.parent.mkdir(parents=True)
+result.write_text(json.dumps({
+    "instance_id": "example",
+    "outcome": "failed",
+    "termination_reason": "timeout",
+    "duration_seconds": 2.0,
+}), encoding="utf-8")
+deadline = time.monotonic() + 8
+while not (run_dir / "progress-seen").exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit(99)
+    time.sleep(0.05)
+for index in range(40):
+    print(f"diagnostic line {index:02d}")
+raise SystemExit(int(sys.argv[2]))
+"""
+
+    def acknowledge_progress(message, **kwargs):
+        if "task='example'" in message:
+            (tmp_path / "progress-seen").touch()
+        print(message, **kwargs)
+
+    def summary(run_dir):
+        assert run_dir == tmp_path
+        return {"tasks": {"completed": 0, "failed": 1}, "requests": {"requests": 4}, "run_wall_time_seconds": 2.0}
+
+    monkeypatch.setattr(benchmark, "print", acknowledge_progress, raising=False)
+    monkeypatch.setattr(benchmark, "load_summary", summary)
+    config = SimpleNamespace(scenario=SimpleNamespace(value="baseline"), task_num=1)
+    script = tmp_path / "child.py"
+    script.write_text(child, encoding="utf-8")
+    argv = [sys.executable, str(script), str(tmp_path), str(exit_code)]
+    if exit_code:
+        with pytest.raises(RuntimeError, match="benchmark exited with code 7"):
+            benchmark._invoke_benchmark(config, argv, tmp_path)
+    else:
+        benchmark._invoke_benchmark(config, argv, tmp_path)
+
+    output = capsys.readouterr().out
+    assert "finished=1 requested=1 task='example' outcome='failed' elapsed=2.0s reason='timeout'" in output
+    assert output.count("task='example'") == 1
+    assert "diagnostic line 00" not in output
+    if exit_code:
+        assert output.count("diagnostic line") == 30
+        assert "diagnostic line 39" in output
+    else:
+        assert "completed=0 failed=1 requests=4 elapsed=2.0s" in output
+        assert "diagnostic line" not in output
+
+
+def test_ci_failure_output_prints_only_bounded_allowlisted_log_tails(tmp_path, capsys):
+    from tests.e2e.helpers.ci_output import print_failure_logs
+
+    latest = tmp_path / "run/vllm-logs/latest.log"
+    latest.parent.mkdir(parents=True)
+    latest.write_text("".join(f"vllm line {index:02d}\n" for index in range(40)), encoding="utf-8")
+    old = latest.with_name("old.log")
+    old.write_text("old log contents\n", encoding="utf-8")
+    os.utime(old, (1, 1))
+    latest.with_name("empty.log").touch()
+    proxy = tmp_path / "run/proxy.stderr.log"
+    proxy.write_text("proxy failed\n", encoding="utf-8")
+    worker = tmp_path / "run/tasks/example/harbor.stderr.log"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("harbor failed\n", encoding="utf-8")
+    worker.with_name("transcript.jsonl").write_text("private transcript\n", encoding="utf-8")
+    outside = tmp_path / "outside/vllm-logs/other.log"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("outside the allowlist\n", encoding="utf-8")
+
+    print_failure_logs(tmp_path, "run/{vllm-logs,tasks}/**/*.{log,jsonl}\nrun/proxy.*.log")
+
+    output = capsys.readouterr().out
+    assert output.count("vllm line") == 30
+    assert "vllm line 39" in output
+    assert "proxy failed" in output
+    assert "harbor failed" in output
+    assert "old log contents" not in output
+    assert "private transcript" not in output
+    assert "outside the allowlist" not in output
+
+
+@pytest.mark.parametrize("collect_artifacts", [False, True])
+def test_vllm_prints_readiness_and_keeps_server_log_when_collecting_artifacts(
+    tmp_path, monkeypatch, capsys, collect_artifacts
+):
+    from tests.e2e.helpers import server
+
+    config = SimpleNamespace(
+        scenario=SimpleNamespace(value="baseline"), vllm_log_dir=tmp_path, run_tag="test", wait_for_vllm_ready=True
+    )
+    if collect_artifacts:
+        monkeypatch.setenv("AGENTINFER_CI_ARTIFACT_PATHS", "logs/*.log")
+    else:
+        monkeypatch.delenv("AGENTINFER_CI_ARTIFACT_PATHS", raising=False)
+    monkeypatch.setattr(server, "_pre_start_cleanup", lambda config: None)
+    monkeypatch.setattr(server, "build_vllm_serve_argv", lambda config: ["vllm"])
+    monkeypatch.setattr(server, "build_vllm_serve_env", lambda config: {})
+    monkeypatch.setattr(
+        server.subprocess, "Popen", lambda *args, **kwargs: SimpleNamespace(stdout=iter(["server diagnostic\n"]))
+    )
+    monkeypatch.setattr(server, "_wait_for_vllm_ready", lambda *args, **kwargs: print("server ready"))
+
+    instance = server.VllmServer(config)
+    instance.start()
+    instance._log_thread.join(timeout=5)
+    output = capsys.readouterr()
+    assert "server ready" in output.out
+    assert ("server diagnostic" in output.err) is not collect_artifacts
+    assert instance.log_path.read_text(encoding="utf-8") == "server diagnostic\n"
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -76,7 +201,7 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
     original_git_config = {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
     def run_case():
-        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config)):
+        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
             assert owners[cache] == (0, 0)
             owners[cache] = (2002, 2002)
             if fail:
@@ -88,7 +213,7 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
     else:
         run_case()
     assert owners[cache] == (0, 0)
-    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config)):
+    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
         assert owners[cache] == (0, 0)
     assert original_git_config == {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
@@ -125,7 +250,11 @@ def repo_cache_warmup(tmp_path, monkeypatch):
     monkeypatch.setattr(dataset, "load_tasks", lambda *_: tasks)
     monkeypatch.setattr(workspace, "ensure_repo_cache", fetch)
     options = SimpleNamespace(
-        bench_config=bench_config, task_num=2, task_timeout_seconds=60, scenario=SimpleNamespace(value="baseline")
+        bench_config=bench_config,
+        prepare_dataset="swebench",
+        task_num=2,
+        task_timeout_seconds=60,
+        scenario=SimpleNamespace(value="baseline"),
     )
     return SimpleNamespace(benchmark=benchmark, config=options, cache=cache, tasks=tasks, fetch=fetch)
 
@@ -430,7 +559,7 @@ def test_generated_artifacts_are_not_collected_as_tests(pytester):
 
 
 @pytest.mark.parametrize("pipeline", ["test-ready.yml", "test-nightly.yml"])
-def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipeline):
+def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config, pipeline):
     import shlex
 
     import yaml
@@ -456,10 +585,10 @@ def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipelin
 
     checked = 0
     for job in jobs(document["steps"]):
-        commands = job.get("commands", [])
-        if not any("tests/e2e/acc/" in command for command in commands):
+        command = next((command for command in job.get("commands", []) if "test_correctness.py::" in command), None)
+        if command is None:
             continue
-        argv = shlex.split(next(command for command in commands if "tests/e2e/acc/" in command))
+        argv = shlex.split(command)
         config = report_config(keyword=argv[argv.index("-k") + 1])
         artifacts = accuracy_fixtures._artifact_root(config)
         scenario = "baseline" if config.getoption("keyword") == "baseline" else "agentinfer"
@@ -523,7 +652,7 @@ def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipelin
             path.touch()
         uploaded = {
             path
-            for pattern in job["artifact_paths"]
+            for pattern in job["env"]["AGENTINFER_CI_ARTIFACT_PATHS"].splitlines()
             for expanded in expand_braces(pattern)
             for path in checkout.glob(expanded)
             if path.is_file()
@@ -534,7 +663,11 @@ def test_ci_uploads_accuracy_results_and_diagnostics_only(report_config, pipelin
     assert checked
 
 
-def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
+@pytest.mark.parametrize(
+    ("kind", "services", "expected_consumers"),
+    [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 7), ("cpu", ("agentinfer-cpu",), 3)],
+)
+def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services, expected_consumers):
     import runpy
     import shlex
 
@@ -545,7 +678,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
     render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
     pipelines = {
         name: yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
-        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml")
+        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml", "test-cpu.yml")
     }
 
     def jobs(steps, inherited=()):
@@ -566,7 +699,7 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
     builds = [
         job
         for job, _ in all_jobs
-        if any("build --pull agentinfer-ci" in command for command in job.get("commands", []))
+        if any(f"build --pull {services[0]}" in command for command in job.get("commands", []))
     ]
     assert len(builds) == 1
     producer = builds[0]
@@ -575,27 +708,73 @@ def test_ci_gpu_image_is_built_once_and_retained_until_both_pipelines_finish():
         argv = shlex.split(command)
         if argv[:3] == ["buildkite-agent", "meta-data", "set"]:
             metadata[argv[3]] = argv[4]
-    consumers = 0
+    consumers = []
     for job, dependencies in all_jobs:
         for plugin in job.get("plugins", []):
             for config in plugin.values():
                 service = config.get("run")
-                if service not in {"agentinfer-ci", "agentinfer-accuracy"}:
+                if service not in services:
                     continue
                 key = f"docker-compose-plugin-built-image-tag-{service}-docker/docker-compose.yml"
-                assert key in metadata, "a GPU consumer has no prebuilt image metadata"
+                assert key in metadata, "a consumer has no prebuilt image metadata"
                 assert producer["key"] in dependencies
-                consumers += 1
-    assert consumers == 5  # serve smoke, functional E2E, ready accuracy, two nightly jobs
+                consumers.append(job)
+    assert len(consumers) == expected_consumers
     assert len(set(metadata.values())) == 1
-    cleanup = next(job for job, _ in all_jobs if job.get("key") == "cleanup-gpu-image")
-    uploads = {job["key"] for job in pipelines["pipeline.yml"]["steps"] if "command" in job}
-    assert set(cleanup["depends_on"]) == uploads | {producer["key"]}
+    cleanup = next(job for job, _ in all_jobs if job.get("key") == f"cleanup-{kind}-image")
+    bootstrap = pipelines["pipeline.yml"]["steps"]
+    if kind == "cpu":
+        cpu_jobs = [job for job, _ in jobs(pipelines["test-cpu.yml"]["steps"])]
+        assert cleanup in cpu_jobs and all(consumer in cpu_jobs for consumer in consumers)
+        cpu_upload = next(job for job in bootstrap if job.get("key") == "upload-cpu-pipeline")
+        assert cpu_upload["command"] == "python3 .buildkite/upload_pipeline.py .buildkite/test-cpu.yml"
+        assert cpu_upload["if"] == producer["if"]
+        dependencies = {consumer["key"] for consumer in consumers}
+    else:
+        assert cleanup in bootstrap
+        dependencies = {"upload-ready-pipeline", "upload-nightly-pipeline"}
+    assert set(cleanup["depends_on"]) == dependencies | {producer["key"]}
     assert cleanup["allow_dependency_failure"] is True
-    # A child pipeline must not remove the image while the other lane still uses it.
-    for name in ("test-ready.yml", "test-nightly.yml"):
-        for job, _ in jobs(pipelines[name]["steps"]):
-            assert not any("docker rmi" in command and "-gpu" in command for command in job.get("commands", []))
+    for job, _ in all_jobs:
+        if job not in (producer, cleanup):
+            assert not any("docker rmi" in command and f"-{kind}" in command for command in job.get("commands", []))
+
+
+def test_ci_test_jobs_use_container_workspaces():
+    import runpy
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    buildkite = repo / ".buildkite"
+    render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
+    compose = yaml.safe_load((repo / "docker/docker-compose.yml").read_text(encoding="utf-8"))
+    assert compose["x-ci-base"]["working_dir"] == "/app"
+    assert "BUILDKITE_BUILD_CHECKOUT_PATH" not in str(compose)
+    for service in compose["services"].values():
+        for volume in service.get("volumes", []):
+            target = volume["target"] if isinstance(volume, dict) else volume.split(":")[1]
+            assert target != "/app" and not target.startswith("/app/")
+
+    checked = 0
+    for name in ("test-ready.yml", "test-nightly.yml", "test-cpu.yml"):
+        path = buildkite / name
+        declared = yaml.safe_load(path.read_text(encoding="utf-8"))
+        pipeline = yaml.safe_load(render(path, buildkite / "hardware.yml"))
+        for source, step in zip(declared["steps"], pipeline["steps"], strict=True):
+            for definition, job in zip(source.get("steps", [source]), step.get("steps", [step]), strict=True):
+                if "mirror_hardwares" not in definition or definition.get("host_only"):
+                    continue
+                (plugin,) = job["plugins"]
+                config = plugin["docker-compose#v4.9.0"]
+                assert config["volumes"] == ["./.git:/app/.git:ro"]
+                assert "artifact_paths" not in job
+                if "AGENTINFER_CI_ARTIFACT_PATHS" in job["env"]:
+                    assert config["mount-buildkite-agent"]
+                    assert "AGENTINFER_CI_ARTIFACT_PATHS" in config["environment"]
+                    assert any("upload-test-artifacts.sh" in command for command in job["commands"])
+                checked += 1
+    assert checked > 0
 
 
 @pytest.mark.parametrize("case_path,original_case", BENCHMARKS, ids=[case.test_name for _, case in BENCHMARKS])

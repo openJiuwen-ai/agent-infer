@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from agentinfer.agentbench.benchkit.compare import load_summary
@@ -24,6 +26,7 @@ from .case_loader import (
     prepare_runs_as_root,
     resolve_benchmark_run_as_user,
 )
+from .ci_output import print_log_tail
 from .server import managed_vllm
 
 
@@ -51,7 +54,7 @@ def run_benchmark(
 
         argv = build_benchmark_argv(config, output_dir)
         with managed_vllm(config) if manage_server else nullcontext():
-            _invoke_benchmark(config, argv)
+            _invoke_benchmark(config, argv, output_dir)
 
     return output_dir
 
@@ -59,7 +62,7 @@ def run_benchmark(
 @contextmanager
 def _repo_cache_owner(config: E2EConfig):
     """Return the cache to root after each case, including failed benchmarks."""
-    if os.name == "nt" or os.geteuid() != 0:
+    if os.name == "nt" or os.geteuid() != 0 or config.prepare_dataset == "terminalbench":
         yield
         return
 
@@ -75,41 +78,82 @@ def _repo_cache_owner(config: E2EConfig):
         _chown_tree(cache, uid, gid)
 
 
-def _invoke_benchmark(config: E2EConfig, argv: list[str]) -> None:
+def _invoke_benchmark(config: E2EConfig, argv: list[str], output_dir: Path) -> None:
     prefix = f"[benchmark:{config.scenario.value}] "
     if len(argv) >= 2 and argv[0] == "sudo":
         print(f"{prefix}running bench via sudo -u {argv[2]}", flush=True)
     else:
         print(f"{prefix}running: {' '.join(argv)}", flush=True)
-    completed = subprocess.run(
-        argv,
-        check=False,
-        text=True,
-        capture_output=True,
-        env=build_benchmark_env(),
+    reported: set[Path] = set()
+    with (
+        TemporaryDirectory() as temporary_dir,
+        (Path(temporary_dir) / "benchmark.log").open("w+b") as log,
+        subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=build_benchmark_env()) as process,
+    ):
+        try:
+            while True:
+                try:
+                    status = process.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    _report_finished_tasks(output_dir, config.task_num, reported, prefix)
+        except BaseException:
+            process.kill()
+            raise
+        _report_finished_tasks(output_dir, config.task_num, reported, prefix)
+        if status:
+            print_log_tail("Benchmark command output", log)
+            raise RuntimeError(f"benchmark exited with code {status}")
+
+    try:
+        summary = load_summary(output_dir)
+    except (OSError, ValueError):
+        return
+    tasks = summary["tasks"]
+    print(
+        f"{prefix}completed={tasks['completed']} failed={tasks['failed']} "
+        f"requests={summary['requests']['requests']} elapsed={summary['run_wall_time_seconds']:.1f}s",
+        flush=True,
     )
-    if completed.returncode != 0:
-        if completed.stdout:
-            print(completed.stdout, flush=True)
-        if completed.stderr:
-            print(completed.stderr, flush=True)
-        raise RuntimeError(f"benchmark exited with code {completed.returncode}")
 
 
-def dataset_marker_paths(output_dir: Path) -> tuple[Path, ...]:
+def _report_finished_tasks(output_dir: Path, task_num: int, reported: set[Path], prefix: str) -> None:
+    for path in sorted((output_dir / "tasks").glob("*/result.json")):
+        if path in reported:
+            continue
+        try:
+            result = json.loads(path.read_bytes())
+            task = result["instance_id"]
+            outcome = result["outcome"]
+            elapsed = float(result["duration_seconds"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        reported.add(path)
+        reason = result.get("termination_reason")
+        failure = f" reason={reason!r}" if reason else ""
+        print(
+            f"{prefix}finished={len(reported)} requested={task_num} "
+            f"task={task!r} outcome={outcome!r} elapsed={elapsed:.1f}s{failure}",
+            flush=True,
+        )
+
+
+def dataset_marker_paths(output_dir: Path, dataset: str = "swebench") -> tuple[Path, ...]:
     """Return local files that must exist after a BenchKit prepare command.
 
-    Only ``task-lists/default.txt`` is required here; other datasets may omit
-    ``instances.jsonl`` and ``manifest.json`` while still sharing this layout.
+    Terminal-Bench exports a full selection list and a versioned task index.
+    The Git-based suites use ``task-lists/default.txt``.
     """
 
+    if dataset == "terminalbench":
+        return (output_dir / "task-lists" / "all.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
     return (output_dir / "task-lists" / "default.txt",)
 
 
-def dataset_is_ready(output_dir: Path) -> bool:
+def dataset_is_ready(output_dir: Path, dataset: str = "swebench") -> bool:
     """Return whether local dataset inputs are present."""
 
-    return all(path.exists() for path in dataset_marker_paths(output_dir))
+    return all(path.is_file() for path in dataset_marker_paths(output_dir, dataset))
 
 
 def ensure_benchmark_inputs_prepared(config: E2EConfig) -> Path:
@@ -125,9 +169,9 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
     """Prepare dataset inputs when missing, using the case-configured prepare dataset."""
 
     output_dir = config.dataset_output_dir.resolve()
-    if dataset_is_ready(output_dir):
+    if dataset_is_ready(output_dir, config.prepare_dataset):
         return output_dir
-    if output_dir.exists() and any(output_dir.iterdir()):
+    if config.prepare_dataset != "terminalbench" and output_dir.exists() and any(output_dir.iterdir()):
         raise RuntimeError(
             f"dataset directory exists but is incomplete: {output_dir}; "
             "remove it or run prepare manually:\n"
@@ -156,7 +200,7 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
     if completed.returncode != 0:
         message = completed.stderr.strip() or completed.stdout.strip() or "dataset prepare failed"
         raise RuntimeError(f"prepare {config.prepare_dataset} exited with code {completed.returncode}: {message}")
-    if not dataset_is_ready(output_dir):
+    if not dataset_is_ready(output_dir, config.prepare_dataset):
         raise RuntimeError(f"prepare {config.prepare_dataset} did not create expected files under {output_dir}")
     return output_dir
 
@@ -164,7 +208,7 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
 def ensure_repo_cache_prepared(config: E2EConfig) -> Path | None:
     """Warm the shared SWE-bench repo cache as root before a sudo-wrapped benchmark run."""
 
-    if not prepare_runs_as_root(config):
+    if config.prepare_dataset == "terminalbench" or not prepare_runs_as_root(config):
         return None
 
     from agentinfer.agentbench.benchkit.config import load_config

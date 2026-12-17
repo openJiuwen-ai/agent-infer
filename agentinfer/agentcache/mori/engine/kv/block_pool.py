@@ -18,7 +18,7 @@ from vllm.v1.core.kv_cache_utils import (
 )
 
 if TYPE_CHECKING:
-    from agentinfer.agentcache.mori.hiradix import _TierIndex
+    from agentinfer.agentcache.mori.engine.kv.hiradix import _TierIndex
 
 
 class MoriBlockPool(BlockPool):

@@ -109,7 +109,8 @@ pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwen
 
 The pipeline puts shared invocation logs under `tests/run/acc/jiuwenswarm-<timestamp>/`, complete benchmark
 artifacts under `tests/run/acc/jiuwenswarm-agentinfer-<timestamp>/`, and exported score summaries under
-`tests/result/acc/jiuwenswarm-agentinfer-<timestamp>/`. It uploads both the run and result directories.
+`tests/result/acc/jiuwenswarm-agentinfer-<timestamp>/`. These paths are relative to the test container's `/app`.
+The job uploads the selected files using the same relative paths before Compose removes the container.
 Known sandbox failures fail the job; the namespace preflight checks the container settings before model startup.
 
 Jiuwen runs `jiuwenbox-server` as a local process in the benchmark environment. The CI preflight checks
@@ -133,6 +134,15 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
+The CPU UT coverage job in `.buildkite/test-cpu.yml` runs when `NIGHTLY=1` or a PR has the
+`nightly-test` label. Its Buildkite log shows coverage and missing lines, and its artifacts include
+`test-results/nightly-ut/coverage.xml.gz`.
+
+Buildkite Output shows benchmark task progress, run summaries and accuracy scores. Each finished
+scenario uploads its matching reports and diagnostics at teardown, so they are available while
+later scenarios run. The job uploads shared logs and remaining files at exit. On failure, Output
+also includes short excerpts from the latest vLLM, proxy and worker or scoring logs.
+
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
 both pipelines run in the same build; execution order follows their dependencies and agent availability.
@@ -140,9 +150,10 @@ The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same im
 `agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
 scheduled nightly builds use the same entry point even when ready is not selected.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The shared image is removed only after both selected pipelines and their uploaded jobs finish,
+The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
+CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
 Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation retries
 transient Git fetch connection failures up to three attempts, with five seconds between attempts and
 the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.
@@ -153,8 +164,9 @@ root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the
 `astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
 for your own mirror. The setting is applied after the agent dependency layers, so those layers
 remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
-The shared GPU and CPU image builds do not set step-level timeouts;
-ready accuracy allows 30 minutes and each nightly accuracy job allows 90 minutes.
+The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
+minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90
+minutes.
 The nightly file retains the trigger condition on its outer group. Upload it through the bootstrap,
 which supplies the shared `ci-image` dependency and image metadata.
 
@@ -204,9 +216,9 @@ The pipeline uploads score summaries and diagnostic evidence: pytest/worker logs
 run manifests and task indexes, task results/patches/transcripts, agent runtime/error logs, evaluation manifests,
 per-task scoring results, and raw harness reports/test logs. It excludes task workspaces, Git data,
 agent caches and bundled resources, repeated terminal snapshots, request traces, and copied evaluation datasets.
-Complete benchmark artifacts remain in the local `run` directory; CI uploads only this diagnostic subset.
-Both jobs use the `l20_2` hardware preset. Each job declares its accuracy `PYTEST_ADDOPTS` and Compose plugin
-configuration in `test-nightly.yml`; job-level plugins override the hardware preset's defaults.
+Complete artifacts stay in the container until it is removed. Both jobs use the `l20_2` hardware preset
+and select `agentinfer-accuracy` in their Compose plugin configuration. They declare their accuracy
+`PYTEST_ADDOPTS` and artifact globs in `test-nightly.yml`.
 The pytest command names its test target and group selector. Each job automatically saves `pytest.log` under
 `tests/run/acc/<scenario>-<timestamp>/`. Selecting just one agent uses that agent's name in place of the scenario.
 Explicit log paths take precedence. JUnit output is generated only when requested with `--junitxml`.

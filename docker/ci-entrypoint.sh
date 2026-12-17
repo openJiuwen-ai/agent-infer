@@ -1,8 +1,6 @@
 #!/bin/sh
-# Start as root, then switch to the UID that owns the working directory.
-# That directory is the Buildkite checkout bind-mount, so files pytest writes
-# stay owned by the agent and the next checkout cleanup can delete them.
-# The image does not hardcode a UID: each agent machine can use its own.
+# Start as root, then use the Buildkite checkout's UID for unprivileged tests
+# so they can still share the model cache. Job files live in the image workspace.
 set -eu
 
 if [ -n "${AGENTINFER_CI_NVIDIA_DRIVER_DIR:-}" ]; then
@@ -14,8 +12,11 @@ if [ "$(id -u)" != "0" ]; then
   exec "$@"
 fi
 
-# DSH functional stays root so the step can create test-user and pytest can
-# `sudo -u test-user`. Other steps still drop to the checkout owner.
+if [ -e /app/.git ]; then
+  git config --system --add safe.directory /app
+fi
+
+# Functional and accuracy stay root to prepare their benchmark users.
 if [ "${AGENTINFER_CI_AS_ROOT:-}" = "1" ]; then
   # /tmp/ci-home is created in the image (Dockerfile). Keep it world-writable so
   # test-user can use HOME=/tmp/ci-home when the step sudo-wraps the bench.
@@ -29,6 +30,14 @@ fi
 
 uid=$(stat -c '%u' .)
 gid=$(stat -c '%g' .)
+if [ "$PWD" = /app ] && [ "$uid" = "0" ] && [ -e /app/.git ]; then
+  uid=$(stat -c '%u' /app/.git)
+  gid=$(stat -c '%g' /app/.git)
+  if [ "$uid" != "0" ]; then
+    # The metadata bind is read-only. Give the test user the private workspace.
+    find /app -xdev -path /app/.git -prune -o -exec chown -h "$uid:$gid" {} +
+  fi
+fi
 
 if [ "$uid" = "0" ]; then
   exec "$@"
