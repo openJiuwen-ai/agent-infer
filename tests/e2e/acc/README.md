@@ -158,12 +158,13 @@ Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-ca
 transient Git fetch connection failures up to three attempts, with five seconds between attempts and
 the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.
 Authentication, ownership, missing-commit and other errors fail immediately.
-The bootstrap sets `GITHUB_GIT_BASE_URL=https://ghfast.top/https://github.com/`, matching the CI host's checkout route.
+The bootstrap sets `GITHUB_GIT_BASE_URL=https://ghfast.top/https://github.com/` for Git fetches inside the CI image.
 Compose forwards this optional build argument, and the image installs a system-level Git URL rewrite for both
 root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the configured base followed by
 `astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
 for your own mirror. The setting is applied after the agent dependency layers, so those layers
 remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
+See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
 The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
 minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90
 minutes.
