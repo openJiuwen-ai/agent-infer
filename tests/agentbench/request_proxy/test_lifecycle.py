@@ -16,7 +16,8 @@ from agentinfer.agentbench.request_proxy.lifecycle import (
     _available_port,
 )
 from agentinfer.agentbench.request_proxy.process import ProcessExit, RequestProxyProcess
-from agentinfer.agentbench.request_proxy.server import RequestProxyLaunchConfig, run_request_proxy
+from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
+from agentinfer.agentbench.request_proxy.server import RequestProxyLaunchConfig, build_request_proxy, run_request_proxy
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -156,6 +157,57 @@ class FakeProcess:
     async def terminate(self, _timeout):
         self.terminated = True
         return self.exit
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+def test_extra_headers_are_per_request_and_absent_from_traces(tmp_path: Path, endpoint: str) -> None:
+    async def run():
+        seen = []
+
+        def upstream(request: httpx.Request):
+            seen.append(request)
+            return httpx.Response(200, json={"usage": {}})
+
+        path = tmp_path / "requests.jsonl"
+        writer = RequestTraceWriter(path)
+        config = RequestProxyConfig(forward_request_headers=("X-Job-Label", "Traceparent"))
+        lifecycle = RequestProxyLifecycle(
+            config, "http://backend", "run", tmp_path, endpoint, upstream_api_key="backend-key"
+        )
+        process = FakeProcess(tmp_path, [])
+        lifecycle.process = process
+        await lifecycle.start()
+        launch = pickle.loads(pickle.dumps(process.started_with))
+        server = build_request_proxy(launch, writer)
+        await server.client.aclose()
+        server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        body = b'{"model":"m", "messages":[]}'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
+            for headers in (
+                {"X-JOB-LABEL": "case-sensitive-A", "traceparent": "opaque", "x-job-label-other": "drop"},
+                {},
+                {"x-job-label": "local", "connection": "keep-alive, X-Job-Label"},
+                [("x-job-label", "one"), ("X-Job-Label", "two")],
+                {"x-job-label": "   "},
+                [(b"x-job-label", b"\xff")],
+            ):
+                response = await client.post(endpoint, content=body, headers=headers)
+                assert response.status_code == 200
+        await server.close()
+
+        first = seen[0].headers
+        assert first["x-job-label"] == "case-sensitive-A"
+        assert first["traceparent"] == "opaque"
+        assert "x-job-label-other" not in first
+        for request in seen[1:]:
+            assert "x-job-label" not in request.headers and "traceparent" not in request.headers
+        assert all(r.content == body and r.headers["authorization"] == "Bearer backend-key" for r in seen)
+        trace = path.read_text(encoding="utf-8")
+        assert len(trace.splitlines()) == len(seen)
+        assert "case-sensitive-A" not in trace and "opaque" not in trace
+
+    asyncio.run(run())
 
 
 class FakeClient:

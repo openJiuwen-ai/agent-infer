@@ -41,6 +41,7 @@ request_proxy:
   request_timeout_seconds: 3600
   startup_timeout_seconds: 120.0
   shutdown_timeout_seconds: 30.0
+  forward_request_headers: []
 ```
 
 ## `experiment`
@@ -103,9 +104,18 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## `request_proxy`
 
+For example, set `request_proxy.forward_request_headers` to `[X-Job-Label, Traceparent]`.
+Only list non-sensitive metadata. The client supplies each value on each request. The proxy forwards a single
+nonempty, printable ASCII value after trimming surrounding whitespace. It skips repeated fields and fields
+named by `Connection`. The proxy keeps its existing authentication and
+identity handling and does not add these values to request traces. Use letters, digits and hyphens
+in names. Wildcards, duplicate names and reserved headers such as `Host`, `Cookie` and `Authorization`
+are rejected at startup.
+
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
 | `listen_url` | `http://127.0.0.1:0` | Must be an HTTP loopback URL; port `0` selects a free port. |
+| `forward_request_headers` | `[]` | Extra client headers to forward to the model endpoint, matched by exact name ignoring case. |
 | `request_timeout_seconds` | `3600` | Forwarded request timeout; must be `>= 1`. |
 | `startup_timeout_seconds` | `120.0` | Proxy startup timeout; must be `>= 0`. |
 | `shutdown_timeout_seconds` | `30.0` | Bounded in-flight shutdown wait; must be `> 0`. |

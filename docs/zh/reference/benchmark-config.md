@@ -41,6 +41,7 @@ request_proxy:
   request_timeout_seconds: 3600
   startup_timeout_seconds: 120.0
   shutdown_timeout_seconds: 30.0
+  forward_request_headers: []
 ```
 
 ## `experiment`
@@ -99,9 +100,17 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 
 ## `request_proxy`
 
+例如，可将 `request_proxy.forward_request_headers` 设为 `[X-Job-Label, Traceparent]`。
+只填写非敏感的元数据头名。客户端为每次请求单独提供值。代理去除值两端的空白后，只转发非空的可打印
+ASCII 文本。重复出现的字段和由 `Connection` 指定为逐跳的字段会被忽略。
+原有认证和身份处理保持不变，请求轨迹中不会新增这些头的值。
+头名可包含英文字母、数字和连字符。配置含通配符、重复头名或 `Host`、`Cookie`、`Authorization`
+等保留头时，启动校验会报错。
+
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `listen_url` | `http://127.0.0.1:0` | 必须是 HTTP loopback URL；端口 `0` 表示自动选择。 |
+| `forward_request_headers` | `[]` | 额外转发给模型端点的客户端请求头，按名称精确匹配，忽略大小写。 |
 | `request_timeout_seconds` | `3600` | 转发请求超时，必须 `>= 1`。 |
 | `startup_timeout_seconds` | `120.0` | 代理启动超时，必须 `>= 0`。 |
 | `shutdown_timeout_seconds` | `30.0` | 等待在途请求结束的超时，必须 `> 0`。 |

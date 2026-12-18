@@ -77,6 +77,7 @@ class RequestProxyLifecycle:
             upstream_url=self.upstream_url,
             run_id=self.run_id,
             trace_path=self.trace_path,
+            forward_request_headers=self.config.forward_request_headers,
             request_timeout_seconds=self.config.request_timeout_seconds,
             shutdown_timeout_seconds=self.config.shutdown_timeout_seconds,
             shutdown_token=self.token,
