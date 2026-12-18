@@ -14,6 +14,7 @@ import pytest
 from agentinfer.agentbench.benchkit.evaluation.compare import load_evaluation
 from tests.e2e.helpers.benchmark import run_benchmark
 from tests.e2e.helpers.case_loader import BenchmarkCase, E2EConfig
+from tests.e2e.helpers.ci_artifacts import upload_case_artifacts_on_exit
 
 from .output import export_correctness, output_dir_name
 
@@ -67,14 +68,16 @@ def test_run_with_correctness(
     config = correctness_server(config)
     print(f"[correctness] agent={agent} scenario={config.scenario.value}", flush=True)
     run_dir = config.result_root / output_dir_name(f"{agent}-{config.scenario.value}")
-    try:
-        run_benchmark(config, result_dir=run_dir, manage_server=False)
-    finally:
-        evaluations = list((run_dir / "evaluations").glob("*/correctness.json"))
-        if len(evaluations) == 1:
-            export_correctness(evaluations[0], correctness_results / run_dir.name)
-    assert len(evaluations) == 1, f"expected one scoring result, found {evaluations}"
-    _validate(evaluations[0])
+    result_dir = correctness_results / run_dir.name
+    with upload_case_artifacts_on_exit(run_dir, result_dir):
+        try:
+            run_benchmark(config, result_dir=run_dir, manage_server=False)
+        finally:
+            evaluations = list((run_dir / "evaluations").glob("*/correctness.json"))
+            if len(evaluations) == 1:
+                export_correctness(evaluations[0], result_dir)
+        assert len(evaluations) == 1, f"expected one scoring result, found {evaluations}"
+        _validate(evaluations[0])
 
 
 @pytest.mark.cpu

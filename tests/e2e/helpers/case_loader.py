@@ -40,6 +40,7 @@ def reserve_local_port(host: str = DEFAULT_HOST) -> int:
 PLAN_SUBAGENT_PROFILE = "plan-subagent"
 _PRESERVED_ENV_KEYS = (
     "PATH",
+    "GITHUB_GIT_BASE_URL",
     "LD_LIBRARY_PATH",
     "LD_PRELOAD",
     "TQDM_DISABLE",

@@ -184,7 +184,7 @@ class VllmServer:
     _terminal: TerminalStream = field(default_factory=TerminalStream, repr=False)
 
     def start(self) -> None:
-        """Start vLLM serve and stream logs to pytest output plus a log file."""
+        """Start vLLM serve and stream its logs to the configured destinations."""
 
         _pre_start_cleanup(self.config)
         self.config.vllm_log_dir.mkdir(parents=True, exist_ok=True)
@@ -194,6 +194,8 @@ class VllmServer:
         prefix = f"[vllm:{self.config.scenario.value}] "
         print(f"{prefix}starting: {' '.join(cmd)}", flush=True)
         print(f"{prefix}log file: {self.log_path}", flush=True)
+        if os.environ.get("AGENTINFER_CI_ARTIFACT_PATHS"):
+            self._terminal.set_enabled(False)
         self.proc = subprocess.Popen(
             cmd,
             env=env,
