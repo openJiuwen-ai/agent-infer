@@ -4,6 +4,12 @@ This guide compares a cold upstream vLLM async scheduler with the AgentInfer Pro
 the same Claude Code workload. BenchKit records both arms through the same Request Proxy to avoid observation-path bias.
 It also covers SWE-bench Verified correctness evaluation, including automatic scoring after a run.
 
+Ready ZCode functional smoke uses scripted model responses while retaining the real CLI,
+Request Proxy, tool execution, local task assertions, and artifacts. The `single` and
+`plan-subagent` real-model smoke cases run in nightly CI. See the
+[functional smoke guide](../../../tests/e2e/function/agentbench/README.md) for both commands.
+These scripted runs validate integration behavior; use real-model cases for model compatibility checks.
+
 ## Prepare the Environment
 
 The workflow requires:

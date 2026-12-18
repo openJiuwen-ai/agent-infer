@@ -4,6 +4,12 @@ One entry tests Claude Code, DSH, JiuwenSwarm, and ZCode against a local coding
 task. Functional cases no longer download SWE-bench metadata or GitHub task
 repositories. Performance benchmarks continue to use their existing datasets.
 
+Ready ZCode `single` and `plan-subagent` use a scripted HTTP model. The real
+ZCode CLI, Request Proxy, tools, workspaces, and independent task assertions
+still run. No vLLM model is loaded for those entries. The corresponding real-model
+cases run in the nightly lane through `cases/qwen3_coder_zcode_live_1x1.json`.
+Other agents and the 15 native WorkSwarm checks keep their existing behavior.
+
 ## Task and preparation
 
 Each case runs one task with concurrency one. The `smoke_task/` directory
@@ -63,7 +69,10 @@ changes do not invalidate the JiuwenSwarm and pytest dependency installation.
 dependency layers change, without filtering the installed component files.
 Generated `test-results/` artifacts are excluded from the Docker build context.
 
-The default case uses Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 on two L20s.
+The live deployment uses Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 on two L20s.
+Ready ZCode entries set `mock_model: true` and use the synthetic model name
+`dsh-test`. The ready job retains its existing two-L20 queue and hardware marks;
+this change only replaces the ZCode model backend.
 Adjust model paths, executables, serving options, and hardware marks for your machine.
 The 1x1 in a case name means one task and one concurrent task, not GPU count.
 The local suite requires task-num=1 and max-concurrency=1.
@@ -79,14 +88,27 @@ Pytest already running as an ordinary user can run plan-subagent directly.
 
 ## Run
 
-Run all eight cases in one pytest process to reuse the model service:
+Run the ready matrix (scripted model for ZCode) in one pytest process:
 
 ```bash
 pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py \
   --benchmark-run-as-user test-user
 ```
 
-Run one agent/profile from the shared case file:
+Run the two real-model ZCode entries in the nightly lane:
+
+```bash
+pytest -s -v -m "L20 and cards_2 and nightly" tests/e2e/function/agentbench/test_smoke_task.py \
+  --test-config-file tests/e2e/function/agentbench/cases/qwen3_coder_zcode_live_1x1.json \
+  --benchmark-run-as-user test-user
+```
+
+The nightly pipeline selects this case explicitly. It retains the same two
+profiles, local task, model deployment, completion checks, and artifact uploads.
+Scripted model results validate integration behavior and do not measure model
+quality, tool-parser compatibility, or GPU performance.
+
+Run one agent/profile from the shared ready case file:
 
 ```bash
 pytest -s -v tests/e2e/function/agentbench/test_smoke_task.py \
@@ -112,16 +134,22 @@ the default child limits of 1/1. JSON `max-subagents` and
 `max-concurrent-subagents` are passed to BenchKit and validated before vLLM starts.
 
 Each case has its own task workspace, agent instance, Request Proxy, and run
-artifacts. The session fixture holds one VllmServer from
-tests/e2e/helpers/server.py and starts it lazily on the first benchmark entry.
-Entries in one session must share the deployment and bind settings; a mismatch
+artifacts. For live-model entries, the session fixture holds one VllmServer from
+tests/e2e/helpers/server.py and starts it lazily on the first live-model entry.
+Live-model entries in one session must share the deployment and bind settings; a mismatch
 is reported instead of switching services. Teardown closes the process when
 pytest exits. Separate pytest invocations do not share a service; do not
 use pytest-xdist for this suite if only one model instance is desired.
 
-The ready CI pipeline runs all profiles in one functional job and one pytest
+Each scripted ZCode entry gets a separate local HTTP model with fresh request
+state. Responses instruct the CLI to read and repair `addition.py`, execute its
+assertions, and finish. The plan-subagent script additionally requires real
+exploration and approval, and probes forbidden writes. The fixture closes all
+model listeners when the pytest session ends.
+
+The ready CI pipeline runs all ready profiles in one functional job and one pytest
 invocation. It uses the existing l20_2 preset and the shared CI runtime image.
-Before loading vLLM, the same job runs all 15 ready-marked native WorkSwarm checks
+Before the agent smoke cases, the same job runs all 15 ready-marked native WorkSwarm checks
 with a simulated HTTP model in the isolated agent environment:
 
 ```bash

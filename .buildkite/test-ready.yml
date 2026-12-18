@@ -28,7 +28,7 @@ steps:
   - group: ":card_index_dividers: e2e function"
     depends_on: ci-image
     steps:
-      # One pytest process shares vLLM across all agent/profile cases.
+      # ZCode uses scripted model responses while its CLI and tools run for real.
       - label: "agentbench local smoke"
         key: function-agentbench
         mirror_hardwares: l20_2
@@ -62,7 +62,7 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
-          # Reuse the upstream runtime checks with a simulated model before loading vLLM.
+          # Native JiuwenSwarm checks already use a simulated model.
           - |
             mkdir -p test-results/function/agentbench
             AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu and ready" \

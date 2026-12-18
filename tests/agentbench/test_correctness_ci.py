@@ -680,7 +680,7 @@ def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config
 
 @pytest.mark.parametrize(
     ("kind", "services", "expected_consumers"),
-    [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 7), ("cpu", ("agentinfer-cpu",), 3)],
+    [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 8), ("cpu", ("agentinfer-cpu",), 3)],
 )
 def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services, expected_consumers):
     import runpy

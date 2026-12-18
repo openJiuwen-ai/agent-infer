@@ -9,13 +9,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import yaml
 
 from agentinfer.agentbench.benchkit.config import load_config
 from agentinfer.agentbench.benchkit.dataset import load_tasks
 from agentinfer.agentbench.benchkit.workspace import ensure_repo_cache, prepare_workspace
-from tests.e2e.function.agentbench import test_smoke_task as smoke_suite
+from tests.e2e.function.agentbench import conftest as smoke_fixtures, test_smoke_task as smoke_suite
 from tests.e2e.function.agentbench.create_smoke_task import TASK_ID, create_smoke_task
 from tests.e2e.helpers.case_loader import (
     E2EConfig,
@@ -84,6 +85,69 @@ def test_agent_matrix_shares_deployment_and_preserves_each_benchmark() -> None:
     ]
     assert all(case.deploy == cases[0].deploy and case.mark == cases[0].mark for case in cases)
     assert cases[0].deploy.result_root == Path("test-results/function/agentbench")
+
+
+def test_zcode_keeps_real_model_coverage_in_nightly() -> None:
+    ready = json.loads(SMOKE_CASE.read_text(encoding="utf-8"))
+    live_path = SMOKE_CASE.with_name("qwen3_coder_zcode_live_1x1.json")
+    live = json.loads(live_path.read_text(encoding="utf-8"))
+    zcode = [entry for entry in ready["benchmark_params"] if entry["agent-type"] == "zcode"]
+    assert [entry["agent-profile"] for entry in zcode] == ["single", "plan-subagent"]
+    assert all(entry["mock_model"] is True for entry in zcode)
+    assert all("mock_model" not in entry for entry in ready["benchmark_params"] if entry["agent-type"] != "zcode")
+    assert live["mark"]["ci"] == "nightly"
+    assert [entry["agent-profile"] for entry in live["benchmark_params"]] == ["single", "plan-subagent"]
+    assert all(entry["agent-type"] == "zcode" and "mock_model" not in entry for entry in live["benchmark_params"])
+    assert all(entry["model"] == live["server_params"]["model"] for entry in live["benchmark_params"])
+
+
+@pytest.mark.parametrize("index", [6, 7], ids=["single", "plan-subagent"])
+def test_ready_zcode_starts_http_model_without_vllm(monkeypatch, index) -> None:
+    def fail_if_started(self) -> None:
+        pytest.fail("ready ZCode must not start vLLM")
+
+    monkeypatch.setattr(smoke_fixtures.VllmServer, "start", fail_if_started)
+    fixture = smoke_fixtures.agentbench_server.__wrapped__()
+    bind = next(fixture)
+    try:
+        config = bind(E2EConfig.from_case(load_case_file(SMOKE_CASE, benchmark_index=index)))
+        response = httpx.get(f"{config.base_url}/v1/models", trust_env=False)
+        response.raise_for_status()
+        assert response.json()["data"][0]["id"] == config.served_model_name
+        assert config.wait_for_vllm_ready is False
+    finally:
+        fixture.close()
+    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+        httpx.get(f"{config.base_url}/v1/models", trust_env=False, timeout=1)
+
+
+def test_scripted_zcode_returns_tools_and_preserves_smoke_assertions(tmp_path) -> None:
+    fixture = smoke_fixtures.agentbench_server.__wrapped__()
+    bind = next(fixture)
+    body = {
+        "stream": True,
+        "vllm_xargs": {"agentic_context": json.dumps({"program_id": "root", "agent_role": "lead"})},
+    }
+    try:
+        config = bind(E2EConfig.from_case(load_case_file(SMOKE_CASE, benchmark_index=6)))
+        replies = []
+        for _ in range(3):
+            response = httpx.post(f"{config.base_url}/v1/chat/completions", json=body, trust_env=False)
+            response.raise_for_status()
+            assert "data: [DONE]" in response.text
+            chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+            assert any(chunk.get("usage", {}).get("total_tokens", 0) > 0 for chunk in chunks)
+            replies.append(chunks[0]["choices"][0]["delta"]["tool_calls"][0]["function"])
+        assert [reply["name"] for reply in replies] == ["Read", "Write", "Bash"]
+        write = json.loads(replies[1]["arguments"])
+        assert write["file_path"] == "addition.py"
+        source = (SMOKE_CASE.parent.parent / "smoke_task/addition.py").read_text(encoding="utf-8")
+        assert write["content"] == source.replace("return a - b", "return a + b")
+        assert json.loads(replies[2]["arguments"])["command"] == "python3 -B addition.py"
+        (tmp_path / "addition.py").write_text(write["content"], encoding="utf-8")
+        subprocess.run([sys.executable, "-B", "addition.py"], cwd=tmp_path, check=True)
+    finally:
+        fixture.close()
 
 
 def test_team_limits_reach_benchmark_and_are_validated_before_model_start(tmp_path: Path) -> None:

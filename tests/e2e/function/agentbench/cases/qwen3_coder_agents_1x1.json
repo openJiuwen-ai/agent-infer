@@ -6,7 +6,7 @@
     "num_cards": 2,
     "ci": "ready"
   },
-  "description": "Local add() smoke task across four agents and eight profiles, 1 task x 1 concurrency",
+  "description": "Local add() smoke across four agents and eight profiles; ZCode uses a scripted model, 1 task x 1 concurrency",
   "server_params": {
     "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
     "serve_args": {
@@ -120,28 +120,30 @@
       "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "dsh-test",
       "agent-executable": "zcode",
       "agent-profile": "single",
       "task-num": 1,
       "max-concurrency": 1,
       "timeout": 600,
       "agent-type": "zcode",
-      "endpoint": "/v1/chat/completions"
+      "endpoint": "/v1/chat/completions",
+      "mock_model": true
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
       "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "dsh-test",
       "agent-executable": "zcode",
       "agent-profile": "plan-subagent",
       "task-num": 1,
       "max-concurrency": 1,
       "timeout": 600,
       "agent-type": "zcode",
-      "endpoint": "/v1/chat/completions"
+      "endpoint": "/v1/chat/completions",
+      "mock_model": true
     }
   ]
 }

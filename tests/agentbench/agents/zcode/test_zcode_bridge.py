@@ -17,8 +17,8 @@ from agentinfer.agentbench.agents.zcode.bridge import ZCodeBridge
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
 from agentinfer.agentbench.agents.zcode.runtime import ZCodeRuntime
 from agentinfer.agentbench.benchkit.dataset import Task
-from tests.agentbench.agents.zcode.test_zcode_integration import ZCodeMockServer
 from tests.agentbench.helpers.dsh_mock_server import seed_tasks
+from tests.agentbench.helpers.zcode_mock_server import ZCodeMockServer
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
