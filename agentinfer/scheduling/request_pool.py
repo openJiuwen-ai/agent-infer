@@ -61,6 +61,11 @@ class RequestPool(Generic[RetainedRequestT]):
         )
 
     @property
+    def waiting_count(self) -> int:
+        """Return the number of attempts whose dispatch is still pending."""
+        return len(self._entries) - len(self._recent_admit)
+
+    @property
     def unfinished_count(self) -> int:
         """Return retained attempts not yet transferred to the host."""
         return len(self._entries)

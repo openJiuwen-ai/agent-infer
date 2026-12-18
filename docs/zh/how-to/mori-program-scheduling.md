@@ -30,6 +30,8 @@ vllm serve "$MODEL" --agentinfer --agentinfer-strategy mori \
 | 参数 | 取值和默认值 | 作用 |
 | --- | --- | --- |
 | `interval_seconds` | 有限正数，默认 `5` | Program 周期调度的间隔，单位为秒。兼容旧键 `scheduler_interval`，同时指定时两值须一致。 |
+| `policy` | 默认 `safe`，可选 `mori` | 选择压力缓解或原 MORI 策略。 |
+| `aging_threshold_s` | 默认 `null`，可选有限非负秒数 | 在 safe 策略下启用账龄预约。 |
 | `max_prefill_tokens` | 正整数，默认 `16384` | MORI 选批的 prefill 预算，仍受 vLLM 单步总预算约束。 |
 | `sglang_text_chat` | 布尔值，默认 `false` | 使用与 SGLang 兼容的文本模板。 |
 | `sglang_unseeded_chat` | 布尔值，默认 `false` | 使用兼容模板并忽略请求 seed。两种模板模式均开启时，以此模式为准。 |
@@ -77,7 +79,11 @@ MORI 只在缺省时补默认值。显式配置与 MORI 的要求冲突时，服
 | Program 结束 | 客户端显式请求 `/programs/release`，Router 清理队列及 KV 状态。 | 同一 HTTP 接口通过 `Release` 进入 Core。API 断开时用 `Cancel` 清理该请求的准入等待。 |
 | 周期调度 | Router 自己计时，读取后端容量后执行五个阶段。 | Core 内的 MORI 计时器投递本地唤醒，Core 读取有效容量并执行同一顺序。 |
 
-API 把 Program ID、原始字符数、前缀组、Chat 标识和采样子请求数随原生 ADD 交给 Bridge。
+API 统计上下文字符数时排除请求体和 `extra_body` 中的输出长度限制。MORI 按已知 token 核算 KV，
+保留每个活跃 Program 的 100 token 固定余量。批次调度只用输出上限判断异步末步是否已发出，避免重复调度。
+vLLM 继续执行请求指定的生成限制。
+
+API 把 Program ID、上下文字符数、前缀组、Chat 标识和采样子请求数随原生 ADD 交给 Bridge。
 首个 ADD 还记录 API 在本进程内测得的准备时长。策略用它修正 Program 的活跃与空闲时长，
 排队 Program 从实际唤醒开始计 reasoning，各原生队列继续使用自己的时间戳。
 每次 HTTP Chat 的首个原生 ADD 触发一次准入检查，策略根据该 Program 的状态判断能否放行。
@@ -115,3 +121,21 @@ adapter 应允许按同一 Program 代次重放操作。
 再读 `extra_body.program_id`，跳过 null 和空白值。Chat 缺省使用 `default`；
 释放必须显式给出 ID，包括释放默认 Program 时的 `{"program_id":"default"}`。
 同代 Program 有并发请求时，最后一个请求完成后才转为 ACTING。
+
+## 压力缓解与账龄预约
+
+启动命令继续使用 `--agentinfer-strategy mori`。Program 策略默认启用
+`safe`，账龄预约默认关闭，等价配置如下。
+
+```json
+{"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
+```
+
+把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。MORI 复查仍在排队的
+holder 时，如果 Program 已退出 `REASONING`，或首步安全需求超过后端 HBM 总容量，
+就会撤销预约。派发后，仍活跃且处于 `REASONING` 的 holder 会保留预约，直到原生
+调度器提交首个计算步，等待 KV 加载期间也保留。设置 `"policy":"mori"` 可切回原 MORI 策略。
+
+`safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
+如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。
+放置成功后才派发请求，成功释放 Program 后立即再做一次调度检查。
