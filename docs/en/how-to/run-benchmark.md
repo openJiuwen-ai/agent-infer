@@ -513,6 +513,12 @@ and AgentInfer in the agent environment.
 The executable remains `jiuwenswarm`. The aliases `code.normal` and `code.team` normalize to
 `agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
 
+Both profiles run unattended in normal code mode. AgentBench hides `switch_mode`, `enter_plan_mode` and
+`exit_plan_mode` from the model. If the leader, a teammate or a subagent still requests one of these tools,
+it receives a tool error and can continue in the original mode. No approval is granted automatically.
+A real `chat.ask_user_question` or `plan.approval_required` event still fails the task with
+`confirmation_hang`, even if the agent has already produced a patch.
+
 Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
 N counts cumulative successful child launches across the entire task, including teammates and descendants,
 excluding the main agent/leader. Closing a child does not refund a launch; resuming an instance does not count again.

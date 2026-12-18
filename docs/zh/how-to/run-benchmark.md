@@ -282,6 +282,12 @@ JiuwenSwarm 需要 Linux 和 `bwrap`。运行环境安装 `workswarm==0.2.8`（�
 并在该环境安装 AgentInfer；入口命令仍为 `jiuwenswarm`。主 Agent、团队成员和后代统一使用本次配置的模型。
 `code.normal`、`code.team` 分别归一为 `agent.code.normal`、`team.code.normal`。
 
+两个模式都以无人值守方式运行，执行期间保持普通代码模式。AgentBench 对模型隐藏
+`switch_mode`、`enter_plan_mode` 和 `exit_plan_mode`。主 Agent、团队 Leader、队员或子 Agent
+如果仍尝试调用这些工具，会收到工具错误，可以继续在原模式下完成任务。AgentBench 不会自动批准请求。
+如果运行时实际发出 `chat.ask_user_question` 或 `plan.approval_required` 事件，
+即使已经生成补丁，任务仍会以 `confirmation_hang` 失败。
+
 两个模式均支持 `--max-subagents N --max-concurrent-subagents C`（默认 1/1，要求 C ≤ N）。
 N 统计整个任务累计成功启动的子执行实例，包含团队成员和后代，不包含主 Agent/Leader；
 关闭实例不返还累计额度，同一实例恢复不重复计数。C 限制同时执行模型或实际工具工作的子执行实体，
