@@ -53,7 +53,7 @@ pytest -s -v tests/e2e/perf/run_benchmark.py \
 | `serve_env` | vLLM serve subprocess environment variables |
 | `server_params` | Model path, middleware, and `vllm serve` CLI flags |
 | `benchmark_params` | BenchKit `run` workload and dataset prepare settings |
-| `benchmark_params.benchmark-run-as-user` | E2E-only. For `plan-subagent`, wrap bench with `sudo -u USER` when pytest runs as root; ignored for `single` |
+| `benchmark_params.benchmark-run-as-user` | E2E-only. For `plan-subagent` or Claude `single`, run bench as USER when pytest runs as root |
 
 ## Usage
 

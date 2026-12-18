@@ -74,7 +74,7 @@ bench subprocesses. Create the account first. Single and both JiuwenSwarm profil
 use the invoking user. Agent executables must be accessible to that account.
 The user is selected only by the command, not by JSON. A root-launched
 plan-subagent case fails before model startup if this option is missing or
-names root; single and both JiuwenSwarm profiles use the invoking user without this option.
+names root. Claude `single` also uses the selected account for its nested Bash sandbox.
 Pytest already running as an ordinary user can run plan-subagent directly.
 
 ## Run

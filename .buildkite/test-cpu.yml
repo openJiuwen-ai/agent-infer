@@ -9,7 +9,12 @@ steps:
         key: unit-tests
         if: build.pull_request.labels includes "ready"
         commands:
-          - pytest tests -sv -m "cpu and ready"
+          # The function-agentbench job runs the real CLIs with user namespaces.
+          - >-
+            pytest tests -sv -m "cpu and ready"
+            --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py
+            --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
+            --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py
         timeout_in_minutes: 20
         mirror_hardwares: cpu_small
       - label: "Terminal-Bench adapters"
@@ -52,6 +57,9 @@ steps:
         report=test-results/nightly-ut/coverage.xml
         test_status=0
         pytest tests -v -m "cpu and ready" --ignore=tests/e2e \
+          --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py \
+          --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py \
+          --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py \
           --cov=agentinfer --cov-report=term-missing:skip-covered --cov-report="xml:$$report" || test_status=$$?
         compression_status=0
         gzip -f "$$report" || compression_status=$$?
