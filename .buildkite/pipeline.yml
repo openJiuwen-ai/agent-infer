@@ -11,7 +11,7 @@
 # The second one is on by default, and it drops the label event when that
 # commit was already built.
 env:
-  # Route GitHub fetches inside CI images through the public proxy.
+  # Task-source downloads try GitHub directly before using this fallback.
   GITHUB_GIT_BASE_URL: "https://gh-proxy.com/https://github.com/"
 
 steps:

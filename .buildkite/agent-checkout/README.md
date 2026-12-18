@@ -48,8 +48,10 @@ To disable proxy fallback, set `AGENTINFER_CHECKOUT_PROXY_FALLBACK=0` in the
 host's bootstrap environment. The job then makes two direct attempts. For
 example, set the agent's `bootstrap-script` to
 `env AGENTINFER_CHECKOUT_PROXY_FALLBACK=0 /opt/agentinfer/agent-checkout/bootstrap`.
-This setting controls the agent checkout. Git requests inside the CI image
-use the image's own Git configuration.
+This setting controls the agent checkout. Task-source downloads inside the CI
+image independently use `GITHUB_GIT_BASE_URL`: two direct HTTP/1.1 attempts,
+then two mirror attempts after network failures, with a 60-second limit per fetch.
+HTTP 429 uses increasing retry waits within the same attempt budget.
 
 After deployment, the first clone or fetch should log
 `[checkout] GitHub (direct)`. If direct Git networking fails twice, the

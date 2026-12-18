@@ -42,9 +42,12 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
-Buildkite CI 镜像通过 `https://gh-proxy.com/https://github.com/` 访问 GitHub Git 仓库，
-由 `.buildkite/pipeline.yml` 中的 `GITHUB_GIT_BASE_URL` 配置。宿主机 checkout 兜底也使用同一代理；
-更新宿主机时需要安装[检出策略](../../../.buildkite/agent-checkout/README.md)。
+题目源码缺失提交时，公共下载函数先直连 GitHub 两次，网络失败后再通过配置的代理尝试两次。
+两条线路都使用 HTTP/1.1，单次 fetch 最多 60 秒。Buildkite 设置
+`GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` 作为兜底，镜像不再写入全局 GitHub 地址重写规则。
+未配置代理时只尝试直连两次。HTTP 429 在剩余尝试次数内依次等待 20、40、80 秒，并增加最多 5 秒随机抖动；
+其他网络失败等待 5 秒。等待过程响应取消，并遵守调用方的整体截止时间。
+宿主机 checkout 兜底也使用同一代理；更新宿主机时需要安装[检出策略](../../../.buildkite/agent-checkout/README.md)。
 
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 

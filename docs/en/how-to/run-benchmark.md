@@ -44,9 +44,14 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
-Buildkite CI images route GitHub Git requests through `https://gh-proxy.com/https://github.com/`,
-configured by `GITHUB_GIT_BASE_URL` in `.buildkite/pipeline.yml`. Host checkout fallback uses the same proxy;
-install the [checkout policy](../../../.buildkite/agent-checkout/README.md) on the agents to update it.
+For missing task-source commits, the shared downloader tries GitHub directly twice, then tries the configured
+mirror twice after network failures. Both routes use HTTP/1.1 with a 60-second timeout per fetch.
+Buildkite sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as the fallback; the image
+does not install a global GitHub URL rewrite. An unset mirror selects two direct attempts only.
+HTTP 429 retries wait 20, 40, then 80 seconds plus up to five seconds of random jitter within that attempt budget;
+other transport failures wait five seconds. Waiting respects cancellation and the caller's deadline.
+Host checkout fallback uses the same proxy; install the
+[checkout policy](../../../.buildkite/agent-checkout/README.md) on the agents to update it.
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 

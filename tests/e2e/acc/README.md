@@ -154,16 +154,20 @@ The GPU image is removed only after both selected GPU pipelines and their upload
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
-Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation retries
-transient Git fetch connection failures up to three attempts, with five seconds between attempts and
-the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.
+Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
+two direct GitHub attempts and, when configured, two mirror attempts after network failures.
+Each fetch has a 60-second timeout. HTTP 429 waits 20, 40, then 80 seconds plus up to five seconds of
+random jitter within that attempt budget; other transport failures wait five seconds.
+Waiting respects cancellation and the original preparation deadline. This applies to all agents,
+including Jiuwen running directly as root.
 Authentication, ownership, missing-commit and other errors fail immediately.
-The bootstrap sets `GITHUB_GIT_BASE_URL=https://ghfast.top/https://github.com/` for Git fetches inside the CI image.
-Compose forwards this optional build argument, and the image installs a system-level Git URL rewrite for both
-root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the configured base followed by
-`astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
-for your own mirror. The setting is applied after the agent dependency layers, so those layers
-remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
+The bootstrap sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as a fallback for task sources.
+Compose forwards this optional build argument, and the image retains it as an environment variable
+without a global GitHub URL rewrite. After both direct attempts fail, the downloader uses
+`https://gh-proxy.com/https://github.com/astropy/astropy.git` for the same task commit.
+Outside Buildkite, leave the argument unset to use GitHub directly, or configure your own mirror before building.
+The setting is applied after the agent dependency layers, so those layers remain cached.
+It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
 See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
 The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
 minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90
