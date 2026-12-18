@@ -228,3 +228,7 @@ __marimo__/
 
 # Downloaded Terminal-Bench task packages and generated indexes
 agentinfer/agentbench/data/terminalbench/
+
+# Materialized Workspace-Bench role filesystems and local task inputs
+/agentinfer/agentbench/data/workspacebench/
+/data/workspacebench/

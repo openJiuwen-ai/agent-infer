@@ -64,10 +64,15 @@ successful completion still requires validated session evidence.
 
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
-| `name` | `swebench_verified` | The only currently supported dataset name. |
-| `index_path` | `data/swebench/instances.jsonl` | SWE-bench metadata in JSONL format. |
+| `name` | `swebench_verified` | `swebench_verified`, `terminalbench`, `workspacebench`, or `smoke`. |
+| `index_path` | `data/swebench/instances.jsonl` | Task metadata in JSONL format. |
+| `output_dir` | `agentinfer/agentbench/data/workspacebench/` for Workspace-Bench | Workspace-Bench data directory used by `prepare` and `run`. Supplies `instances.jsonl`, `task-lists/all.txt`, and `upstream/`. Existing configs can use `index_path` to locate the directory. |
 | `selection_path` | `data/swebench/task-lists/default.txt` | Ordered task IDs, one per line. |
 | `cache_dir` | `data/swebench/repo-cache` | Shared Git repository cache for tasks. |
+| `workspacebench_python_packages` | `null` | Replaces the default task Python packages with the supplied list of `name==version` pins. |
+
+Workspace-Bench always reads `task-lists/all.txt` beside the dataset index.
+Set `experiment.task_num` to run its first N entries.
 
 ## `agent`
 
@@ -78,8 +83,8 @@ successful completion still requires validated session evidence.
 | `executable` | `claude` | Agent CLI command name or path. |
 | `tmux_startup_seconds` | `2.0` | tmux session startup wait; must be `>= 0`. |
 | `terminal_capture_interval_seconds` | `30` | Terminal evidence capture interval; must be `>= 1`. |
-| `context_window` | `262144` | DSH/ZCode model context capacity; match the actual backend. YAML only. |
-| `max_tokens` | `8192` | DSH/ZCode output capacity; match the actual backend. YAML only. |
+| `context_window` | `262144` | DSH/ZCode context capacity. Set `--context-window` to match the model server. |
+| `max_tokens` | `8192` | DSH/ZCode output token limit. Override with `--max-tokens`. |
 | `max_subagents` | `1` | ZCode plan-subagent counts accepted child launches, including failed launches. JiuwenSwarm counts successful child launches per task, including teammates and descendants. |
 | `max_concurrent_subagents` | `1` | Concurrent child limit for ZCode plan-subagent and JiuwenSwarm. JiuwenSwarm counts children executing model or tool work. Must not exceed `max_subagents`. |
 
@@ -112,7 +117,9 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## Path Resolution
 
-YAML `result_dir`, dataset paths, and an `agent.executable` containing directories resolve relative to the YAML file.
+Workspace-Bench resolves relative YAML `dataset.output_dir` paths from the AgentInfer repository root.
+Outside a checkout, the default directory uses the installed package and custom paths use the current working directory.
+Other dataset paths, `result_dir`, and an `agent.executable` containing directories resolve relative to the YAML file.
 A bare executable name is found through `PATH`. Paths supplied as CLI overrides resolve from the invocation directory.
 
 See [Benchmark CLI](benchmark-cli.md) for override fields and flag names.

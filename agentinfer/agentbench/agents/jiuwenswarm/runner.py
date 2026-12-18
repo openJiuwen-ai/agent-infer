@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Run one SWE-bench task through the JiuwenSwarm JSONL CLI."""
+"""Run one benchmark task through the JiuwenSwarm JSONL CLI."""
 
 import asyncio
 import json
@@ -57,7 +57,7 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         started_at=datetime.now(timezone.utc).isoformat(),
     )
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
-    prompt = profile.build_prompt(request.task)
+    prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
     await asyncio.to_thread((request.artifact_dir / "prompt.txt").write_text, prompt, encoding="utf-8")
     instance = JiuwenInstance(
         executable=request.executable,
@@ -70,6 +70,7 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         profile_name=profile.name,
         max_subagents=request.max_subagents,
         max_concurrent_subagents=request.max_concurrent_subagents,
+        sandbox_python=request.sandbox_python,
     )
     process: asyncio.subprocess.Process | None = None
     cancellation: asyncio.CancelledError | None = None
@@ -143,27 +144,28 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
 
     if cancellation is not None:
         raise cancellation
-    try:
-        if request.patch_flush_seconds:
-            await asyncio.sleep(request.patch_flush_seconds)
-        patch = await asyncio.to_thread(export_patch, request.workspace)
-        if patch:
+    if request.collect_patch:
+        try:
+            if request.patch_flush_seconds:
+                await asyncio.sleep(request.patch_flush_seconds)
+            patch = await asyncio.to_thread(export_patch, request.workspace)
+            if patch:
+                await asyncio.to_thread(
+                    (request.artifact_dir / "model.patch").write_text,
+                    patch,
+                    encoding="utf-8",
+                )
+                result.has_patch = True
+                result.patch_bytes = len(patch.encode("utf-8"))
+        except Exception:
             await asyncio.to_thread(
-                (request.artifact_dir / "model.patch").write_text,
-                patch,
+                (request.artifact_dir / "jiuwenswarm-patch-error.log").write_text,
+                traceback.format_exc(),
                 encoding="utf-8",
             )
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode("utf-8"))
-    except Exception:
-        await asyncio.to_thread(
-            (request.artifact_dir / "jiuwenswarm-patch-error.log").write_text,
-            traceback.format_exc(),
-            encoding="utf-8",
-        )
-        if result.outcome is AgentRunOutcome.COMPLETED:
-            result.outcome = AgentRunOutcome.FAILED
-            result.termination_reason = TerminationReason.HARNESS_ERROR
+            if result.outcome is AgentRunOutcome.COMPLETED:
+                result.outcome = AgentRunOutcome.FAILED
+                result.termination_reason = TerminationReason.HARNESS_ERROR
     result.finished_at = datetime.now(timezone.utc).isoformat()
     result.duration_seconds = time.monotonic() - started_clock
     return result

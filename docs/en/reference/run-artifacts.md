@@ -47,6 +47,13 @@ fails to execute, the error includes the expected version, executable path, and 
 `compare` reads only finalized, compatible summaries. It rejects incomplete, incorrectly paired, or incompatible
 baseline and candidate summaries.
 
+## Workspace-Bench
+
+`workspacebench.json` records the selected tasks, source revisions and execution environment.
+Each `tasks/<instance_id>/` holds `worker.log` and `official/<id>/` with the collected `output/`, `agent.json`
+and native `raw/` trace when available. Each evaluation writes `correctness.json` in its output directory
+(default `evaluations/<id>/`), plus `<instance_id>/rubrics_judge--<model_name>.json` for scored tasks.
+
 ## `evidence/`
 
 | File | Content |
