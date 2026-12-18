@@ -34,10 +34,10 @@ def test_checkout_switches_routes_and_stops_at_four_network_attempts(tmp_path, m
     assert [command[2] for command in calls] == [
         f"url.{_REPO}.insteadOf={_REPO}",
         f"url.{_REPO}.insteadOf={_REPO}",
-        f"url.https://ghfast.top/{_REPO}.insteadOf={_REPO}",
-        f"url.https://ghfast.top/{_REPO}.insteadOf={_REPO}",
+        f"url.https://gh-proxy.com/{_REPO}.insteadOf={_REPO}",
+        f"url.https://gh-proxy.com/{_REPO}.insteadOf={_REPO}",
     ]
-    assert all("http.https://ghfast.top/.version=HTTP/1.1" in command for command in calls[2:])
+    assert all("http.https://gh-proxy.com/.version=HTTP/1.1" in command for command in calls[2:])
     assert all(command[-len(args) :] == args for command in calls)
     assert capsys.readouterr().err.count(_NETWORK_ERROR) == 4
 
@@ -48,7 +48,7 @@ def test_checkout_keeps_the_proxy_after_a_successful_clone(tmp_path, monkeypatch
     state.write_text("2", encoding="ascii")
 
     def succeed(command, **kwargs):
-        assert "http.https://ghfast.top/.version=HTTP/1.1" in command
+        assert "http.https://gh-proxy.com/.version=HTTP/1.1" in command
         return subprocess.CompletedProcess(command, 0, stderr="")
 
     monkeypatch.setattr(subprocess, "run", succeed)
