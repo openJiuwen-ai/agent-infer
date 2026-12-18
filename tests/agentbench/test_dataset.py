@@ -120,3 +120,37 @@ def test_prepare_swebench_rejects_non_empty_output_dir(tmp_path: Path) -> None:
 
     with pytest.raises(FileExistsError):
         dataset.prepare_dataset("swebench", output_dir)
+
+
+def test_prepare_swebench_reuses_cached_metadata_without_downloading(tmp_path, monkeypatch):
+    row = {"instance_id": "task-a", "repo": "owner/repo", "base_commit": "abc", "problem_statement": "fix it"}
+    monkeypatch.setattr(swebench, "_load_swebench_verified", lambda: [row])
+    output = tmp_path / "swebench"
+    prepared = dataset.prepare_dataset("swebench", output)
+    original = prepared.index_path.read_bytes()
+
+    def no_download():
+        pytest.fail("cached metadata must be reused")
+
+    monkeypatch.setattr(swebench, "_load_swebench_verified", no_download)
+    assert dataset.prepare_dataset("swebench", output) == prepared
+    assert prepared.index_path.read_bytes() == original
+
+
+def test_prepare_swebench_resumes_after_interruption_before_manifest(tmp_path, monkeypatch):
+    row = {"instance_id": "task-a", "repo": "owner/repo", "base_commit": "abc", "problem_statement": "fix it"}
+    monkeypatch.setattr(swebench, "_load_swebench_verified", lambda: [row])
+    output = tmp_path / "swebench"
+    replace = Path.replace
+
+    def interrupt(path, target):
+        if path.name == "default.txt":
+            raise OSError("interrupted metadata publication")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        dataset.prepare_dataset("swebench", output)
+    assert not (output / "manifest.json").exists()
+    monkeypatch.setattr(Path, "replace", replace)
+    assert dataset.prepare_dataset("swebench", output).rows == 1

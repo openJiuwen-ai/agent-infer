@@ -103,3 +103,4 @@ services:
       AGENTINFER_CI_AS_ROOT: "1"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - ${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}:/app/agentinfer/agentbench/data/swebench

@@ -46,6 +46,24 @@ vllm bench serve --agentinfer prepare swebench \
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+Preparing the same directory again reuses a complete SWE-bench Verified export. Preparation
+uses a file lock and publishes the manifest after the index and selection, allowing interrupted
+exports to be retried. Repository caches reuse each task's `base_commit`, and each run exports
+a separate workspace for agent edits. Cache writes are locked and fetched commits retain Git refs.
+Missing commits use two direct GitHub attempts over HTTP/1.1, followed by two mirror attempts
+when `GITHUB_GIT_BASE_URL` is set to an HTTPS GitHub replacement base URL. Each attempt has a
+60-second timeout and also respects the caller's deadline.
+Transport failures wait five seconds before retrying. HTTP 429 responses use increasing waits of
+20, 40, and 80 seconds, each with up to five seconds of random jitter, within the same attempt budget.
+Backoff stops on cancellation or when it cannot fit within the caller's deadline.
+Buildkite configures `https://gh-proxy.com/https://github.com/` as the fallback; task sources still
+try direct GitHub first. Outside CI, an unset mirror selects direct GitHub access only.
+
+The CI accuracy service persists the dataset directory on the Docker host at
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`. Set this variable before
+running Compose to choose another location. Subsequent builds on that host reuse task inputs
+and source commits while producing fresh workspaces and evaluation results.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0
