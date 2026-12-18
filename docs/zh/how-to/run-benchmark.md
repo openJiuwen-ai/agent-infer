@@ -42,6 +42,10 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+Buildkite CI 镜像通过 `https://gh-proxy.com/https://github.com/` 访问 GitHub Git 仓库，
+由 `.buildkite/pipeline.yml` 中的 `GITHUB_GIT_BASE_URL` 配置。宿主机 checkout 兜底也使用同一代理；
+更新宿主机时需要安装[检出策略](../../../.buildkite/agent-checkout/README.md)。
+
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 
 ## 运行 Terminal-Bench 4.1.0

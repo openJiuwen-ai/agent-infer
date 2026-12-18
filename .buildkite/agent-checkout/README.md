@@ -7,7 +7,7 @@ nightly, and cleanup jobs.
 
 By default, each job starts with two chances to reach GitHub directly. A transient Git
 transport failure or checkout timeout uses one chance. After both direct
-attempts fail, the next two use `ghfast.top` over HTTPS with HTTP/1.1.
+attempts fail, the next two use `gh-proxy.com` over HTTPS with HTTP/1.1.
 This is a third-party proxy. The fallback applies only to the public AgentInfer
 repository. Keep Buildkite's commit verification enabled and verify that the
 checked-out SHA matches the job's requested commit.
@@ -53,5 +53,5 @@ use the image's own Git configuration.
 
 After deployment, the first clone or fetch should log
 `[checkout] GitHub (direct)`. If direct Git networking fails twice, the
-next checkout attempt should log `[checkout] ghfast.top (HTTP/1.1)` when
+next checkout attempt should log `[checkout] gh-proxy.com (HTTP/1.1)` when
 proxy fallback is enabled.

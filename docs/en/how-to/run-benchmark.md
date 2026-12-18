@@ -44,6 +44,10 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+Buildkite CI images route GitHub Git requests through `https://gh-proxy.com/https://github.com/`,
+configured by `GITHUB_GIT_BASE_URL` in `.buildkite/pipeline.yml`. Host checkout fallback uses the same proxy;
+install the [checkout policy](../../../.buildkite/agent-checkout/README.md) on the agents to update it.
+
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
 ## Run Terminal-Bench 4.1.0
