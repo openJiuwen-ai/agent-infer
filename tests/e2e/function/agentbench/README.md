@@ -4,6 +4,10 @@ One entry tests Claude Code, DSH, JiuwenSwarm, and ZCode against a local coding
 task. Functional cases no longer download SWE-bench metadata or GitHub task
 repositories. Performance benchmarks continue to use their existing datasets.
 
+Ready CI runs only the 15 native JiuwenSwarm checks described below, using the
+real runtime and a simulated HTTP model. The eight-agent/profile local-task
+matrix is marked `local` and remains available for manual runs with a real model.
+
 ## Task and preparation
 
 Each case runs one task with concurrency one. The `smoke_task/` directory
@@ -79,10 +83,11 @@ Pytest already running as an ordinary user can run plan-subagent directly.
 
 ## Run
 
-Run all eight cases in one pytest process to reuse the model service:
+Collect all eight manual cases in one pytest process to reuse the model service
+for enabled entries (the temporary skips listed above still apply):
 
 ```bash
-pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py \
+pytest -s -v -m "L20 and cards_2 and local" tests/e2e/function/agentbench/test_smoke_task.py \
   --benchmark-run-as-user test-user
 ```
 
@@ -119,10 +124,9 @@ is reported instead of switching services. Teardown closes the process when
 pytest exits. Separate pytest invocations do not share a service; do not
 use pytest-xdist for this suite if only one model instance is desired.
 
-The ready CI pipeline runs all profiles in one functional job and one pytest
-invocation. It uses the existing l20_2 preset and the shared CI runtime image.
-Before loading vLLM, the same job runs all 15 ready-marked native WorkSwarm checks
-with a simulated HTTP model in the isolated agent environment:
+The ready CI functional job runs all 15 ready-marked native WorkSwarm checks
+with a simulated HTTP model in the isolated agent environment. It uses the
+existing l20_2 preset and shared CI runtime image, without starting vLLM:
 
 ```bash
 mkdir -p test-results/function/agentbench
@@ -152,7 +156,7 @@ upstream `nodejs.org` SHA256 list. npm continues to use its upstream registry.
 The PyPI build argument is declared after the Node installation so changing a
 Python package index does not invalidate apt, Node, or Claude installation layers.
 
-The GPU serve smoke and functional CI jobs load `HF_TOKEN` from Buildkite Secrets
+The GPU serve smoke and accuracy CI jobs load `HF_TOKEN` from Buildkite Secrets
 and pass it into the container by environment variable name. Before running them,
 create a secret named `HF_TOKEN` under Buildkite **Agents > the jobs' cluster >
 Secrets > New Secret**, containing a Hugging Face token with read access, and allow
@@ -183,8 +187,9 @@ each bench run keeps its own evidence and task artifacts. Fixture/cache tests
 can run on CPU. Full real-agent GPU execution has not been run in the Windows
 development environment.
 
-The functional CI step uploads existing diagnostics as Buildkite artifacts for
-successful and failed runs, preserving their paths and run IDs:
+The ready functional CI step uploads native WorkSwarm diagnostics under
+`native-runtime/`, including worker and sandbox audit logs, for successful and
+failed runs. Manual matrix runs retain the following local artifacts:
 
 - Shared `vllm-logs/*.log`, run-level JSON/JSONL/CSV/log files, and `evidence/*.json`.
 - Task results, prompts, launch commands, configuration files, transcripts,

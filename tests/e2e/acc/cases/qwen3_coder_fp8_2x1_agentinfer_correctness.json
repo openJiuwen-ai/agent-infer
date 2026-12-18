@@ -120,7 +120,7 @@
       "mark": {
         "ci": "ready"
       },
-      "task-num": 2,
+      "task-num": 1,
       "max-concurrency": 1,
       "timeout": 3600,
       "with-correctness": true,

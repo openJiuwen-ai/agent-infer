@@ -82,7 +82,8 @@ Compare baseline and AgentInfer results from the same agent and profile.
 
 ## Ready CI
 
-The `ready` pipeline runs only JiuwenSwarm's AgentInfer accuracy case with two tasks.
+The `ready` pipeline runs only JiuwenSwarm's AgentInfer accuracy case with one task and concurrency one.
+Nightly cases retain two tasks.
 Its `agentinfer-accuracy` Compose service reuses the ready functional image and the common `ci` target.
 The image contains all four agent CLIs and an isolated SWE-bench scoring environment at
 `/opt/agentbench/swebench-venv`, configured through `/opt/agentbench/evaluation.yaml`.
