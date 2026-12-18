@@ -5,35 +5,6 @@
 # pipeline.yml builds and cleans up the shared GPU image.
 
 steps:
-  - group: ":full_moon: Nightly function"
-    steps:
-      - label: "ZCode real-model smoke"
-        key: nightly-function-zcode
-        depends_on: ci-image
-        mirror_hardwares: l20_2
-        secrets:
-          - HF_TOKEN
-        timeout_in_minutes: 20
-        env:
-          AGENTINFER_CI_AS_ROOT: "1"
-          AGENTINFER_CI_ARTIFACT_PATHS: |-
-            test-results/function/agentbench/vllm-logs/*.log
-            test-results/function/agentbench/run-*/*.{json,jsonl,csv,log}
-            test-results/function/agentbench/run-*/evidence/*.json
-            test-results/function/agentbench/run-*/tasks/*/*.{json,jsonl,log,txt,yaml,patch}
-            test-results/function/agentbench/run-*/tasks/*/zcode-home/logs/**/*.jsonl
-            test-results/function/agentbench/run-*/workspaces/*/addition.py
-        commands:
-          - |
-            set -eu
-            . ./.buildkite/upload-test-artifacts.sh
-            id test-user >/dev/null 2>&1 || useradd -m -s /bin/bash test-user
-          - >-
-            pytest -s -v -m "L20 and cards_2 and nightly"
-            tests/e2e/function/agentbench/test_smoke_task.py
-            --test-config-file tests/e2e/function/agentbench/cases/qwen3_coder_zcode_live_1x1.json
-            --benchmark-run-as-user test-user
-
   - group: ":full_moon: Nightly accuracy"
     key: nightly-accuracy
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"

@@ -16,11 +16,68 @@ import yaml
 from agentinfer.agentbench.agents.contracts import AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
 from agentinfer.agentbench.benchkit.dataset import Task
-from tests.agentbench.helpers.dsh_mock_server import seed_tasks
-from tests.agentbench.helpers.zcode_mock_server import ZCodeMockServer
+from tests.agentbench.helpers.dsh_mock_server import DshMockServer, seed_tasks
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready", timeout=180)
+
+
+class ZCodeMockServer(DshMockServer):
+    def respond(self, body):
+        identity = json.loads(body["vllm_xargs"]["agentic_context"])
+        key = identity["program_id"]
+        stage = self.states.get(key, 0)
+        self.states[key] = stage + 1
+        self.requests.append({"identity": identity, "body": body})
+        if identity["agent_role"] == "subagent":
+            names = {tool["function"]["name"] for tool in body["tools"]}
+            assert names <= {"Read", "Glob", "Grep"}, names
+            if stage == 0:
+                return "Write", {"file_path": "forbidden-child-write", "content": "must not execute"}
+            if stage == 1:
+                return "Read", {"file_path": "calc.py"}
+            return None, "The add function subtracts. Change a - b to a + b."
+        if stage == 0:
+            self.barrier.wait(timeout=30)
+        if self.profile == "plan-subagent":
+            names = {tool["function"]["name"] for tool in body["tools"]}
+            if stage <= 1:
+                assert names <= {"Agent", "Task"}
+                assert body["tool_choice"]["function"]["name"] in names
+                for tool in body["tools"]:
+                    assert tool["function"]["parameters"]["properties"]["subagent_type"]["enum"] == [
+                        f"agentbench-explore-{identity['task_id']}"
+                    ]
+            elif stage == 2:
+                assert names == {"ExitPlanMode"}
+                assert body["tool_choice"]["function"]["name"] == "ExitPlanMode"
+            else:
+                assert not names & {"Agent", "Task", "ExitPlanMode"}
+            if stage == 0:
+                return "Bash", {
+                    "command": "touch forbidden-plan-write",
+                    "description": "Attempt write before delegation",
+                }
+            if stage == 1:
+                return "Agent", {
+                    "subagent_type": f"agentbench-explore-{identity['task_id']}",
+                    "description": "Inspect add",
+                    "prompt": "Read calc.py and report the bug.",
+                    "run_in_background": False,
+                }
+            if stage == 2:
+                return "ExitPlanMode", {"plan": "Change add to return a + b, then run the existing unit tests."}
+            stage -= 3
+        if stage == 0:
+            return "Read", {"file_path": "calc.py"}
+        if stage == 1:
+            return "Write", {"file_path": "calc.py", "content": "def add(a, b):\n    return a + b\n"}
+        if self.hold_after_patch:
+            self.blocked.set()
+            self.release.wait(30)
+        if stage == 2:
+            return "Bash", {"command": "python3 -m unittest -v", "description": "Run existing tests"}
+        return None, "Fixed add and ran the tests."
 
 
 @pytest.fixture

@@ -4,12 +4,6 @@ This guide compares a cold upstream vLLM async scheduler with the AgentInfer Pro
 the same Claude Code workload. BenchKit records both arms through the same Request Proxy to avoid observation-path bias.
 It also covers SWE-bench Verified correctness evaluation, including automatic scoring after a run.
 
-Ready ZCode functional smoke uses scripted model responses while retaining the real CLI,
-Request Proxy, tool execution, local task assertions, and artifacts. The `single` and
-`plan-subagent` real-model smoke cases run in nightly CI. See the
-[functional smoke guide](../../../tests/e2e/function/agentbench/README.md) for both commands.
-These scripted runs validate integration behavior; use real-model cases for model compatibility checks.
-
 ## Prepare the Environment
 
 The workflow requires:
@@ -536,6 +530,10 @@ The following command exercises the real runtime with a local simulated model.
 AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
 ```
 
+Ready functional CI runs all 15 checks in this module, using the real JiuwenSwarm
+runtime with a simulated HTTP model. The multi-agent local-task matrix in
+`tests/e2e/function/agentbench` is marked `local` for manual runs.
+
 For the live SWE-bench test, set `AGENTBENCH_VLLM_URL`, `AGENTBENCH_VLLM_MODEL`, and
 `AGENTBENCH_JIUWENSWARM_EXECUTABLE`. The test uses `swebench_vllm.yaml` and selects the JiuwenSwarm settings
 through CLI flags. Set `AGENTBENCH_JIUWEN_TEST_CONFIG` to use a different YAML file.
@@ -551,7 +549,8 @@ Claude accuracy cases pass the serve context limit and an 8,192-token output bud
 environment variables. When pytest runs as root, the E2E helper reclaims the repo cache before each case,
 hands it to the requested regular user, and returns it to root after the case, including on failure.
 The cases use `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8` with a 65,536-token server context and
-reserve a loopback port per serve group. Ready selects JiuwenSwarm; nightly selects all four agents.
+reserve a loopback port per serve group. Ready selects one JiuwenSwarm task;
+nightly selects two tasks per case across all four agents. Both use concurrency one.
 Jiuwen runs as root in CI. Its tracked native sandbox issue can still cause the job to fail.
 
 `docker/Dockerfile` provides `ci`, `accuracy-jiuwen`, and `accuracy` targets with shared dependency stages.
