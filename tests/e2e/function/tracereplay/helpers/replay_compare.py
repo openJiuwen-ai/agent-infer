@@ -205,7 +205,7 @@ def compare_replay_stability(
     for stat in ("mean", "p50", "p95", "p99"):
         for section, prefix in (
             ("latency_seconds", "requests.latency_seconds"),
-            ("ttft_seconds", "requests.ttft_seconds"),
+            ("ttft_content_seconds", "requests.ttft_content_seconds"),
         ):
             key = ("requests", section, stat)
             checks.append(

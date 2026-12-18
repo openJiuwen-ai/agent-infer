@@ -31,7 +31,7 @@ from agentinfer.scheduling.identity import (
     parse_agent_identity as parse_canonical_identity,
 )
 
-from .observers import _normalize_usage
+from .observers import FirstOutputTiming, _normalize_usage
 from .request_trace import RequestFact, RequestTraceWriter, TraceHealth
 
 _PROTOCOL_REQUEST_HEADERS = frozenset(
@@ -208,7 +208,7 @@ class RequestProxyServer:
                     )
                     raise
 
-            first: float | None = None
+            timing = FirstOutputTiming(started_clock, time.monotonic)
             usage_parser = _build_usage_observers()[self.endpoint]()
             decoder = _ContentDecoder(content_encoding)
             error: str | None = None
@@ -229,24 +229,25 @@ class RequestProxyServer:
                             started,
                             started_clock,
                             response.status_code,
-                            first,
+                            timing,
                             usage_parser.usage,
                             error,
                         )
                     finally:
                         await self._release()
 
+            def observe(decoded: bytes | None) -> None:
+                if decoded is not None:
+                    legacy = usage_parser.observe(decoded)
+                    timing.observe(legacy, usage_parser.has_any_output)
+
             async def stream() -> AsyncIterator[bytes]:
-                nonlocal first, error
+                nonlocal error
                 try:
                     async for chunk in response.aiter_raw():
-                        observed = decoder.decode(chunk)
-                        if observed is not None and usage_parser.observe(observed) and first is None:
-                            first = time.monotonic() - started_clock
+                        observe(decoder.decode(chunk))
                         yield chunk
-                    observed = decoder.flush()
-                    if observed is not None and usage_parser.observe(observed) and first is None:
-                        first = time.monotonic() - started_clock
+                    observe(decoder.flush())
                 except asyncio.CancelledError:
                     # SDKs can close HTTP immediately after the protocol's final
                     # event. Only cancellation before that event is a failed request.
@@ -275,12 +276,12 @@ class RequestProxyServer:
         started: datetime,
         started_clock: float,
         status_code: int | None,
-        ttft: float | None,
+        timing: FirstOutputTiming | None,
         usage: Mapping[str, object],
         error: str | None,
     ) -> None:
         try:
-            self._submit(identity, request_id, started, started_clock, status_code, ttft, usage, error)
+            self._submit(identity, request_id, started, started_clock, status_code, timing, usage, error)
         except RuntimeError:
             pass
 
@@ -291,7 +292,7 @@ class RequestProxyServer:
         started: datetime,
         started_clock: float,
         status_code: int | None,
-        ttft: float | None,
+        timing: FirstOutputTiming | None,
         usage: Mapping[str, object],
         error: str | None,
     ) -> None:
@@ -308,7 +309,8 @@ class RequestProxyServer:
                 status="success" if status_code is not None and status_code < 400 and error is None else "error",
                 status_code=status_code,
                 latency_seconds=time.monotonic() - started_clock,
-                ttft_seconds=ttft,
+                ttft_content_seconds=timing.ttft_content_seconds if timing else None,
+                ttft_seconds=timing.ttft_seconds if timing else None,
                 input_tokens=_int_or_none(usage.get("input_tokens")),
                 output_tokens=_int_or_none(usage.get("output_tokens")),
                 cache_creation_tokens=_int_or_none(usage.get("cache_creation_input_tokens")),

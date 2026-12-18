@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from agentinfer.agentbench.benchkit.metrics.request import request_tpot
 from agentinfer.agentbench.replay.config import ReplayBenchConfig
 from agentinfer.agentbench.replay.prompt import SyntheticPrompt
 from agentinfer.agentbench.replay.transport import ReplayTransport
@@ -37,7 +38,32 @@ def test_replay_transport_disables_keepalive_reuse(tmp_path: Path) -> None:
     asyncio.run(transport.close())
 
 
-def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("events", "expected_text", "expected_content_ttft"),
+    [
+        ([(0.15, {"content": "hello"})], "hello", 0.15),
+        ([(0.15, {"tool_calls": [{"function": {"name": "search"}}]})], "", None),
+        ([(0.15, {"reasoning": "thinking"})], "", None),
+        ([(0.15, {"reasoning": "thinking"}), (0.40, {"content": "hello"})], "hello", 0.40),
+        ([(0.15, {"reasoning_content": "thinking"}), (0.40, {"content": "hello"})], "thinkinghello", 0.15),
+    ],
+)
+def test_chat_transport_streams_content_usage_and_plan_identity(
+    tmp_path, monkeypatch, events, expected_text, expected_content_ttft
+) -> None:
+    now = 0.0
+    monkeypatch.setattr("agentinfer.agentbench.replay.transport.time", SimpleNamespace(monotonic=lambda: now))
+
+    class TimedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal now
+            yield b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+            for timestamp, delta in events:
+                now = timestamp
+                yield f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode()
+            now = 1.0
+            yield b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\ndata: [DONE]\n\n'
+
     async def send() -> tuple[object, dict[str, object]]:
         config = ReplayBenchConfig.model_validate(
             {
@@ -64,12 +90,7 @@ def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) 
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured.update(json.loads(request.content))
-            stream = (
-                'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
-                'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\n'
-                "data: [DONE]\n\n"
-            )
-            return httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+            return httpx.Response(200, stream=TimedStream(), headers={"content-type": "text/event-stream"})
 
         transport.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         task = SimpleNamespace(runtime_session_id="session")
@@ -96,7 +117,11 @@ def test_chat_transport_streams_content_usage_and_plan_identity(tmp_path: Path) 
     result, body = asyncio.run(send())
     facts = load_request_facts(tmp_path / "requests.jsonl")
 
-    assert result.assistant_content == "hello"
+    assert result.success
+    assert result.assistant_content == expected_text
+    assert facts[0].ttft_seconds == 0.15
+    assert facts[0].ttft_content_seconds == expected_content_ttft
+    assert request_tpot(facts[0]) == (pytest.approx(0.425), None)
     assert body["min_tokens"] == body["max_tokens"] == 3
     assert body["seed"] == 7
     assert body["chat_template_kwargs"] == {"enable_thinking": False, "clear_thinking": True}
@@ -287,7 +312,7 @@ def test_token_continuations_require_actual_output_ids(tmp_path: Path, trace_typ
         def respond(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/v1/completions"
             assert json.loads(request.content)["return_token_ids"] is True
-            choice = {"text": "answer"}
+            choice = {"text": ""}
             if output_ids is not None:
                 choice["token_ids"] = output_ids
             event = {"choices": [choice], "usage": {"prompt_tokens": 12, "completion_tokens": 2}}
@@ -317,6 +342,9 @@ def test_token_continuations_require_actual_output_ids(tmp_path: Path, trace_typ
 
     result = asyncio.run(send())
     assert result.success is (output_ids == [90, 91])
+    (fact,) = load_request_facts(tmp_path / "requests.jsonl")
+    assert (fact.ttft_seconds is not None) == bool(output_ids)
+    assert fact.ttft_content_seconds == fact.ttft_seconds
     if result.success:
         assert result.assistant_token_ids == (90, 91)
     else:
