@@ -128,9 +128,12 @@ policy is `safe`, with no age reservation. The following JSON shows the defaults
 ```
 
 Set `aging_threshold_s` to a finite non-negative number of seconds to enable
-the original age reservation. The reservation stays with a Program until the
-native scheduler commits its first compute step. Use `"policy":"mori"` to
-select the original MORI policy.
+the original age reservation. When MORI rechecks a queued holder, it drops the
+reservation if the Program has left `REASONING` or its first-step safety demand
+exceeds total backend HBM capacity. A dispatched holder that remains active and
+in `REASONING` keeps its reservation until the native scheduler commits its
+first compute step, including while a KV load is pending. Use `"policy":"mori"`
+to select the original MORI policy.
 
 Safe MORI tries regular admission first, then can make an eligible ACTING
 Program yield its HBM reservation. If ready work remains and zero active

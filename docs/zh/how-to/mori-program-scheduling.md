@@ -131,8 +131,10 @@ adapter 应允许按同一 Program 代次重放操作。
 {"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
 ```
 
-把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。预约保留到原生
-调度器提交首个计算步。设置 `"policy":"mori"` 可切回原 MORI 策略。
+把 `aging_threshold_s` 设为有限非负秒数可开启原版账龄预约。MORI 复查仍在排队的
+holder 时，如果 Program 已退出 `REASONING`，或首步安全需求超过后端 HBM 总容量，
+就会撤销预约。派发后，仍活跃且处于 `REASONING` 的 holder 会保留预约，直到原生
+调度器提交首个计算步，等待 KV 加载期间也保留。设置 `"policy":"mori"` 可切回原 MORI 策略。
 
 `safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
 如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。

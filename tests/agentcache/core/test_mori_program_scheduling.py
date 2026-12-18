@@ -905,6 +905,46 @@ def test_safe_reselects_aging_holder_after_capacity_shrinks(clock):
     assert len(next_waiter) == 1 and state.holder_dispatched
 
 
+def test_safe_aging_skips_idle_displacement_for_a_waiter_that_cannot_fit(clock):
+    host = ReliefHost(1000, 300)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    clock.now = 2.0
+    assert submit(control, "idle", "idle", 1500)
+    control.finish("idle", 300, 300, 0)
+    # The waiter's 1000 context tokens plus the 100-token buffer exceed total HBM.
+    waiting = submit(control, "big", "big", 5000)
+    assert not waiting
+
+    clock.now = 40.0
+    control.tick()
+
+    idle = control.runtime.registry.current_ref("idle")
+    state = control.runtime.strategy_factors.global_factors
+    assert idle in state.active
+    assert ("idle", "async") not in host.operations
+    assert not waiting and state.drain_holder is None
+
+
+def test_safe_aging_keeps_warm_program_parked_if_first_step_cannot_fit(clock):
+    host = ReliefHost(1000, 300, first_step=1100)
+    control = MoriProgramAdmissionController(host, MoriConfig(policy="safe", aging_threshold_s=30))
+    assert submit(control, "first", "returning", 1500)
+    control.finish("first", 200, 300, 0)
+    warm = control.runtime.registry.current_ref("returning")
+    transition = TransitionRequest(TransitionKind.PAUSE, warm, "test", placement=ProgramPlacement.ASYNC)
+    assert control.runtime.transition_controller().apply_atomic((transition,))
+    # This Chat's ordinary admission charge fits, but its native first step does not.
+    returning = submit(control, "waiting", "returning", 1500)
+    assert not returning
+
+    clock.now = 40.0
+    control.tick()
+
+    state = control.runtime.strategy_factors.global_factors
+    assert warm in state.warm and warm not in state.active
+    assert not returning
+
+
 def test_rejected_completion_revokes_credit_before_repairing_hbm(clock, monkeypatch):
     host, control, waiting = _controller_with_drain_marks(clock)
     state = control.runtime.strategy_factors.global_factors
