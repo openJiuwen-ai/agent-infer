@@ -156,11 +156,13 @@ The CPU agent builds the same `ci` target on its own Docker daemon with a separa
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
 Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
 two direct GitHub attempts and, when configured, two mirror attempts after network failures.
-Each fetch has a 60-second timeout. HTTP 429 waits 20, 40, then 80 seconds plus up to five seconds of
-random jitter within that attempt budget; other transport failures wait five seconds.
+Each fetch has a 60-second timeout. HTTP 429 and explicit rate-limit or abuse-detection responses
+(including secondary-limit HTTP 403) wait 20, 40, then 80 seconds plus up to five seconds of random jitter
+within that attempt budget. HTTP 408, HTTP 5xx, and other transport failures wait five seconds.
 Waiting respects cancellation and the original preparation deadline. This applies to all agents,
 including Jiuwen running directly as root.
-Authentication, ownership, missing-commit and other errors fail immediately.
+Ordinary HTTP 403, authentication, ownership, missing-commit and other errors fail immediately.
+The E2E sudo wrapper explicitly forwards `GITHUB_GIT_BASE_URL` to benchmark subprocesses.
 The bootstrap sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as a fallback for task sources.
 Compose forwards this optional build argument, and the image retains it as an environment variable
 without a global GitHub URL rewrite. After both direct attempts fail, the downloader uses

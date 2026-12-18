@@ -25,8 +25,21 @@ from .dataset import Task
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 _OUTPUT_SNIPPET_CHARS = 1000
 _GIT_RATE_LIMIT = re.compile(
-    r"\b(?:HTTP(?:/[\d.]+)?[: ]+429|(?:returned error|status)[: ]+429|429\s+Too Many Requests)\b",
+    r"\b(?:HTTP(?:/[\d.]+)?[: ]+429|(?:returned error|status)[: ]+429|429\s+Too Many Requests"
+    r"|(?:secondary\s+)?rate\s+limit(?:ed|ing)?|abuse\s+detection)\b",
     flags=re.IGNORECASE,
+)
+_TRANSIENT_GIT_HTTP_ERROR = re.compile(
+    r"\b(?:HTTP(?:/[\d.]+)?|(?:returned )?error|status)[: ]+(?:408|5\d\d)\b",
+    flags=re.IGNORECASE,
+)
+_PERMANENT_GIT_ERRORS = (
+    "authentication failed",
+    "permission denied",
+    "repository not found",
+    "detected dubious ownership",
+    "not our ref",
+    "couldn't find remote ref",
 )
 _TRANSIENT_GIT_ERRORS = (
     "http/2 stream",
@@ -291,11 +304,17 @@ def _fetch_repo_cache(task: Task, cache_dir: Path, owner: WorkspaceProcessOwner 
             )
             return
         except (RuntimeError, TimeoutError) as exc:
-            rate_limited = bool(_GIT_RATE_LIMIT.search(str(exc)))
-            if attempt == len(remotes) or (
-                not isinstance(exc, TimeoutError)
-                and not rate_limited
-                and not any(error in str(exc).lower() for error in _TRANSIENT_GIT_ERRORS)
+            message = str(exc).lower()
+            rate_limited = bool(_GIT_RATE_LIMIT.search(message))
+            if (
+                attempt == len(remotes)
+                or any(error in message for error in _PERMANENT_GIT_ERRORS)
+                or (
+                    not isinstance(exc, TimeoutError)
+                    and not rate_limited
+                    and not _TRANSIENT_GIT_HTTP_ERROR.search(message)
+                    and not any(error in message for error in _TRANSIENT_GIT_ERRORS)
+                )
             ):
                 logger.warning(
                     "Repo-cache fetch %s failed (attempt %s/%s), stopping: %s", remote, attempt, len(remotes), exc
