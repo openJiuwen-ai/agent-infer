@@ -106,6 +106,22 @@ class RequestProxyLifecycle:
                 await asyncio.sleep(0.05)
         raise RuntimeError(f"request proxy did not become ready within {timeout_seconds}s")
 
+    async def _trace_control(self, action: str) -> TraceHealth:
+        if self.handle is None:
+            raise RuntimeError("proxy has not started")
+        async with httpx.AsyncClient(timeout=self.config.shutdown_timeout_seconds, trust_env=False) as client:
+            response = await client.post(
+                f"{self.handle.base_url}/{action}", headers={"authorization": f"Bearer {self.token}"}
+            )
+            response.raise_for_status()
+            return _TRACE_HEALTH_ADAPTER.validate_python(response.json())
+
+    async def flush_trace(self) -> None:
+        """Wait for submitted facts to reach disk while in-flight requests continue."""
+        health = await self._trace_control("flush")
+        if health.writer_error is not None:
+            raise RuntimeError(f"Request trace flush failed: {health.writer_error}")
+
     async def close(self) -> RequestProxyCloseResult:
         async with self._close_lock:
             if self._close_result is not None:
@@ -115,12 +131,7 @@ class RequestProxyLifecycle:
                 return self._close_result
             trace_health = None
             try:
-                async with httpx.AsyncClient(timeout=self.config.shutdown_timeout_seconds, trust_env=False) as client:
-                    response = await client.post(
-                        f"{self.handle.base_url}/shutdown", headers={"authorization": f"Bearer {self.token}"}
-                    )
-                    response.raise_for_status()
-                    trace_health = _TRACE_HEALTH_ADAPTER.validate_python(response.json())
+                trace_health = await self._trace_control("shutdown")
                 exit_result = await self.process.wait(self.config.shutdown_timeout_seconds)
                 if exit_result.return_code != 0:
                     self._close_result = RequestProxyCloseResult(

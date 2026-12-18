@@ -47,6 +47,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--with-correctness` | 默认关闭 | 启用对应数据集的官方评分 |
 | `--evaluation-config PATH` | 文件路径，可选 | SWE-bench 评测配置，需同时指定 `--with-correctness` |
 | `--task-num INT` | `>= 1` | `experiment.task_num` |
+| `--measure-first-tasks K` | `1 ≤ K ≤ 候选任务数` | 按取得执行槽位的顺序选前 K 个任务，包含工作区准备阶段。对应 `experiment.measure_first_tasks`。 |
 | `--result-dir PATH` | 目录路径 | `experiment.result_dir` |
 | `--max-concurrency INT` | `>= 1` | `experiment.max_concurrency` |
 | `--timeout INT` | 秒，`>= 1` | `experiment.task_timeout_seconds` |

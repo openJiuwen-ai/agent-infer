@@ -116,6 +116,7 @@ class RequestProxyServer:
         self._close_health: TraceHealth | None = None
         self.app = FastAPI()
         self.app.add_api_route("/health", self.handle_health, methods=["GET"])
+        self.app.add_api_route("/flush", self.handle_flush, methods=["POST"])
         self.app.add_api_route(self.endpoint, self.handle_model_request, methods=["POST"])
         self.app.add_api_route("/shutdown", self.handle_shutdown, methods=["POST"])
 
@@ -318,9 +319,16 @@ class RequestProxyServer:
             )
         )
 
-    async def handle_shutdown(self, request: Request) -> TraceHealth:
+    def _authorize_control(self, request: Request) -> None:
         if request.headers.get("authorization") != f"Bearer {self.shutdown_token}":
             raise HTTPException(403, "invalid shutdown token")
+
+    async def handle_flush(self, request: Request) -> TraceHealth:
+        self._authorize_control(request)
+        return await self.writer.drain()
+
+    async def handle_shutdown(self, request: Request) -> TraceHealth:
+        self._authorize_control(request)
         health = await self.close()
         if self.shutdown_callback:
             self.shutdown_callback()
