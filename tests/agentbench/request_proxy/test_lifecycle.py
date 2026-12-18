@@ -181,12 +181,15 @@ def test_lifecycle_start_readiness_authenticated_shutdown_join_and_idempotent_cl
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def run():
-        lifecycle = RequestProxyLifecycle(RequestProxyConfig(), "http://upstream", "run", tmp_path, "/v1/messages")
+        lifecycle = RequestProxyLifecycle(
+            RequestProxyConfig(record_routing_headers=True), "http://upstream", "run", tmp_path, "/v1/messages"
+        )
         process = FakeProcess(tmp_path, [None])
         lifecycle.process = process
         handle = await lifecycle.start()
         assert process.started_with == lifecycle.launch_config
         assert process.started_with.shutdown_token == lifecycle.token
+        assert process.started_with.record_routing_headers is True
         assert handle.trace_path == tmp_path / "requests.jsonl"
 
         responses = [

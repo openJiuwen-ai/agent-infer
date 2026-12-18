@@ -11,12 +11,13 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
+from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter, load_request_facts
 from agentinfer.agentbench.request_proxy.server import (
     RequestProxyLaunchConfig,
     RequestProxyServer,
     _request_fact_identity,
     _serve_request_proxy,
+    build_request_proxy,
 )
 from agentinfer.scheduling.headers import CLAUDE_AGENT_HEADER, CLAUDE_SESSION_HEADER
 from agentinfer.scheduling.identity import AgentIdentity, encode_agent_identity
@@ -203,6 +204,125 @@ def test_nonstream_preserves_protocol_and_selects_upstream_authentication(tmp_pa
             4,
             202,
         )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_trace_records_only_requested_routing_headers(tmp_path: Path, enabled: bool, streaming: bool):
+    async def run():
+        path = tmp_path / "requests.jsonl"
+        writer = RequestTraceWriter(path)
+        server = RequestProxyServer(
+            "http://router", "run", writer, 10, "token", "/v1/messages", record_routing_headers=enabled
+        )
+        routing = {
+            "x-vsr-replay-id": "replay-1",
+            "x-vsr-config-version": "7",
+            "x-vsr-selected-model": "selected",
+        }
+
+        class ChunkStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"data: {}\n\n"
+
+        def upstream(request: httpx.Request):
+            headers = {"Set-Cookie": "private", "X-Vsr-Secret": "private"}
+            if request.headers.get(CLAUDE_SESSION_HEADER) == "routed":
+                headers.update({name.title(): value for name, value in routing.items()})
+            if streaming:
+                headers["Content-Type"] = "text/event-stream"
+                return httpx.Response(200, headers=headers, stream=ChunkStream())
+            return httpx.Response(200, headers=headers, json={})
+
+        server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
+            for session in ("routed", "direct"):
+                response = await client.post("/v1/messages", json={}, headers={CLAUDE_SESSION_HEADER: session})
+                assert response.headers["set-cookie"] == "private"
+        await server.close()
+        trace = path.read_text()
+        assert "private" not in trace
+        routed, direct = map(json.loads, trace.splitlines())
+        assert ("response_headers" in routed) is enabled
+        assert "response_headers" not in direct
+        first, second = load_request_facts(path)
+        assert first.response_headers == (routing if enabled else None)
+        assert second.response_headers is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_build_request_proxy_forwards_launch_config(tmp_path: Path, enabled: bool):
+    async def run() -> None:
+        path = tmp_path / "requests.jsonl"
+        writer = RequestTraceWriter(path)
+        seen: dict[str, str] = {}
+
+        def upstream(request: httpx.Request):
+            seen["authorization"] = request.headers["authorization"]
+            return httpx.Response(200, headers={"X-Vsr-Selected-Model": "selected"}, json={})
+
+        config = RequestProxyLaunchConfig(
+            "127.0.0.1",
+            8123,
+            "http://router",
+            "run",
+            path,
+            10,
+            2,
+            "token",
+            tmp_path / "out",
+            tmp_path / "err",
+            "/v1/messages",
+            upstream_api_key="configured-key",
+            record_routing_headers=enabled,
+        )
+        proxy = build_request_proxy(config, writer)
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy.app), base_url="http://proxy") as client:
+            await client.post("/v1/messages", json={})
+        await proxy.close()
+        row = json.loads(path.read_text())
+        assert seen["authorization"] == "Bearer configured-key"
+        assert ("response_headers" in row) is enabled
+
+    asyncio.run(run())
+
+
+def test_buffered_failure_records_routing_headers(tmp_path: Path):
+    async def run() -> None:
+        path = tmp_path / "requests.jsonl"
+        writer = RequestTraceWriter(path)
+        server = RequestProxyServer(
+            "http://router", "run", writer, 10, "token", "/v1/messages", record_routing_headers=True
+        )
+
+        class FailingStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                raise httpx.ReadError("body exploded")
+                yield b""  # pragma: no cover
+
+        def upstream(_request: httpx.Request):
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-vsr-selected-model": "selected"},
+                stream=FailingStream(),
+            )
+
+        server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
+            with pytest.raises(httpx.ReadError, match="body exploded"):
+                await client.post("/v1/messages", json={})
+        await server.close()
+        row = json.loads(path.read_text())
+        assert row["response_headers"] == {"x-vsr-selected-model": "selected"}
+        assert row["error"] == "ReadError: body exploded"
 
     asyncio.run(run())
 
