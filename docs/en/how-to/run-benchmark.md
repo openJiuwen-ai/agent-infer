@@ -53,6 +53,11 @@ a separate workspace for agent edits. Cache writes are locked and fetched commit
 Missing commits use two direct GitHub attempts over HTTP/1.1, followed by two mirror attempts
 when `GITHUB_GIT_BASE_URL` is set to an HTTPS GitHub replacement base URL. Each attempt has a
 60-second timeout and also respects the caller's deadline.
+Transport failures wait five seconds before retrying. HTTP 429 responses use increasing waits of
+20, 40, and 80 seconds, each with up to five seconds of random jitter, within the same attempt budget.
+Backoff stops on cancellation or when it cannot fit within the caller's deadline.
+Buildkite configures `https://gh-proxy.com/https://github.com/` as the fallback; task sources still
+try direct GitHub first. Outside CI, an unset mirror selects direct GitHub access only.
 
 The CI accuracy service persists the dataset directory on the Docker host at
 `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`. Set this variable before

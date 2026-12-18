@@ -50,6 +50,10 @@ vllm bench serve --agentinfer prepare swebench \
 并为缓存提交保留 Git 引用。缺失提交先通过 HTTP/1.1 直连 GitHub 两次，设置
 `GITHUB_GIT_BASE_URL` 为 HTTPS GitHub 替换地址后，再通过该镜像尝试两次。
 单次 fetch 超时为 60 秒，同时遵守调用方的整体截止时间。
+普通网络失败等待 5 秒后重试；HTTP 429 限流依次等待 20、40、80 秒，每次增加最多 5 秒的随机抖动，
+仍受两条线路各两次的尝试次数限制。等待过程响应取消，无法在整体截止时间内完成等待时立即停止。
+Buildkite 将 `https://gh-proxy.com/https://github.com/` 配为兜底地址，题目源码始终先尝试直连 GitHub。
+在 CI 外未配置镜像时，只尝试直连 GitHub。
 
 CI accuracy 服务把数据目录持久化到 Docker 宿主机的
 `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`。

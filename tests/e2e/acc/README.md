@@ -157,12 +157,16 @@ CPU image cleanup depends on the image build and the CPU tests declared in `.bui
 Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
 two direct GitHub attempts and, when `GITHUB_GIT_BASE_URL` is configured, two attempts through that mirror.
 Each fetch has a 60-second timeout, with five seconds between transport failures and the original
-preparation deadline. This applies to all agents, including Jiuwen running directly as root.
+preparation deadline. HTTP 429 failures back off for 20, 40, then 80 seconds plus up to five seconds
+of random jitter, without adding attempts. Waiting respects cancellation and the preparation deadline.
+This applies to all agents, including Jiuwen running directly as root.
 Authentication, ownership, missing-commit and other errors fail immediately.
 Compose forwards `GITHUB_GIT_BASE_URL` as an optional build argument for the SWE-bench fetch fallback.
 For example, `https://mirror.example/https://github.com/` produces
 `https://mirror.example/https://github.com/astropy/astropy.git` after both direct attempts fail.
-The default is direct GitHub access. The ZCode build uses its separate `ZCODE_REPOSITORY` argument.
+The pipeline configures `https://gh-proxy.com/https://github.com/` as the fallback; both direct attempts
+still run first. Outside CI, an unset mirror selects direct GitHub access only.
+The ZCode build uses its separate `ZCODE_REPOSITORY` argument.
 The accuracy service mounts `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}` from
 the Docker host at `/app/agentinfer/agentbench/data/swebench`. Baseline, AgentInfer, Ready and subsequent
 builds reuse the prepared task metadata and cached repository commits on that host. Per-repository
