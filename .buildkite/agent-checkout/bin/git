@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_PROXY = "https://ghfast.top/"
+_PROXY = "https://gh-proxy.com/"
 _ATTEMPTS_PER_ROUTE = 2
 _NETWORK_ERROR = re.compile(
     r"HTTP/2 stream|\bcurl (?:5|6|7|16|18|28|35|52|55|56|92)\b"
@@ -44,12 +44,12 @@ def _checkout_git(git: str, args: list[str], repo: str, state: Path, *, allow_pr
     failures = int(state.read_text(encoding="ascii") or "0")
     limit = _ATTEMPTS_PER_ROUTE * (2 if allow_proxy else 1)
     if failures >= limit:
-        routes = "GitHub and ghfast.top" if allow_proxy else "GitHub"
+        routes = "GitHub and gh-proxy.com" if allow_proxy else "GitHub"
         print(f"[checkout] {routes} attempts exhausted", file=sys.stderr, flush=True)
         return 128
 
     proxy = failures >= _ATTEMPTS_PER_ROUTE
-    route = "ghfast.top (HTTP/1.1)" if proxy else "GitHub (direct)"
+    route = "gh-proxy.com (HTTP/1.1)" if proxy else "GitHub (direct)"
     remote = f"{_PROXY}{repo}" if proxy else repo
     # This exact-repository match takes precedence over the host's GitHub-wide rewrite.
     config = ["-c", f"url.{remote}.insteadOf={repo}"]
