@@ -134,6 +134,15 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
+The CPU UT coverage job in `.buildkite/test-cpu.yml` runs when `NIGHTLY=1` or a PR has the
+`nightly-test` label. Its Buildkite log shows coverage and missing lines, and its artifacts include
+`test-results/nightly-ut/coverage.xml.gz`.
+
+Buildkite Output shows benchmark task progress, run summaries and accuracy scores. Each finished
+scenario uploads its matching reports and diagnostics at teardown, so they are available while
+later scenarios run. The job uploads shared logs and remaining files at exit. On failure, Output
+also includes short excerpts from the latest vLLM, proxy and worker or scoring logs.
+
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
 both pipelines run in the same build; execution order follows their dependencies and agent availability.
@@ -141,21 +150,30 @@ The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same im
 `agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
 scheduled nightly builds use the same entry point even when ready is not selected.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The shared image is removed only after both selected pipelines and their uploaded jobs finish,
+The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
-Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation retries
-transient Git fetch connection failures up to three attempts, with five seconds between attempts and
-the original preparation deadline. This applies to all agents, including Jiuwen running directly as root.
-Authentication, ownership, missing-commit and other errors fail immediately.
-The bootstrap sets `GITHUB_GIT_BASE_URL=https://ghfast.top/https://github.com/`, matching the CI host's checkout route.
-Compose forwards this optional build argument, and the image installs a system-level Git URL rewrite for both
-root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the configured base followed by
-`astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
-for your own mirror. The setting is applied after the agent dependency layers, so those layers
-remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
-The shared GPU and CPU image builds do not set step-level timeouts;
-ready accuracy allows 30 minutes and each nightly accuracy job allows 90 minutes.
+CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
+Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
+two direct GitHub attempts and, when configured, two mirror attempts after network failures.
+Each fetch has a 60-second timeout. HTTP 429 and explicit rate-limit or abuse-detection responses
+(including secondary-limit HTTP 403) wait 20, 40, then 80 seconds plus up to five seconds of random jitter
+within that attempt budget. HTTP 408, HTTP 5xx, and other transport failures wait five seconds.
+Waiting respects cancellation and the original preparation deadline. This applies to all agents,
+including Jiuwen running directly as root.
+Ordinary HTTP 403, authentication, ownership, missing-commit and other errors fail immediately.
+The E2E sudo wrapper explicitly forwards `GITHUB_GIT_BASE_URL` to benchmark subprocesses.
+The bootstrap sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as a fallback for task sources.
+Compose forwards this optional build argument, and the image retains it as an environment variable
+without a global GitHub URL rewrite. After both direct attempts fail, the downloader uses
+`https://gh-proxy.com/https://github.com/astropy/astropy.git` for the same task commit.
+Outside Buildkite, leave the argument unset to use GitHub directly, or configure your own mirror before building.
+The setting is applied after the agent dependency layers, so those layers remain cached.
+It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
+See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
+The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
+minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90
+minutes.
 The nightly file retains the trigger condition on its outer group. Upload it through the bootstrap,
 which supplies the shared `ci-image` dependency and image metadata.
 
