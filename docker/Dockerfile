@@ -144,12 +144,10 @@ RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
       && /opt/agentbench/harbor-venv/bin/python -m pip install --no-cache-dir 'harbor==0.25.0'; \
     fi
 
-# Apply to root preparation and sudo benchmarks without rebuilding agent dependencies.
+# Keep the optional task-source fallback available to root and sudo benchmarks.
 ARG GITHUB_GIT_BASE_URL
-RUN git config --system http.version HTTP/1.1 \
- && if [ -n "${GITHUB_GIT_BASE_URL}" ]; then \
-      git config --system "url.${GITHUB_GIT_BASE_URL%/}/.insteadOf" https://github.com/; \
-    fi
+ENV GITHUB_GIT_BASE_URL=${GITHUB_GIT_BASE_URL}
+RUN git config --system http.version HTTP/1.1
 
 WORKDIR /app
 
