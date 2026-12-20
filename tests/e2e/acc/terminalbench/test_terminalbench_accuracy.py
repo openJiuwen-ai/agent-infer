@@ -13,6 +13,7 @@ from agentinfer.agentbench.benchkit.compare import load_summary
 from agentinfer.agentbench.request_proxy.request_trace import load_request_facts
 from tests.e2e.helpers.benchmark import run_benchmark
 from tests.e2e.helpers.case_loader import BenchmarkCase, E2EConfig
+from tests.e2e.helpers.ci_artifacts import upload_case_artifacts_on_exit
 
 TASK_ID = "terminal-bench__batched-eval-parity"
 
@@ -39,16 +40,28 @@ def test_terminalbench_with_correctness(
         dataset_output_dir=dataset_dir,
         vllm_log_dir=correctness_artifacts / "vllm-logs",
     )
-    run_dir = run_benchmark(config, result_dir=correctness_artifacts / "run")
+    output_dir = correctness_artifacts / "run"
+    with upload_case_artifacts_on_exit(output_dir):
+        run_dir = run_benchmark(config, result_dir=output_dir)
+        summary = load_summary(run_dir)
+        assert summary["lifecycle"]["status"] == "completed", summary["lifecycle"]
+        task = json.loads((run_dir / "tasks" / TASK_ID / "result.json").read_text(encoding="utf-8"))
+        requests = load_request_facts(run_dir / "requests.jsonl", session_id=task["session_id"])
+        assert any(request.status == "success" for request in requests), "expected a successful task model request"
 
-    summary = load_summary(run_dir)
-    assert summary["lifecycle"]["status"] == "completed", summary["lifecycle"]
-    task = json.loads((run_dir / "tasks" / TASK_ID / "result.json").read_text(encoding="utf-8"))
-    requests = load_request_facts(run_dir / "requests.jsonl", session_id=task["session_id"])
-    assert any(request.status == "success" for request in requests), "expected a successful task model request"
-
-    correctness = json.loads((run_dir / "correctness.json").read_text(encoding="utf-8"))
-    assert correctness["task_ids"] == [TASK_ID], correctness
-    assert correctness["planned_trials"] == correctness["scored_trials"] == 1, correctness
-    (trial,) = correctness["trials"]
-    assert trial["available"] and trial["rewards"], trial
+        correctness = json.loads((run_dir / "correctness.json").read_text(encoding="utf-8"))
+        print(
+            f"[terminalbench] scored={correctness['scored_trials']}/{correctness['planned_trials']}",
+            flush=True,
+        )
+        for trial in correctness["trials"]:
+            exception = trial.get("exception") or {}
+            print(
+                f"[terminalbench] task={trial['instance_id']!r} rewards={trial['rewards']} "
+                f"error={exception.get('exception_type')!r}",
+                flush=True,
+            )
+        assert correctness["task_ids"] == [TASK_ID], correctness
+        assert correctness["planned_trials"] == correctness["scored_trials"] == 1, correctness
+        (trial,) = correctness["trials"]
+        assert trial["available"] and trial["rewards"], trial

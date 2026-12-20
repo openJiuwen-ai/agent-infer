@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+"""Select a transport for Buildkite's own Git checkout attempts."""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+_PROXY = "https://gh-proxy.com/"
+_ATTEMPTS_PER_ROUTE = 2
+_NETWORK_ERROR = re.compile(
+    r"HTTP/2 stream|\bcurl (?:5|6|7|16|18|28|35|52|55|56|92)\b"
+    r"|\b(?:error|HTTP(?:/[\d.]+)?)[: ]+(?:408|429|50[0234])\b"
+    r"|could not resolve (?:host|proxy)|failed to connect|timed? out"
+    r"|TLS handshake timeout|temporary failure in name resolution|network is unreachable|no route to host"
+    r"|connection (?:reset|refused|closed)|TLS connection was non-properly terminated"
+    r"|SSL_read|SSL_ERROR_SYSCALL|early EOF|remote end hung up",
+    flags=re.IGNORECASE,
+)
+
+
+def _uses_checkout_remote(git: str, args: list[str], repo: str) -> bool:
+    if args[:1] == ["clone"]:
+        return repo in args
+    if args[:1] != ["fetch"]:
+        return False
+    if repo in args:
+        return True
+    if "origin" not in args:
+        return False
+    origin = subprocess.run(
+        [git, "config", "--local", "--get", "remote.origin.url"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return origin.returncode == 0 and origin.stdout.strip() == repo
+
+
+def _checkout_git(git: str, args: list[str], repo: str, state: Path, *, allow_proxy: bool = True) -> int:
+    failures = int(state.read_text(encoding="ascii") or "0")
+    limit = _ATTEMPTS_PER_ROUTE * (2 if allow_proxy else 1)
+    if failures >= limit:
+        routes = "GitHub and gh-proxy.com" if allow_proxy else "GitHub"
+        print(f"[checkout] {routes} attempts exhausted", file=sys.stderr, flush=True)
+        return 128
+
+    proxy = failures >= _ATTEMPTS_PER_ROUTE
+    route = "gh-proxy.com (HTTP/1.1)" if proxy else "GitHub (direct)"
+    remote = f"{_PROXY}{repo}" if proxy else repo
+    # This exact-repository match takes precedence over the host's GitHub-wide rewrite.
+    config = ["-c", f"url.{remote}.insteadOf={repo}"]
+    if proxy:
+        config += ["-c", f"http.{_PROXY}.version=HTTP/1.1", "-c", "credential.helper=", "-c", "http.extraHeader="]
+
+    # Charge the attempt before launching Git so it also counts if Buildkite
+    # terminates the checkout on its deadline. Successful operations stay on
+    # the current route, including fetches after a successful clone.
+    state.write_text(str(failures + 1), encoding="ascii")
+    attempt = failures % _ATTEMPTS_PER_ROUTE + 1
+    print(f"[checkout] {route} {args[0]}, attempt {attempt}/{_ATTEMPTS_PER_ROUTE}", file=sys.stderr, flush=True)
+    result = subprocess.run(
+        [git, *config, *args],
+        env={**os.environ, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"},
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    sys.stderr.write(result.stderr)
+    sys.stderr.flush()
+    if result.returncode == 0 or (result.returncode > 0 and not _NETWORK_ERROR.search(result.stderr)):
+        # Leave errors such as a missing ref to the agent's existing checkout logic.
+        state.write_text(str(failures), encoding="ascii")
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def main() -> int:
+    git = os.environ["AGENTINFER_CHECKOUT_GIT"]
+    args = sys.argv[1:]
+    state = os.environ.get("AGENTINFER_CHECKOUT_STATE")
+    repo = os.environ["AGENTINFER_CHECKOUT_REPO"]
+    if state and _uses_checkout_remote(git, args, repo):
+        allow_proxy = os.environ.get("AGENTINFER_CHECKOUT_PROXY_FALLBACK") != "0"
+        return _checkout_git(git, args, repo, Path(state), allow_proxy=allow_proxy)
+    os.execv(git, [git, *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

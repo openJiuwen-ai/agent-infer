@@ -6,12 +6,20 @@
 artifact_token=${BUILDKITE_AGENT_ACCESS_TOKEN:-}
 unset BUILDKITE_AGENT_ACCESS_TOKEN
 
+AGENTINFER_CI_ARTIFACT_QUEUE=$(mktemp -d)
+export AGENTINFER_CI_ARTIFACT_QUEUE
+BUILDKITE_AGENT_ACCESS_TOKEN="$artifact_token" python3 -m tests.e2e.helpers.ci_artifacts &
+artifact_uploader_pid=$!
+unset artifact_token
+
 upload_test_artifacts() {
   status=$?
   trap - EXIT
-  paths=$(printf '%s\n' "${AGENTINFER_CI_ARTIFACT_PATHS:?}" | paste -sd ';' -)
-  if ! BUILDKITE_AGENT_ACCESS_TOKEN="$artifact_token" \
-    buildkite-agent artifact upload --upload-skip-symlinks "$paths"; then
+  if [ "$status" -ne 0 ]; then
+    python3 -m tests.e2e.helpers.ci_output || true
+  fi
+  touch "$AGENTINFER_CI_ARTIFACT_QUEUE/finish"
+  if ! wait "$artifact_uploader_pid"; then
     if [ "$status" -eq 0 ]; then
       status=1
     fi
