@@ -184,6 +184,9 @@ def test_repo_cache_retries_network_failures_for_all_callers(repo_cache_fetch, m
         RuntimeError("remote error: not our ref commit"),
         RuntimeError("fatal: couldn't find remote ref refs/heads/status-429"),
         RuntimeError("The requested URL returned error: 403"),
+        RuntimeError("The requested URL returned error: 401"),
+        RuntimeError("Authentication failed while checking a rate limit"),
+        RuntimeError("remote error: not our ref status 503"),
         ValueError("HTTP/2 stream error"),
     ],
 )
@@ -202,6 +205,31 @@ def test_repo_cache_stops_after_four_network_failures(repo_cache_fetch):
     with pytest.raises(RuntimeError, match="HTTP/2 stream error"):
         ensure_repo_cache(setup.task, setup.root)
     assert setup.fetch.call_count == 4 and setup.sleeps == [5, 5, 5]
+
+
+@pytest.mark.parametrize(
+    ("message", "waits"),
+    [
+        ("fatal: unable to access repository: The requested URL returned error: 500", [5, 5]),
+        ("fatal: unable to access repository: The requested URL returned error: 502", [5, 5]),
+        ("fatal: unable to access repository: The requested URL returned error: 503", [5, 5]),
+        ("fatal: unable to access repository: HTTP/1.1 504", [5, 5]),
+        ("fatal: unable to access repository: The requested URL returned error: 408", [5, 5]),
+        ("remote: You have exceeded a secondary rate limit. The requested URL returned error: 403", [22, 42]),
+        ("remote: API RATE LIMIT exceeded. The requested URL returned error: 403", [22, 42]),
+        ("remote: You have triggered an abuse detection mechanism. HTTP/2 403", [22, 42]),
+    ],
+)
+def test_repo_cache_transient_http_errors_reach_the_mirror(repo_cache_fetch, message, waits):
+    setup = repo_cache_fetch
+    setup.fetch.side_effect = [RuntimeError(message), RuntimeError(message), None]
+    assert ensure_repo_cache(setup.task, setup.root) == setup.cache
+    assert [call.args[0][-2] for call in setup.fetch.call_args_list] == [
+        "https://github.com/owner/repo.git",
+        "https://github.com/owner/repo.git",
+        "https://mirror.example/https://github.com/owner/repo.git",
+    ]
+    assert setup.sleeps == waits
 
 
 @pytest.mark.parametrize("owned", [False, True])

@@ -42,18 +42,22 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+题目源码缺失提交时，公共下载函数先直连 GitHub 两次，网络失败后再通过配置的代理尝试两次。
+两条线路都使用 HTTP/1.1，单次 fetch 最多 60 秒。Buildkite 设置
+`GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` 作为兜底，镜像不再写入全局 GitHub 地址重写规则。
+未配置代理时只尝试直连两次。HTTP 429，以及明确提示限流或滥用检测的响应（包括二级限流 HTTP 403），
+在剩余尝试次数内依次等待 20、40、80 秒，并增加最多 5 秒随机抖动。
+HTTP 408、HTTP 5xx 和其他网络失败等待 5 秒；普通 HTTP 403、鉴权失败、所有权或缺失引用错误立即失败。
+等待过程响应取消，并遵守调用方的整体截止时间。E2E 的 sudo 封装显式向 benchmark 子进程传递
+`GITHUB_GIT_BASE_URL`。
+宿主机 checkout 兜底也使用同一代理；更新宿主机时需要安装[检出策略](../../../.buildkite/agent-checkout/README.md)。
+
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 
 再次准备同一目录时会复用完整的 SWE-bench Verified 数据。准备过程通过文件锁串行写入，
 先发布题目索引和选题列表，最后发布 manifest，因此中断后可以重试。源码缓存按题目指定的
 `base_commit` 复用，每次运行从该提交导出独立工作区供 Agent 修改。源码缓存写入会加锁，
-并为缓存提交保留 Git 引用。缺失提交先通过 HTTP/1.1 直连 GitHub 两次，设置
-`GITHUB_GIT_BASE_URL` 为 HTTPS GitHub 替换地址后，再通过该镜像尝试两次。
-单次 fetch 超时为 60 秒，同时遵守调用方的整体截止时间。
-普通网络失败等待 5 秒后重试；HTTP 429 限流依次等待 20、40、80 秒，每次增加最多 5 秒的随机抖动，
-仍受两条线路各两次的尝试次数限制。等待过程响应取消，无法在整体截止时间内完成等待时立即停止。
-Buildkite 将 `https://gh-proxy.com/https://github.com/` 配为兜底地址，题目源码始终先尝试直连 GitHub。
-在 CI 外未配置镜像时，只尝试直连 GitHub。
+并为缓存提交保留 Git 引用。
 
 CI accuracy 服务把数据目录持久化到 Docker 宿主机的
 `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`。

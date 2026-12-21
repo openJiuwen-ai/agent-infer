@@ -155,18 +155,21 @@ including after test failures. Docker dependency layers remain available for sub
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
 Runtime Git uses HTTP/1.1 for both root and ordinary users. Shared repository-cache preparation makes
-two direct GitHub attempts and, when `GITHUB_GIT_BASE_URL` is configured, two attempts through that mirror.
-Each fetch has a 60-second timeout, with five seconds between transport failures and the original
-preparation deadline. HTTP 429 failures back off for 20, 40, then 80 seconds plus up to five seconds
-of random jitter, without adding attempts. Waiting respects cancellation and the preparation deadline.
-This applies to all agents, including Jiuwen running directly as root.
-Authentication, ownership, missing-commit and other errors fail immediately.
-Compose forwards `GITHUB_GIT_BASE_URL` as an optional build argument for the SWE-bench fetch fallback.
-For example, `https://mirror.example/https://github.com/` produces
-`https://mirror.example/https://github.com/astropy/astropy.git` after both direct attempts fail.
-The pipeline configures `https://gh-proxy.com/https://github.com/` as the fallback; both direct attempts
-still run first. Outside CI, an unset mirror selects direct GitHub access only.
-The ZCode build uses its separate `ZCODE_REPOSITORY` argument.
+two direct GitHub attempts and, when configured, two mirror attempts after network failures.
+Each fetch has a 60-second timeout. HTTP 429 and explicit rate-limit or abuse-detection responses
+(including secondary-limit HTTP 403) wait 20, 40, then 80 seconds plus up to five seconds of random jitter
+within that attempt budget. HTTP 408, HTTP 5xx, and other transport failures wait five seconds.
+Waiting respects cancellation and the original preparation deadline. This applies to all agents,
+including Jiuwen running directly as root.
+Ordinary HTTP 403, authentication, ownership, missing-commit and other errors fail immediately.
+The E2E sudo wrapper explicitly forwards `GITHUB_GIT_BASE_URL` to benchmark subprocesses.
+The bootstrap sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as a fallback for task sources.
+Compose forwards this optional build argument, and the image retains it as an environment variable
+without a global GitHub URL rewrite. After both direct attempts fail, the downloader uses
+`https://gh-proxy.com/https://github.com/astropy/astropy.git` for the same task commit.
+Outside Buildkite, leave the argument unset to use GitHub directly, or configure your own mirror before building.
+The setting is applied after the agent dependency layers, so those layers remain cached.
+It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
 The accuracy service mounts `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}` from
 the Docker host at `/app/agentinfer/agentbench/data/swebench`. Baseline, AgentInfer, Ready and subsequent
 builds reuse the prepared task metadata and cached repository commits on that host. Per-repository
