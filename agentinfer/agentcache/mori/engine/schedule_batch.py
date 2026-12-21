@@ -12,6 +12,14 @@ from vllm.v1.core.sched.output import KVConnectorBlockState, NewRequestData, Sch
 from vllm.v1.engine import EngineCoreEventType
 from vllm.v1.request import Request, RequestStatus
 
+from agentinfer.agentcache.mori.engine.kv.programs import request_program
+
+
+def final_sample_in_flight(request: Request) -> bool:
+    """Match vLLM's async stop check before planning pages or issuing another step."""
+    pending = request.num_output_placeholders
+    return pending > 0 and request.num_computed_tokens + 2 - pending >= request.num_prompt_tokens + request.max_tokens
+
 
 class ScheduleBatch:
     """Accumulate actual allocations before publishing one SchedulerOutput."""
@@ -51,10 +59,7 @@ class ScheduleBatch:
         for request in requests:
             if limit <= 0:
                 break
-            if request.num_output_placeholders and (
-                request.num_computed_tokens + 2 - request.num_output_placeholders
-                >= request.num_prompt_tokens + request.max_tokens
-            ):
+            if final_sample_in_flight(request):
                 continue
             if owner.current_step < request.next_decode_eligible_step:
                 continue
@@ -87,7 +92,9 @@ class ScheduleBatch:
             limit -= new_tokens
         return limit
 
-    def waiting(self, queue, requests: Iterable[Request], limit: int, token_caps: dict[str, int]) -> int:
+    def waiting(
+        self, queue, requests: Iterable[Request], limit: int, token_caps: dict[str, int], *, queue_for_request=None
+    ) -> int:
         """Admit only the MORI candidates. Unselected queue entries stay in place."""
         owner = self.scheduler
         for request in requests:
@@ -97,8 +104,11 @@ class ScheduleBatch:
                 continue
             if request.num_stale_output_tokens and not request.drop_stale_output:
                 continue
-            accepted = self._admit(queue, request, min(limit, token_caps[request.request_id]))
+            source = queue if queue_for_request is None else queue_for_request(request)
+            accepted = self._admit(source, request, min(limit, token_caps[request.request_id]))
             if accepted is None:
+                if owner._safe_reservation()[0] is not None:
+                    continue
                 break
             limit -= accepted
         return limit
@@ -186,6 +196,10 @@ class ScheduleBatch:
         request.status = RequestStatus.RUNNING
         if computed + scheduled < request.num_tokens:
             owner._inflight_prefills.add(request)
+        if scheduled:
+            admission = getattr(owner, "program_admission", None)
+            if admission is not None:
+                admission.native_first_step(request_program(request))
         return scheduled
 
     def finish(self) -> SchedulerOutput:
