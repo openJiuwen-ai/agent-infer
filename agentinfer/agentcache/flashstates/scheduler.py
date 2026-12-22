@@ -150,6 +150,7 @@ class _FlashScheduler(scheduler.Scheduler):
             get_hash_fn_by_name(self.cache_config.prefix_caching_hash_algo),
             lambda: self.waiting,
             settings.cost,
+            reserve_full_isl=self.scheduler_reserve_full_isl,
         )
         manager.checkpoints = self.mamba_checkpoints
         manager.drop_scratch = self._drop_scratch

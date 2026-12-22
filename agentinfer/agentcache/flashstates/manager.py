@@ -34,6 +34,8 @@ class HybridCheckpointManager:
         hash_fn: Callable[[Any], bytes],
         waiting: Callable[[], Iterable[Request]],
         cost: PrefillCostModel,
+        *,
+        reserve_full_isl: bool,
     ):
         groups = coordinator.single_type_managers
         self.pool = coordinator.block_pool
@@ -48,7 +50,7 @@ class HybridCheckpointManager:
             raise ValueError("FlashStates requires equal scheduler, hash and group block sizes")
         self.mamba_managers = [groups[i] for i in states]
         self.mamba_groups = frozenset(states)
-        self.frontiers = FrontierIndex(coordinator, hash_fn, pages, states)
+        self.frontiers = FrontierIndex(coordinator, hash_fn, pages, states, reserve_full_isl=reserve_full_isl)
         self.eviction = GreedyDualSizeEviction(coordinator, self.frontiers, cost, waiting)
         self.graph = CheckpointGraph(self.block_size, self.eviction)
         self._resume: dict[str, BlockHash] = {}
@@ -104,7 +106,6 @@ class HybridCheckpointManager:
             while (block := cached.get_one_block(grouped)) is not None:
                 if block.ref_cnt or not self.pool._maybe_evict_cached_block(block):
                     break
-                self.frontiers.to_front(block)
 
     def admitted(self, request: Request, blocks: KVCacheBlocks, num_hits: int) -> None:
         """Track the current candidate, without marking a tentative lookup as a hit."""

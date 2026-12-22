@@ -58,7 +58,7 @@ def make_scheduler(tmp_path, monkeypatch):
     init_none_hash(sha256)
     engines = []
 
-    def create(*, blocks=40, async_mode=True, batch=1024, pt="on"):
+    def create(*, blocks=40, async_mode=True, batch=1024, pt="on", reserve_full_isl=True):
         config = VllmConfig(
             device_config=DeviceConfig(device="cpu"),
             parallel_config=ParallelConfig(distributed_executor_backend="uni"),
@@ -71,6 +71,7 @@ def make_scheduler(tmp_path, monkeypatch):
                 is_encoder_decoder=False,
                 watermark=0.0,
                 async_scheduling=async_mode,
+                scheduler_reserve_full_isl=reserve_full_isl,
             ),
             cache_config=CacheConfig(block_size=BLOCK, enable_prefix_caching=True, mamba_cache_mode="align"),
             additional_config={"agentcache": {"progress_ttl": {"mode": pt}, "flashstates": flash_options()}},
@@ -226,6 +227,60 @@ def test_pt_probe_and_repeated_lookup_do_not_charge_unallocated_hits(make_schedu
     assert index.num_hits == 1 and index.num_hit_tokens == 31
 
 
+@pytest.mark.parametrize("async_mode,pt", [(False, "off"), (True, "off"), (True, "on")])
+@pytest.mark.parametrize("blocks,expected", [(39, 1856), (40, 1903)])
+def test_frontier_falls_back_only_if_copy_cannot_fit(make_scheduler, blocks, expected, async_mode, pt):
+    """An extra attention CoW page must not strand the head of an idle queue."""
+    engine = make_scheduler(blocks=blocks, batch=2048, async_mode=async_mode, pt=pt)
+    seed = add(engine, "seed", [7] * 1900, 4, "agent")
+    run(engine, seed)
+    req = add(engine, "next", list(seed.all_token_ids) + [8] * 136, 1, "agent")
+    manager = engine.kv_cache_manager
+    index = engine.mamba_checkpoints.frontiers
+    pages, aligned, _ = manager.coordinator.find_longest_cache_hit(req.block_hashes, req.num_tokens - 1)
+    assert aligned == 1856
+    # One null block. The aligned hit needs 32 + 3 + 3 pages, the frontier 33 + 3 + 3.
+    assert manager.peek_frontier_tokens(req, pages, aligned, req.num_tokens - 1) == expected
+    assert not index._lookups
+    assert run(engine, req) == expected
+    assert index.num_hits == int(expected > aligned)
+    assert index.num_hit_tokens == expected - aligned
+    assert not engine.get_num_unfinished_requests()
+    assert run(engine, add(engine, "following", [32] * 10, 1)) == 0
+
+
+def test_short_frontier_falls_back_to_cold_if_copies_cannot_fit(make_scheduler):
+    """A sub-block hit can cost more than recomputing a short prompt."""
+    engine = make_scheduler(blocks=6, pt="off")
+    first = add(engine, "first", [10] * 33, 4)
+    run(engine, first)
+    assert run(engine, add(engine, "second", list(first.all_token_ids) + [8] * 13, 1)) == 0
+    assert engine.mamba_checkpoints.frontiers.num_hits == 0
+
+
+def test_temporary_pressure_does_not_discard_feasible_frontier(make_scheduler):
+    """A retry after another holder releases a block should still get the partial hit."""
+    engine = make_scheduler(blocks=40, batch=2048, pt="off")
+    pool = engine.mamba_checkpoints.pool
+    seed = add(engine, "seed", [7] * 1900, 4)
+    run(engine, seed)
+    held = pool.get_new_blocks(1)
+    req = add(engine, "next", list(seed.all_token_ids) + [8] * 136, 1)
+    assert not step(engine).num_scheduled_tokens
+    assert engine.mamba_checkpoints.frontiers.num_hits == 0
+    pool.free_blocks(held)
+    assert run(engine, req) == 1903
+    assert engine.mamba_checkpoints.frontiers.num_hits == 1
+
+
+def test_chunk_only_admission_can_afford_the_partial_hit(make_scheduler):
+    """With full-input reservation off, the first chunk ends at the next boundary."""
+    engine = make_scheduler(blocks=39, batch=2048, pt="off", reserve_full_isl=False)
+    seed = add(engine, "seed", [7] * 1900, 4)
+    run(engine, seed)
+    assert run(engine, add(engine, "next", list(seed.all_token_ids) + [8] * 136, 1)) == 1903
+
+
 def test_crossed_decode_boundary_survives_a_branch(make_scheduler):
     engine = make_scheduler()
     first = add(engine, "a", list(range(100)), 60)
@@ -259,6 +314,90 @@ def test_missing_attention_prefix_prevents_frontier_restore(make_scheduler):
     manager.block_pool.evict_blocks({page.block_id})
     assert engine.mamba_checkpoints.eviction.units[entry.key].dead
     assert run(engine, add(engine, "branch", list(first.all_token_ids) + [22] * 8)) == 0
+
+
+def test_gds_recovers_only_after_all_missing_pages_return(make_scheduler):
+    """Rebuilding a prefix with the same keys must restore the original unit's gain."""
+    engine = make_scheduler(pt="off")
+    seed = add(engine, "seed", [7] * 150, 10)
+    run(engine, seed)
+    checkpoints = engine.mamba_checkpoints
+    pool, policy = checkpoints.pool, checkpoints.eviction
+    (entry,) = checkpoints.frontiers.entries.values()
+    unit = policy.units[entry.key]
+    original_gain = policy._gain(unit)
+    assert original_gain > 0
+    pages = [pool.get_cached_block(key, [0])[0] for key in seed.block_hashes[:2]]
+    pool.evict_blocks({page.block_id for page in pages})
+    assert unit.dead and policy._gain(unit) == 0
+    run(engine, add(engine, "first-page", [7] * 64 + [8] * 22, 2))
+    assert unit.dead and policy._gain(unit) == 0
+    run(engine, add(engine, "both-pages", [7] * 128 + [8] * 22, 2))
+    assert not unit.dead
+    assert policy._gain(unit) == pytest.approx(original_gain)
+    assert run(engine, add(engine, "reuse", list(seed.all_token_ids) + [11] * 20, 1)) == 159
+
+
+def test_gds_fresh_admission_respects_waiting_hit(make_scheduler):
+    """A short, low-scoring unit can already be needed when admission runs."""
+    engine = make_scheduler(blocks=40, pt="off")
+    for i in range(12):
+        run(engine, add(engine, str(i), [10 + i] * 45, 4))
+    seed = add(engine, "short", [51] * 20, 2)
+    run(engine, seed)
+    req = add(engine, "waiting", list(seed.all_token_ids) + [1] * 17, 1)
+    engine.mamba_checkpoints.eviction._pinned_at = float("-inf")
+    assert run(engine, req) == 21
+
+
+def test_pinned_orphans_reenter_heap_after_refresh(make_scheduler):
+    """A waiting prefix can lose its state before the next pin refresh."""
+    engine = make_scheduler(pt="off")
+    pool, policy = engine.mamba_checkpoints.pool, engine.mamba_checkpoints.eviction
+    seed = add(engine, "seed", [10] * 150, 10)
+    run(engine, seed)
+    add(engine, "waiting", list(seed.all_token_ids) + [21] * 30, 1)
+    policy._pinned_at = float("-inf")
+    policy.new_step()
+    pages = {pool.get_cached_block(key, [0])[0].block_id for key in seed.block_hashes}
+    assert pages <= policy._pinned_blocks.keys()
+    pool.evict_blocks({pool.get_cached_block(key, [1])[0].block_id for key in policy.units})
+    assert all(policy._orphan(pool.blocks[i]) for i in pages)
+    while (victims := policy._pop()) is not None:
+        assert pages.isdisjoint(b.block_id for b in victims)
+    assert all(pool.blocks[i].block_hash is not None for i in pages)
+    policy._pinned_at = float("-inf")
+    policy.new_step()
+    assert not policy._pinned_blocks
+    reclaimed = set()
+    while (victims := policy._pop()) is not None:
+        reclaimed.update(b.block_id for b in victims)
+    assert pages <= reclaimed
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_free_invalidated_page_precedes_cached_victims(make_scheduler, pinned):
+    """An invalidated free page deep in the queue can satisfy the entire allocation."""
+    engine = make_scheduler(blocks=20, pt="off")
+    checkpoints = engine.mamba_checkpoints
+    pool, policy = checkpoints.pool, checkpoints.eviction
+    seed = add(engine, "seed", [1] * 30, 4)
+    run(engine, seed)
+    run(engine, add(engine, "other", [2] * 30, 4))
+    keep, drop = checkpoints.frontiers.entries.values()
+    pool.evict_blocks({drop.blocks[0].block_id})
+    req = add(engine, "next", list(seed.all_token_ids) + [3] * 4, 1)
+    if pinned:
+        policy._pinned_at = float("-inf")
+        policy.new_step()
+    keyless = {b.block_id for b in pool.free_block_queue.get_all_free_blocks() if b.block_hash is None}
+    assert len(keyless) == 16
+    grabbed = pool.get_new_blocks(len(keyless))
+    assert {b.block_id for b in grabbed} == keyless
+    assert keep.key in checkpoints.frontiers.entries
+    assert policy.num_evicted_units == 0
+    pool.free_blocks(grabbed)
+    assert run(engine, req) == 33
 
 
 def test_gds_waiting_pins_and_index_clear_on_reset(make_scheduler):

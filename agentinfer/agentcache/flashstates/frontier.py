@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from vllm.utils.math_utils import cdiv
 from vllm.v1.core.kv_cache_utils import (
     BlockHash,
     BlockHashWithGroupId,
@@ -55,6 +56,8 @@ class FrontierIndex:
         hash_fn: Callable[[Any], bytes],
         pages: list[int],
         states: list[int],
+        *,
+        reserve_full_isl: bool,
     ) -> None:
         self.pool = coordinator.block_pool
         self.managers = coordinator.single_type_managers
@@ -63,6 +66,7 @@ class FrontierIndex:
         self.hash_fn = hash_fn
         self.pages = pages
         self.states = states
+        self.reserve_full_isl = reserve_full_isl
         self.entries: dict[BlockHash, _Frontier] = {}
         # anchor -> num_tokens -> suffix -> keys
         self._index: dict[BlockHash | None, dict[int, dict[tuple[int, ...], list[BlockHash]]]] = {}
@@ -150,6 +154,23 @@ class FrontierIndex:
             return None
         return lookup.key
 
+    def _fits_pool(self, request: "Request", tail_column: int) -> bool:
+        """Check the vLLM 0.31 reservation for a partial hit in an idle pool.
+
+        Each attention group needs the input pages plus a private copy of
+        the shared tail. An align-mode Mamba group needs the source and its
+        copy, plus a running block if prefill ends in a later column. A
+        partial start cannot export an internal prefill checkpoint.
+        """
+        # Without full-input reservation, align mode stops the first
+        # prefill chunk at the end of the shared tail.
+        columns = cdiv(request.num_tokens, self.block_size) if self.reserve_full_isl else tail_column + 1
+        attention = len(self.pages) * (columns + 1)
+        recurrent = len(self.states) * (2 + int(tail_column + 1 < columns))
+        # Only permanent capacity matters here. Other requests may release
+        # their blocks, but the pool's null block is never available.
+        return attention + recurrent <= self.pool.num_gpu_blocks - 1
+
     def _lookup(
         self,
         request: "Request",
@@ -191,6 +212,10 @@ class FrontierIndex:
                         self._remove(entry)
                     continue
                 k = num_tokens // self.block_size
+                if not self._fits_pool(request, k):
+                    # Try shorter candidates, preserving the native aligned
+                    # hit and junction if no partial hit is feasible.
+                    continue
                 pages = self._prefix_pages(request, blocks, hit, k)
                 if pages is None:
                     continue
@@ -311,16 +336,7 @@ class FrontierIndex:
             key = make_block_hash_with_group_id(entry.key, group_id)
             if cached.contain(key, block.block_id):
                 self.pool._maybe_evict_cached_block(block)
-                self.to_front(block)
         self.num_removed += 1
-
-    def to_front(self, block: KVCacheBlock) -> None:
-        """Reuse a free block that just lost its keys before any cached block."""
-        if block.ref_cnt or block.prev_free_block is None:
-            return
-        queue = self.pool.free_block_queue
-        queue.remove(block)
-        queue.prepend_n([block])
 
     def forget(self, request_id: str) -> None:
         """The request finished: its lookup goes."""

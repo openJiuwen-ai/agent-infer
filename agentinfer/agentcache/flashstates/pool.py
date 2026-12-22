@@ -45,12 +45,32 @@ class FlashBlockPool(BlockPool):
         assert not block.is_null and block.block_hash is None
         self._insert_block_hash(key, block, num_tokens)
 
+    def _insert_block_hash(
+        self, block_hash_with_group_id: BlockHashWithGroupId, block: KVCacheBlock, num_tokens: int | None
+    ) -> None:
+        """Notify dependent checkpoints after the page is visible to prefix lookups."""
+        super()._insert_block_hash(block_hash_with_group_id, block, num_tokens)
+        self.checkpoints.eviction.key_cached(block_hash_with_group_id)
+
     def _emit_block_removed_events(self, block_hashes: list[BlockHashWithGroupId]) -> None:
         # v0.31 calls this for eviction, re-key and promotion, never for a move
         # to another block under the same key.
         super()._emit_block_removed_events(block_hashes)
         if block_hashes:
             self.checkpoints.keys_removed(block_hashes)
+
+    def _maybe_evict_cached_block(self, block: KVCacheBlock) -> bool:
+        """Keep free blocks without keys ahead of every cached victim.
+
+        Explicit invalidation can strip a key anywhere in the queue. Move
+        the page at that point so allocations only have to inspect the head.
+        Blocks in use or already popped for allocation are off the queue.
+        """
+        removed = super()._maybe_evict_cached_block(block)
+        if removed and block.ref_cnt == 0 and block.prev_free_block is not None:
+            self.free_block_queue.remove(block)
+            self.free_block_queue.prepend_n([block])
+        return removed
 
     def get_new_blocks(self, num_blocks: int) -> list[KVCacheBlock]:
         if 0 < num_blocks <= self.get_num_free_blocks():

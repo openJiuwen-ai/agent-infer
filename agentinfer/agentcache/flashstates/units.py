@@ -14,7 +14,7 @@ its prefix path, the one its request resumed from or cached before it.
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from vllm.v1.core.kv_cache_utils import BlockHash
+from vllm.v1.core.kv_cache_utils import BlockHash, BlockHashWithGroupId
 
 
 @dataclass(slots=True, eq=False)
@@ -32,8 +32,13 @@ class RecoveryUnit:
     fallback: BlockHash | None = None
     size: int = 1
     dirty: bool = True
-    dead: bool = False
+    missing_pages: set[BlockHashWithGroupId] = field(default_factory=set)
     version: int = -1
+
+    @property
+    def dead(self) -> bool:
+        """A checkpoint is unusable until every missing attention page returns."""
+        return bool(self.missing_pages)
 
     @property
     def is_branch_point(self) -> bool:

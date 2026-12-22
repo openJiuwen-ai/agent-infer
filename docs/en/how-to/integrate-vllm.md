@@ -109,6 +109,9 @@ The policy rejects removed legacy keys instead of silently ignoring them. Replac
 
 ### Try the experimental FlashStates cache
 
+> **For experiments only.** Frontier changes prefill segmentation. Some probes produced different greedy outputs
+> with cache reuse and cold recomputation. Compare the generated token IDs for the same input under a fresh `cache_salt`.
+
 This option targets upstream vLLM 0.31.0. AgentInfer injects a cache manager and GPU worker at startup through the
 Progress-TTL bridge. It leaves the installed vLLM files unchanged.
 
@@ -116,6 +119,11 @@ Omit `agentcache.flashstates` or set its `mode` to `off` (the default) to keep n
 The only supported policy, `frontier_gds`, enables Frontier and GreedyDual-Size (GDS) together.
 Frontier supplements native checkpoints with snapshots at decode block boundaries and the last processed token.
 GDS ranks a recurrent checkpoint together with its attention KV dependencies by prefill time saved per block.
+
+Reusing a partial tail needs extra space for copy-on-write. If even an idle pool cannot fit the reservation,
+the scheduler falls back to an aligned prefix or recomputes from the start. Temporary contention follows normal
+vLLM scheduling. Allocations use free pages without cache keys first. GDS prefers to retain pages needed by waiting
+requests and restores a checkpoint's benefit only once all its missing attention pages are present again.
 
 Set `prefill_cost_coefficients` when using `frontier_gds` and omit it when FlashStates is off.
 The first value is the positive base time in seconds per token. The second is the
@@ -143,9 +151,7 @@ tokens. `evicted_units` counts GDS victims chosen to satisfy allocations.
 
 Use Model Runner V2 and a single local pool shared by full attention and Mamba, with equal scheduling, hashing
 and group block sizes. Disable MORI, speculation, ReplaySSM, external KV connectors, KV events, pipeline
-parallelism and context parallelism. Frontier changes prefill segmentation. Compare token IDs against cold
-recomputation of the same input under a fresh `cache_salt`. Greedy outputs have differed in some probes.
-Keep this feature experimental while investigating those differences.
+parallelism and context parallelism.
 
 ## Understand CLI Delegation
 

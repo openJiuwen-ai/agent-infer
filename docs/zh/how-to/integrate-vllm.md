@@ -103,6 +103,9 @@ deadline：用请求前方剩余轮数除以近期聚合请求吞吐，乘以 `f
 
 ### 试用 FlashStates 混合缓存
 
+> **仅用于实验。** Frontier 会改变预填充分段，实测中曾出现复用缓存和冷重算的贪心输出不一致。
+> 请用相同的输入和新的 `cache_salt` 做冷重算对照，逐个核对生成的 token ID。
+
 此选项仅面向官方 vLLM 0.31.0。AgentInfer 在启动时注入缓存管理器和 GPU Worker，保留原有的
 Progress-TTL 调度入口。无需安装 vLLM 分支或改写安装目录。
 
@@ -110,6 +113,10 @@ Progress-TTL 调度入口。无需安装 vLLM 分支或改写安装目录。
 唯一支持的策略是 `frontier_gds`，同时启用 Frontier 和 GreedyDual-Size（GDS）。
 Frontier 在原有整块检查点基础上，额外保存解码跨块时的快照和最后一个已计算 token 的状态。
 GDS 将循环状态与其依赖的注意力 KV 块一起管理，按每个块可节省的预填充时间选择淘汰对象。
+
+复用未填满的尾块需要额外的写时复制空间。如果整个块池也无法满足这次准入，调度器会回退到可用的
+整块前缀，必要时从头计算。其他请求临时占用空间时，仍按 vLLM 的调度规则等待。
+分配时优先使用没有缓存键的空闲块。GDS 尽量保留等待请求需要的块，所有缺失的注意力页补齐后才恢复检查点的收益评分。
 
 启用 `frontier_gds` 时必须填写 `prefill_cost_coefficients`，关闭时请省略该字段。
 数组中的两个值分别表示每个 token 的基础耗时（秒）和上下文每增加十万 token 后的每 token 额外耗时（秒）。
@@ -135,8 +142,6 @@ VLLM_USE_V2_MODEL_RUNNER=1 vllm serve /path/to/Qwen3-Coder-Next-FP8 \
 
 当前支持 Model Runner V2、本地单一块池、全注意力与 Mamba 混合模型，要求调度块、哈希块和各组块长相同。
 请关闭 MORI、推测解码、ReplaySSM、外部 KV 连接器、KV 事件、流水线和上下文并行。
-Frontier 会改变预填充分段。验证时用相同输入和不同的 `cache_salt` 对照冷重算，逐 token 核对生成结果。
-目前已有贪心输出不一致的样例，建议仅用于实验。
 
 ## 了解 CLI 委托行为
 

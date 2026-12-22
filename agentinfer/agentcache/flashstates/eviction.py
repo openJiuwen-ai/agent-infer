@@ -129,6 +129,7 @@ class GreedyDualSizeEviction:
         self._fresh: set[BlockHash] = set()
         # Ids of the blocks with a live orphan entry.
         self._orphans: set[int] = set()
+        self._parked_orphans: dict[int, KVCacheBlock] = {}
         # Block id -> rank of the first waiting request whose hit reads it.
         self._pinned_blocks: dict[int, int] = {}
         self._pinned_at = float("-inf")
@@ -203,9 +204,22 @@ class GreedyDualSizeEviction:
                 if unit is None:
                     continue
                 unit.dirty = True
-                if lost and not unit.dead:
-                    unit.dead = True
-                    self._push(unit)
+                if lost:
+                    was_live = not unit.dead
+                    unit.missing_pages.add(grouped)
+                    if was_live:
+                        self._push(unit)
+
+    def key_cached(self, grouped: BlockHashWithGroupId) -> None:
+        """Restore GDS value when the last missing page on a path is rebuilt."""
+        for key in self.on_path.get(get_block_hash(grouped), ()):
+            unit = self.units.get(key)
+            if unit is None or grouped not in unit.missing_pages:
+                continue
+            unit.missing_pages.remove(grouped)
+            unit.dirty = True
+            if not unit.dead:
+                self._push(unit)
 
     def on_blocks_freed(self, blocks: list[KVCacheBlock]) -> None:
         """``blocks`` (cached) went back to the free queue. A unit whose state
@@ -406,7 +420,7 @@ class GreedyDualSizeEviction:
         heapq.heappush(self.heap, (self._score(unit), unit.version, unit.key))
 
     def _push_orphan(self, block: KVCacheBlock) -> None:
-        if block.block_id in self._orphans:
+        if block.block_id in self._orphans or block.block_id in self._parked_orphans:
             return
         self._orphans.add(block.block_id)
         heapq.heappush(self.heap, (self.clock, next(self._seq), block))
@@ -459,12 +473,16 @@ class GreedyDualSizeEviction:
     def _admit(self, unit: RecoveryUnit) -> None:
         """``unit``'s blocks are free. Under pressure (no keyless free block) a
         unit whose score is below every other's goes at once."""
+        # Waiting lookups may have pinned a newly published checkpoint
+        # before settle() processes it. Retry admission once the pin expires.
+        if self._pinned(unit):
+            return
         self._fresh.discard(unit.key)
         if self._keyless_front():
             return
         low = self._lowest(unit.key)
         if low is not None and self._score(unit) < low:
-            self._to_front(self._evict(unit))
+            self._evict(unit)
 
     def _lowest(self, exclude: BlockHash) -> float | None:
         """The lowest score of a live entry other than ``exclude``'s; stale
@@ -495,16 +513,13 @@ class GreedyDualSizeEviction:
         while ready < num_blocks and node is not None and node is not end and not self._keyed(node):
             ready += 1
             node = node.next_free_block
-        need = num_blocks - ready
-        out: list[KVCacheBlock] = []
-        while len(out) < need:
+        # The pool moves every invalidated free block to the front.
+        while ready < num_blocks:
             blocks = self._pop()
             if blocks is None:
+                self._pool_order(num_blocks - ready)
                 break
-            out.extend(blocks)
-        self._to_front(out)
-        if len(out) < need:
-            self._pool_order(need - len(out))
+            ready += len(blocks)
 
     def _pop(self) -> list[KVCacheBlock] | None:
         """Evict the free unit or orphan with the lowest score; its freed
@@ -516,6 +531,9 @@ class GreedyDualSizeEviction:
                 heapq.heappop(heap)
                 self._orphans.discard(ref.block_id)
                 if self._orphan(ref):
+                    if ref.block_id in self._pinned_blocks:
+                        self._parked_orphans[ref.block_id] = ref
+                        continue
                     self.pool._maybe_evict_cached_block(ref)
                     return [ref]
                 continue
@@ -602,6 +620,13 @@ class GreedyDualSizeEviction:
                     if not block.is_null:
                         pinned.setdefault(block.block_id, rank)
         self._pinned_blocks = pinned
+        # Block IDs can be recycled between refreshes. Check ownership
+        # again before returning an orphan to the heap.
+        for block_id, block in list(self._parked_orphans.items()):
+            if block_id not in pinned:
+                del self._parked_orphans[block_id]
+                if self._orphan(block):
+                    self._push_orphan(block)
 
     def settle(self) -> None:
         """Bookkeeping outside allocations: removed units leave their pages'
@@ -649,6 +674,7 @@ class GreedyDualSizeEviction:
         self._parked.clear()
         self._fresh.clear()
         self._orphans.clear()
+        self._parked_orphans.clear()
         self.clock = 0.0
         self._pinned_blocks.clear()
         self._pinned_at = float("-inf")
