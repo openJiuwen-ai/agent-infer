@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from agentinfer.agentbench.benchkit.compare import load_summary
@@ -24,6 +26,7 @@ from .case_loader import (
     prepare_runs_as_root,
     resolve_benchmark_run_as_user,
 )
+from .ci_output import print_log_tail
 from .server import managed_vllm
 
 
@@ -51,7 +54,7 @@ def run_benchmark(
 
         argv = build_benchmark_argv(config, output_dir)
         with managed_vllm(config) if manage_server else nullcontext():
-            _invoke_benchmark(config, argv)
+            _invoke_benchmark(config, argv, output_dir)
 
     return output_dir
 
@@ -75,25 +78,64 @@ def _repo_cache_owner(config: E2EConfig):
         _chown_tree(cache, uid, gid)
 
 
-def _invoke_benchmark(config: E2EConfig, argv: list[str]) -> None:
+def _invoke_benchmark(config: E2EConfig, argv: list[str], output_dir: Path) -> None:
     prefix = f"[benchmark:{config.scenario.value}] "
     if len(argv) >= 2 and argv[0] == "sudo":
         print(f"{prefix}running bench via sudo -u {argv[2]}", flush=True)
     else:
         print(f"{prefix}running: {' '.join(argv)}", flush=True)
-    completed = subprocess.run(
-        argv,
-        check=False,
-        text=True,
-        capture_output=True,
-        env=build_benchmark_env(),
+    reported: set[Path] = set()
+    with (
+        TemporaryDirectory() as temporary_dir,
+        (Path(temporary_dir) / "benchmark.log").open("w+b") as log,
+        subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=build_benchmark_env()) as process,
+    ):
+        try:
+            while True:
+                try:
+                    status = process.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    _report_finished_tasks(output_dir, config.task_num, reported, prefix)
+        except BaseException:
+            process.kill()
+            raise
+        _report_finished_tasks(output_dir, config.task_num, reported, prefix)
+        if status:
+            print_log_tail("Benchmark command output", log)
+            raise RuntimeError(f"benchmark exited with code {status}")
+
+    try:
+        summary = load_summary(output_dir)
+    except (OSError, ValueError):
+        return
+    tasks = summary["tasks"]
+    print(
+        f"{prefix}completed={tasks['completed']} failed={tasks['failed']} "
+        f"requests={summary['requests']['requests']} elapsed={summary['run_wall_time_seconds']:.1f}s",
+        flush=True,
     )
-    if completed.returncode != 0:
-        if completed.stdout:
-            print(completed.stdout, flush=True)
-        if completed.stderr:
-            print(completed.stderr, flush=True)
-        raise RuntimeError(f"benchmark exited with code {completed.returncode}")
+
+
+def _report_finished_tasks(output_dir: Path, task_num: int, reported: set[Path], prefix: str) -> None:
+    for path in sorted((output_dir / "tasks").glob("*/result.json")):
+        if path in reported:
+            continue
+        try:
+            result = json.loads(path.read_bytes())
+            task = result["instance_id"]
+            outcome = result["outcome"]
+            elapsed = float(result["duration_seconds"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        reported.add(path)
+        reason = result.get("termination_reason")
+        failure = f" reason={reason!r}" if reason else ""
+        print(
+            f"{prefix}finished={len(reported)} requested={task_num} "
+            f"task={task!r} outcome={outcome!r} elapsed={elapsed:.1f}s{failure}",
+            flush=True,
+        )
 
 
 def dataset_marker_paths(output_dir: Path, dataset: str = "swebench") -> tuple[Path, ...]:

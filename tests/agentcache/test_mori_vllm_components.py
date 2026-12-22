@@ -267,7 +267,7 @@ def test_mori_serve_preserves_native_async_scheduler_dispatch(flag):
 
 @pytest.mark.cpu
 @pytest.mark.parametrize("work", ["idle", "waiting", "previous_forward", "paused"])
-def test_mori_restores_admission_ratio_only_at_native_idle(work):
+def test_mori_native_pending_work_without_admission_ratio(work):
     from vllm.v1.core.sched.interface import PauseState
     from vllm.v1.core.sched.request_queue import FCFSRequestQueue
 
@@ -286,15 +286,14 @@ def test_mori_restores_admission_ratio_only_at_native_idle(work):
     scheduler.processed_step_seq = 0
     if work == "waiting":
         scheduler.waiting.add_request(SimpleNamespace(request_id="waiting"))
-    scheduler.new_token_ratio = 0.1
 
     assert scheduler.has_requests() == (work == "waiting")
-    assert scheduler.new_token_ratio == (0.7 if work == "idle" else 0.1)
+    assert not hasattr(scheduler, "new_token_ratio")
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize("overlap", [False, True])
-def test_mori_restores_admission_ratio_after_empty_forward_steps(overlap):
+@pytest.mark.parametrize("preempted", [False, True])
+def test_mori_ignores_output_caps_after_forward_and_retraction(preempted):
     from vllm.v1.core.sched.interface import PauseState
 
     from agentinfer.agentcache.mori.engine.scheduler import MoriScheduler, PrefillBatch
@@ -303,23 +302,18 @@ def test_mori_restores_admission_ratio_after_empty_forward_steps(overlap):
     scheduler._pause_state = PauseState.UNPAUSED
     scheduler.current_step = 0
     scheduler.kv_cache_manager = SimpleNamespace(new_step_starts=lambda: None, hiradix=SimpleNamespace(epoch=0))
-    scheduler.running = []
     scheduler.waiting = []
     scheduler.kv_holding_waiting = []
     scheduler.finished_recving_kv_req_ids = set()
     scheduler.failed_decodes = set()
-    scheduler._overlap = overlap
-    scheduler.new_token_ratio = 0.1
+    # The survivor exposes observed progress but no sampling limit.
+    scheduler.running = [SimpleNamespace(is_prefill_chunk=False, num_output_tokens=1)]
     scheduled = iter([{"running": 1}, {}, {}])
     scheduler._schedule_batch = lambda *_: (
-        SimpleNamespace(num_scheduled_tokens=next(scheduled), preempted_req_ids=set()),
+        SimpleNamespace(num_scheduled_tokens=next(scheduled), preempted_req_ids={"victim"} if preempted else set()),
         PrefillBatch(),
     )
-
-    scheduler.schedule()
-    after_forward = scheduler.new_token_ratio
-    assert after_forward < 0.1
-    scheduler.schedule()
-    assert scheduler.new_token_ratio == (after_forward if overlap else 0.7)
-    scheduler.schedule()
-    assert scheduler.new_token_ratio == 0.7
+    assert scheduler.schedule().num_scheduled_tokens == {"running": 1}
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert not hasattr(scheduler, "new_token_ratio")

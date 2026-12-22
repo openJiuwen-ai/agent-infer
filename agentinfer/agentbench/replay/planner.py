@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import uuid
 from collections.abc import Iterable
@@ -25,6 +26,10 @@ from .timing import (
 )
 from .unified_trace_ir import PromptReference, UnifiedTraceIR
 
+logger = logging.getLogger(__name__)
+
+LARGE_IDLE_GAP_WARNING_SECONDS = 300.0
+_MAX_WARNING_REPRESENTATIVES = 5
 ContextMode = Literal["none", "independent", "append", "trim", "reset"]
 _CONTEXT_FREE_PROMPT_KINDS = frozenset({"lead_title", "lead_name"})
 
@@ -460,6 +465,10 @@ def _workload_config(config: ReplayBenchConfig, planner_version: str) -> dict[st
     replay.pop("trace_path", None)
     if config.replay.trace_type != "agentX":
         replay.pop("max_inflight_requests", None)
+    if config.replay.trace_gap_scale is None:
+        replay.pop("trace_gap_scale", None)
+    if config.replay.max_replay_idle_seconds is None:
+        replay.pop("max_replay_idle_seconds", None)
     return {
         "task_num": config.experiment.task_num,
         "max_concurrency": config.experiment.max_concurrency,
@@ -515,11 +524,159 @@ def _context_plan(
     return None, "reset"
 
 
+@dataclass(frozen=True)
+class _LongWaitSample:
+    """One runtime-only record of a long planned wait or placeholder duration."""
+
+    seconds: float
+    node_type: Literal["request", "timing_dependency"]
+    runtime_request_id: str
+    task_id: str
+    session_id: str
+    dependency_kind: str | None = None
+
+    def format_entry(self) -> str:
+        """Render one representative node using runtime identifiers only."""
+
+        details = (
+            f"{self.node_type} {self.runtime_request_id} "
+            f"({self.seconds:.1f}s, task_id={self.task_id}, session_id={self.session_id}"
+        )
+        if self.dependency_kind is not None:
+            details += f", dependency_kind={self.dependency_kind}"
+        return f"{details})"
+
+
+class _LongWaitBucket:
+    """Track total count, maximum duration, and top representative nodes."""
+
+    def __init__(self, limit: int = _MAX_WARNING_REPRESENTATIVES) -> None:
+        self._limit = limit
+        self.count = 0
+        self.max_seconds = 0.0
+        self._samples: list[_LongWaitSample] = []
+
+    def record(self, sample: _LongWaitSample) -> None:
+        self.count += 1
+        if sample.seconds > self.max_seconds:
+            self.max_seconds = sample.seconds
+        self._samples.append(sample)
+        self._samples.sort(key=lambda item: (-item.seconds, item.task_id, item.runtime_request_id))
+        if len(self._samples) > self._limit:
+            del self._samples[self._limit :]
+
+    def top_samples(self) -> tuple[_LongWaitSample, ...]:
+        return tuple(self._samples)
+
+
+def _emit_wait_bucket(
+    bucket: _LongWaitBucket,
+    *,
+    noun_singular: str,
+    noun_plural: str,
+    guidance: str,
+) -> None:
+    if bucket.count == 0:
+        return
+    noun = noun_singular if bucket.count == 1 else noun_plural
+    samples = bucket.top_samples()
+    preview = "; ".join(sample.format_entry() for sample in samples)
+    extra = bucket.count - len(samples)
+    suffix = f"; +{extra} more" if extra > 0 else ""
+    logger.warning(
+        "Replay plan contains %d %s exceeding %.0fs (max=%.1fs; examples: %s%s); "
+        "%s; inspect replay-plan.json by runtime_request_id for full details",
+        bucket.count,
+        noun,
+        LARGE_IDLE_GAP_WARNING_SECONDS,
+        bucket.max_seconds,
+        preview,
+        suffix,
+        guidance,
+    )
+
+
+class _PlanTimingWarnings:
+    """Aggregate long planned waits and placeholder durations across a plan."""
+
+    def __init__(self) -> None:
+        self.trace_gaps = _LongWaitBucket()
+        self.lognormal_gaps = _LongWaitBucket()
+        self.placeholder_durations = _LongWaitBucket()
+
+    def record_task(
+        self,
+        task: ReplayTaskPlan,
+        requests: tuple[ReplayRequest, ...],
+        interval_mode: str,
+    ) -> None:
+        for node, request in zip(task.requests, requests, strict=True):
+            if node.effective_interval_seconds > LARGE_IDLE_GAP_WARNING_SECONDS:
+                sample = _LongWaitSample(
+                    seconds=node.effective_interval_seconds,
+                    node_type=node.node_type,
+                    runtime_request_id=node.runtime_request_id,
+                    task_id=task.task_id,
+                    session_id=task.runtime_session_id,
+                    dependency_kind=request.dependency_kind,
+                )
+                bucket = (
+                    self.lognormal_gaps
+                    if interval_mode == "lognormal" and request.dependency_kind == "same_agent"
+                    else self.trace_gaps
+                )
+                bucket.record(sample)
+            if (
+                node.node_type == "timing_dependency"
+                and node.effective_duration_seconds is not None
+                and node.effective_duration_seconds > LARGE_IDLE_GAP_WARNING_SECONDS
+            ):
+                self.placeholder_durations.record(
+                    _LongWaitSample(
+                        seconds=node.effective_duration_seconds,
+                        node_type=node.node_type,
+                        runtime_request_id=node.runtime_request_id,
+                        task_id=task.task_id,
+                        session_id=task.runtime_session_id,
+                    )
+                )
+
+    def emit(self) -> None:
+        _emit_wait_bucket(
+            self.trace_gaps,
+            noun_singular="planned pre-request idle gap from historical trace timing",
+            noun_plural="planned pre-request idle gaps from historical trace timing",
+            guidance=(
+                "set replay.trace_gap_scale or replay.max_replay_idle_seconds to scale or cap historical trace gaps"
+            ),
+        )
+        _emit_wait_bucket(
+            self.lognormal_gaps,
+            noun_singular="planned pre-request idle gap from lognormal same-agent sampling",
+            noun_plural="planned pre-request idle gaps from lognormal same-agent sampling",
+            guidance=(
+                "set replay.max_replay_idle_seconds or adjust replay.interval_lognormal anchors "
+                "(p50_seconds/p95_seconds/p99_seconds) to bound sampled same-agent gaps"
+            ),
+        )
+        _emit_wait_bucket(
+            self.placeholder_durations,
+            noun_singular="timing_dependency placeholder simulated duration",
+            noun_plural="timing_dependency placeholder simulated durations",
+            guidance=(
+                "replay.max_replay_idle_seconds caps only pre-request waits (effective_interval_seconds) "
+                "and does not cap timing_dependency simulated durations (effective_duration_seconds)"
+            ),
+        )
+
+
 def _task_plan(
     config: ReplayBenchConfig,
     sampled: SampledSession,
     interval_model: IntervalModel,
+    warnings: _PlanTimingWarnings | None = None,
 ) -> ReplayTaskPlan:
+    task_id = f"replay-{sampled.task_index:06d}"
     requests = _required_requests(sampled.source)
     token_targets = {request.key: (request.input_tokens, request.output_tokens) for request in requests}
     nodes: list[ReplayPlanNode] = []
@@ -532,12 +689,19 @@ def _task_plan(
         planned_input_tokens, planned_output_tokens = token_targets[request.key]
         if config.replay.prompt_shape == "agentX_snapshot" and planned_output_tokens == 0:
             planned_output_tokens = 1
+        runtime_request_id = _runtime_request_id(
+            sampled.runtime_session_id,
+            request.key,
+        )
+        interval = effective_interval_seconds(
+            config.replay,
+            request,
+            interval_model,
+            sampled.runtime_session_id,
+        )
         nodes.append(
             ReplayPlanNode(
-                runtime_request_id=_runtime_request_id(
-                    sampled.runtime_session_id,
-                    request.key,
-                ),
+                runtime_request_id=runtime_request_id,
                 source_key=request.key,
                 source_status=request.historical_status,
                 prompt_recipe_key=request.prompt_recipe_key,
@@ -550,12 +714,7 @@ def _task_plan(
                 send_after=request.send_after,
                 context_after=context_after,
                 context_mode=context_mode,
-                effective_interval_seconds=effective_interval_seconds(
-                    config.replay,
-                    request,
-                    interval_model,
-                    sampled.runtime_session_id,
-                ),
+                effective_interval_seconds=interval,
                 effective_duration_seconds=(
                     (request.finished_at - request.started_at).total_seconds()
                     if request.replay_kind == "timing_dependency"
@@ -580,8 +739,8 @@ def _task_plan(
                 source_request_purpose=request.source_request_purpose,
             )
         )
-    return ReplayTaskPlan(
-        task_id=f"replay-{sampled.task_index:06d}",
+    task = ReplayTaskPlan(
+        task_id=task_id,
         task_index=sampled.task_index,
         sample_ordinal=sampled.sample_ordinal,
         runtime_session_id=sampled.runtime_session_id,
@@ -589,6 +748,9 @@ def _task_plan(
         source_task_id=sampled.source.source_task_id,
         requests=tuple(nodes),
     )
+    if warnings is not None:
+        warnings.record_task(task, requests, config.replay.interval_mode)
+    return task
 
 
 def _validate_acyclic(nodes: Iterable[ReplayPlanNode]) -> None:
@@ -1191,12 +1353,14 @@ def build_replay_plan(
         seed=config.replay.sample_seed,
         plan_namespace=plan_namespace,
     )
-    tasks = tuple(_task_plan(config, sampled_session, interval_model) for sampled_session in sampled)
+    warnings = _PlanTimingWarnings()
+    tasks = tuple(_task_plan(config, sampled_session, interval_model, warnings) for sampled_session in sampled)
     _validate_plan(
         tasks,
         allow_unknown_context=config.replay.prompt_shape == "tracelab_synthetic",
         allow_hash_snapshot=config.replay.prompt_shape == "agentX_snapshot",
     )
+    warnings.emit()
     workload = {
         "source_sha256": analysis.source_sha256,
         "source_bundle_sha256": trace_ir.bundle_sha256 if trace_ir is not None else None,

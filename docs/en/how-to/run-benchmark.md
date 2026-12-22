@@ -44,6 +44,18 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+For missing task-source commits, the shared downloader tries GitHub directly twice, then tries the configured
+mirror twice after network failures. Both routes use HTTP/1.1 with a 60-second timeout per fetch.
+Buildkite sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as the fallback; the image
+does not install a global GitHub URL rewrite. An unset mirror selects two direct attempts only.
+HTTP 429 and explicit rate-limit or abuse-detection responses, including secondary-limit HTTP 403, wait
+20, 40, then 80 seconds plus up to five seconds of random jitter within that attempt budget.
+HTTP 408, HTTP 5xx, and other transport failures wait five seconds. Ordinary HTTP 403 and authentication,
+ownership, or missing-ref errors fail immediately. Waiting respects cancellation and the caller's deadline.
+The E2E sudo wrapper explicitly forwards `GITHUB_GIT_BASE_URL` to benchmark subprocesses.
+Host checkout fallback uses the same proxy; install the
+[checkout policy](../../../.buildkite/agent-checkout/README.md) on the agents to update it.
+
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
 ## Run Terminal-Bench 4.1.0
@@ -345,6 +357,8 @@ The `single` profile runs without plan mode and omits `exit_plan_mode` from the 
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
+After implementation and verification, the lead reports the changes and test results (including any required tests
+that failed or were not run) in a text-only final response without calling tools.
 
 The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
 A fourth identical read within the last eight tool calls

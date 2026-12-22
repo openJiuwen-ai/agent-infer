@@ -121,8 +121,13 @@ class TransitionController:
         apply_transition: host runtime callback that validates and commits one typed request.
     """
 
-    def __init__(self, apply_transition: Callable[[TransitionRequest], TransitionResult]) -> None:
+    def __init__(
+        self,
+        apply_transition: Callable[[TransitionRequest], TransitionResult],
+        apply_batch: Callable[[tuple[TransitionRequest, ...]], tuple[TransitionResult, ...]] | None = None,
+    ) -> None:
         self._apply_transition = apply_transition
+        self._apply_batch = apply_batch
         self._applied_requests: list[TransitionRequest] = []
 
     def apply(self, request: TransitionRequest) -> TransitionResult:
@@ -137,6 +142,21 @@ class TransitionController:
         if result.applied:
             self._applied_requests.append(request)
         return result
+
+    def apply_atomic(self, requests: tuple[TransitionRequest, ...]) -> bool:
+        """Publish a validated all-or-nothing plan through the host."""
+        if not requests or self._apply_batch is None:
+            return False
+        results = self._apply_batch(requests)
+        if not results:
+            return False
+        if len(results) != len(requests) or any(
+            not result.applied or result.kind is not request.kind or result.program != request.program
+            for request, result in zip(requests, results, strict=False)
+        ):
+            raise ValueError("invalid atomic transition result")
+        self._applied_requests.extend(requests)
+        return True
 
     def take_applied_requests(self) -> tuple[TransitionRequest, ...]:
         """Return and clear the accepted transition ledger since the previous call."""
