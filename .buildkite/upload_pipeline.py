@@ -42,6 +42,7 @@ _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
 GPU_LANES = {"ready": "test-ready.yml", "nightly-test": "test-nightly.yml"}
+DOC_SUFFIXES = (".md", ".rst")
 
 
 def _load(path: Path) -> dict:
@@ -83,7 +84,7 @@ def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
         added = {
             path
             for status, path in zip(fields[::2], paths, strict=True)
-            if status == "A" and path.startswith("agentinfer/") and not path.endswith((".md", ".rst"))
+            if status == "A" and path.startswith("agentinfer/") and not path.endswith(DOC_SUFFIXES)
         }
         if added and _has_unclassified_sources(added):
             return None
@@ -105,7 +106,13 @@ def _matches_changes(dependencies: list[str], changed_files: list[str] | None, l
         raise SystemExit(f"source_file_dependencies must include at least one path in {label!r}")
 
     def matches(path: str, rules: list[str]) -> bool:
-        return any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in rules)
+        if path in rules:
+            return True
+        if path.endswith(DOC_SUFFIXES):
+            return False
+        # Match dir/* only for direct children, even when an adapter lives under dir/.
+        parent = path.rpartition("/")[0]
+        return f"{parent}/*" in rules or any(rule.endswith("/") and path.startswith(rule) for rule in rules)
 
     # An exclusion only removes that path. Other files in the PR can still select this job.
     return not changed_files or any(matches(path, included) and not matches(path, excluded) for path in changed_files)

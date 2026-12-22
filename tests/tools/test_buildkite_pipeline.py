@@ -25,6 +25,8 @@ TWO_GPU = {FUNCTION, SWE, TERMINAL}
 BASELINE = "nightly-accuracy-baseline"
 AGENTINFER = "nightly-accuracy-agentinfer"
 NIGHTLY_JOBS = {BASELINE, AGENTINFER}
+ALL_ACCURACY = {SWE, TERMINAL} | NIGHTLY_JOBS
+ALL_TWO_GPU = TWO_GPU | NIGHTLY_JOBS
 ONE_GPU = {"serve-smoke", "mori-tests"}
 PR_ENV = {"BUILDKITE_PULL_REQUEST": "7", "BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main"}
 
@@ -115,13 +117,13 @@ def upload(monkeypatch, uploader):
         (["README.md", "docs/zh/explanation/benchmark-methodology.md"], set()),
         (["tests/agentbench/test_correctness_ci.py"], set()),
         (["tests/tools/test_buildkite_pipeline.py"], set()),
-        (["tests/helpers/test_marks.py"], set()),
+        (["tests/helpers/test_marks.py"], TWO_GPU),
         (["tests/e2e/perf/run_benchmark.py"], set()),
         ([".buildkite/test-nightly.yml"], set()),
         ([".buildkite/test-cpu.yml"], set()),
         (["agentinfer/agentcache/core/scheduler.py"], {SWE}),
         (["agentinfer/agentbench/agents/jiuwenswarm/runtime.py"], TWO_GPU),
-        (["agentinfer/scheduling/runtime.py"], {SWE}),
+        (["agentinfer/scheduling/runtime.py"], TWO_GPU),
         (["agentinfer-other/file.py"], set()),
         (["setup.py.bak"], set()),
         (["docker/Dockerfile"], TWO_GPU),
@@ -137,20 +139,22 @@ def upload(monkeypatch, uploader):
         (["tests/helpers/marks.py"], TWO_GPU),
         (["tests/e2e/conftest.py"], TWO_GPU),
         (["tests/e2e/helpers/server.py"], TWO_GPU),
-        (["tests/e2e/helpers/benchmark.py"], {SWE, TERMINAL}),
+        (["tests/e2e/helpers/benchmark.py"], TWO_GPU),
         (["tests/e2e/acc/__init__.py"], {SWE, TERMINAL}),
         (["tests/e2e/function/__init__.py"], {FUNCTION}),
         (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], {FUNCTION}),
-        (["tests/e2e/function/agentbench/test_smoke_task.py"], set()),
+        (["tests/e2e/function/agentbench/test_smoke_task.py"], {FUNCTION}),
+        (["tests/e2e/function/agentbench/jiuwenswarm/test_live_swebench.py"], {FUNCTION}),
+        (["tests/e2e/function/tracereplay/test_replay.py"], set()),
         (["tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"], set()),
-        (["tests/e2e/acc/test_correctness.py"], {SWE}),
+        (["tests/e2e/acc/test_correctness.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {SWE}),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], set()),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], {SWE}),
         (["tests/e2e/acc/conftest.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/output.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], {TERMINAL}),
         (["tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json"], {TERMINAL}),
-        (["tests/e2e/function/agentbench/conftest.py", "tests/e2e/acc/test_correctness.py"], {FUNCTION, SWE}),
+        (["tests/e2e/function/agentbench/conftest.py", "tests/e2e/acc/test_correctness.py"], TWO_GPU),
     ],
 )
 def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expected):
@@ -171,8 +175,8 @@ def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expe
         ([".buildkite/test-ready.yml", ".buildkite/test-cpu.yml"], set()),
         (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], set()),
         (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], set()),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], {BASELINE}),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {AGENTINFER}),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], NIGHTLY_JOBS),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], NIGHTLY_JOBS),
         (["tests/e2e/acc/test_correctness.py"], NIGHTLY_JOBS),
         (["tests/e2e/acc/conftest.py"], NIGHTLY_JOBS),
         (["tests/e2e/helpers/ci_artifacts.py"], NIGHTLY_JOBS),
@@ -218,8 +222,9 @@ def test_cpu_upload_remains_unfiltered(upload, uploader):
 def test_documentation_pr_only_schedules_an_image_for_ready_consumers(upload):
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     assert all(step["agents"]["queue"] == "L20-cpu-small" for step in bootstrap["steps"])
-    assert upload("nightly-test", ["README.md"]) is None
-    pipeline = upload("nightly-test,ready", ["README.md"])
+    docs = ["README.md", ".buildkite/README.md", "tests/e2e/acc/README.md", "agentinfer/agentbench/README.md"]
+    assert upload("nightly-test", docs) is None
+    pipeline = upload("nightly-test,ready", docs)
     assert {job["key"] for job in leaf_steps(pipeline["steps"])} == ONE_GPU
 
 
@@ -230,32 +235,27 @@ def test_documentation_pr_only_schedules_an_image_for_ready_consumers(upload):
         (["agentbench/agents/zcode/prompt.cjs"], NIGHTLY_JOBS),
         (["agentbench/agents/dsh/profiles.py"], NIGHTLY_JOBS),
         (["agentbench/agents/jiuwenswarm/hooks.py"], TWO_GPU | {BASELINE}),
-        (["agentbench/agents/registry.py"], TWO_GPU | NIGHTLY_JOBS),
-        (["agentbench/agents/contracts.py"], TWO_GPU | NIGHTLY_JOBS),
-        (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], {TERMINAL}),
-        (["agentbench/benchkit/terminalbench.py"], {TERMINAL}),
-        (["agentbench/benchkit/harbor_jiuwenswarm.py"], {TERMINAL}),
-        (["agentbench/benchkit/swebench.py"], {SWE} | NIGHTLY_JOBS),
+        (["agentbench/agents/registry.py"], ALL_TWO_GPU),
+        (["agentbench/agents/contracts.py"], ALL_TWO_GPU),
+        (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], TWO_GPU | {BASELINE}),
+        (["agentbench/benchkit/terminalbench.py"], ALL_TWO_GPU),
+        (["agentbench/benchkit/swebench.py"], ALL_TWO_GPU),
         (["agentbench/benchkit/evaluation/runner.py"], {SWE} | NIGHTLY_JOBS),
-        (["agentbench/benchkit/runner.py"], {SWE, TERMINAL} | NIGHTLY_JOBS),
-        (["agentbench/benchkit/dataset.py"], TWO_GPU | NIGHTLY_JOBS),
-        (["agentbench/request_proxy/server.py"], {SWE, TERMINAL} | NIGHTLY_JOBS),
-        (["agentbench/configs/terminalbench_vllm.yaml"], {TERMINAL}),
-        (["agentbench/configs/swebench_vllm_jiuwenswarm.yaml"], {SWE, BASELINE}),
-        (["agentbench/configs/swebench_vllm_dsh.yaml"], NIGHTLY_JOBS),
-        (["agentbench/replay/runner.py"], set()),
-        (["agentbench/configs/replay_agentinfer.yaml"], set()),
-        (["agentbench/benchkit/metrics/router.py"], set()),
-        (["agentbench/benchkit/distribution_plot.py"], set()),
-        (["agentcache/entrypoints/bench.py"], {SWE, TERMINAL} | NIGHTLY_JOBS),
+        (["agentbench/benchkit/metrics/router.py"], ALL_ACCURACY),
+        (["agentbench/request_proxy/server.py"], ALL_ACCURACY),
+        (["agentbench/configs/terminalbench_vllm.yaml"], ALL_ACCURACY),
+        (["agentbench/configs/swebench_vllm_jiuwenswarm.yaml"], ALL_ACCURACY),
+        (["agentbench/replay/runner.py"], ALL_ACCURACY),
+        (["agentbench/replay/converters/adapter.py"], set()),
+        (["agentcache/entrypoints/bench.py"], ALL_ACCURACY),
         (["agentcache/core/controller.py"], {SWE, AGENTINFER}),
         (["agentcache/mori/serving/profile.py"], set()),
         (["agentrouter/agent_hint_affinity/src/lib.rs"], set()),
         (["scheduling/progress_ttl/strategy.py"], {SWE, AGENTINFER}),
         (["scheduling/mori/strategy.py"], set()),
-        (["scheduling/headers.py"], {SWE, TERMINAL} | NIGHTLY_JOBS),
-        (["scheduling/identity.py"], TWO_GPU | NIGHTLY_JOBS),
-        (["agentbench/benchkit/terminalbench.py", "agentcache/core/scheduler.py"], {TERMINAL, SWE, AGENTINFER}),
+        (["scheduling/headers.py"], ALL_TWO_GPU),
+        (["scheduling/identity.py"], ALL_TWO_GPU),
+        (["agentbench/agents/dsh/runtime.py", "agentcache/core/scheduler.py"], NIGHTLY_JOBS | {SWE}),
     ],
 )
 def test_both_labels_share_one_diff_and_one_image(upload, paths, expected):
@@ -269,39 +269,38 @@ def test_both_labels_share_one_diff_and_one_image(upload, paths, expected):
         "agentinfer/agentbench/agents/new_agent/runtime.py",
         "agentinfer/agentbench/agents/jiuwenswarm-extra/runner.py",
         "agentinfer/new_module/feature.py",
-        "agentinfer/agentbench/benchkit/new_feature.py",
+        "agentinfer/agentbench/new_module/feature.py",
     ],
 )
 def test_unclassified_additions_keep_all_jobs_even_in_mixed_diffs(upload, new_source):
     changed = ["agentinfer/agentbench/agents/dsh/runner.py", new_source]
     pipeline = upload("ready,nightly-test", changed, added=[new_source])
-    assert {job["key"] for job in leaf_steps(pipeline["steps"])} == ONE_GPU | TWO_GPU | NIGHTLY_JOBS
+    assert {job["key"] for job in leaf_steps(pipeline["steps"])} == ONE_GPU | ALL_TWO_GPU
 
 
 def test_new_paths_check_dependencies_in_both_lanes_before_falling_back(upload):
     paths = ["agentinfer/agentbench/agents/dsh/new.py", "agentinfer/agentbench/README.md"]
     ready = upload("ready", paths, added=paths)
     assert {job["key"] for job in leaf_steps(ready["steps"])} == ONE_GPU
-    assert upload("nightly-test", ["agentinfer/agentbench/replay/runner.py"]) is None
-    terminal = ["agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"]
+    assert upload("nightly-test", ["agentinfer/scheduling/mori/strategy.py"]) is None
+    terminal = ["tests/e2e/acc/terminalbench/new_test.py"]
     assert upload("nightly-test", terminal, added=terminal) is None
 
 
-def test_swe_cases_trigger_the_corresponding_jobs(upload):
-    # Pytest discovers cases dynamically, but the uploader uses explicit paths.
-    for path in (ROOT / "tests/e2e/acc/cases").rglob("*.json"):
-        cases = load_case_group(path)
-        changed = [path.relative_to(ROOT).as_posix()]
-        if any(
-            case.mark.get("ci") == "ready" and case.benchmark_params.get("agent-type") == "jiuwenswarm"
-            for case in cases
-        ):
-            pipeline = upload("ready", changed)
-            assert SWE in {step.get("key") for step in leaf_steps(pipeline["steps"])}, path
-        nightly = {f"nightly-accuracy-{case.scenario.value}" for case in cases if case.mark.get("ci") == "nightly"}
-        if nightly:
-            pipeline = upload("nightly-test", changed)
-            assert pipeline and nightly <= {step["key"] for step in leaf_steps(pipeline["steps"])}, path
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/e2e/acc/cases/new.json", {SWE} | NIGHTLY_JOBS),
+        ("tests/e2e/acc/terminalbench/cases/new.json", {TERMINAL}),
+        ("tests/e2e/function/agentbench/jiuwenswarm/new_test.py", {FUNCTION}),
+        ("agentinfer/agentbench/agents/dsh/tools/new.py", NIGHTLY_JOBS),
+        ("agentinfer/agentbench/agents/new_shared.py", ALL_TWO_GPU),
+        ("agentinfer/agentcache/core/new.py", {SWE, AGENTINFER}),
+    ],
+)
+def test_new_files_follow_their_directory_without_listing_filenames(upload, path, expected):
+    pipeline = upload("ready,nightly-test", [path], added=[path])
+    assert {job["key"] for job in leaf_steps(pipeline["steps"])} == ONE_GPU | expected
 
 
 def test_each_swe_job_tracks_its_adapters_and_configs(upload):
@@ -320,7 +319,7 @@ def test_each_swe_job_tracks_its_adapters_and_configs(upload):
     for source, expected in inputs.items():
         pipeline = upload("ready,nightly-test", [source])
         selected = {step["key"] for step in leaf_steps(pipeline["steps"])}
-        assert selected & (NIGHTLY_JOBS | {SWE}) == expected, source
+        assert expected <= selected, source
 
 
 @pytest.mark.parametrize(("lane", "expected"), [("ready", TWO_GPU), ("nightly", NIGHTLY_JOBS)])
@@ -336,6 +335,9 @@ def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected
             paths.update(rule.removeprefix("!") for rule in step["source_file_dependencies"])
     assert opted_in == expected
     for dependency in paths:
+        if dependency.startswith(("agentinfer/", "tests/")):
+            assert dependency.endswith(("/", "/*")), dependency
+        dependency = dependency.removesuffix("*")
         path = ROOT / dependency
         assert path.relative_to(ROOT).as_posix() == dependency.removesuffix("/")
         assert path.is_dir() if dependency.endswith("/") else path.is_file(), dependency

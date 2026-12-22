@@ -1,6 +1,7 @@
 # Uploaded by .buildkite/pipeline.yml. `mirror_hardwares` is not a Buildkite key;
 # upload_pipeline.py expands it from hardware.yml.
-# Each two-GPU job lists its own PR paths. Quoted ! entries exclude individual paths.
+# A trailing / includes subdirectories. A trailing /* matches only files at that level.
+# Quoted ! entries exclude paths from an individual job's PR filter.
 
 steps:
   # The GPU uploader adds the shared image build and cleanup.
@@ -34,44 +35,26 @@ steps:
       - label: "JiuwenSwarm native runtime"
         key: function-agentbench
         source_file_dependencies:
-          - agentinfer/__init__.py
-          - agentinfer/agentbench/__init__.py
-          - agentinfer/agentbench/agents/__init__.py
-          - agentinfer/agentbench/agents/contracts.py
-          - agentinfer/agentbench/agents/registry.py
-          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/jiuwenswarm/
-          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
-          - agentinfer/agentbench/benchkit/__init__.py
-          - agentinfer/agentbench/benchkit/dataset.py
-          - agentinfer/agentbench/benchkit/workspace.py
-          - agentinfer/scheduling/__init__.py
-          - agentinfer/scheduling/identity.py
+          - agentinfer/agentbench/benchkit/*
+          - agentinfer/scheduling/*
           - pyproject.toml
           - setup.py
           - docker/
           - .dockerignore
-          - .buildkite/pipeline.yml
-          - .buildkite/test-ready.yml
-          - .buildkite/hardware.yml
-          - .buildkite/upload_pipeline.py
-          - .buildkite/hooks/
-          - .buildkite/upload-test-artifacts.sh
-          - tests/__init__.py
-          - tests/conftest.py
-          - tests/helpers/__init__.py
-          - tests/helpers/marks.py
-          - tests/e2e/__init__.py
-          - tests/e2e/conftest.py
-          - tests/e2e/helpers/__init__.py
-          - tests/e2e/helpers/case_loader.py
-          - tests/e2e/helpers/ci_artifacts.py
-          - tests/e2e/helpers/ci_output.py
-          - tests/e2e/helpers/server.py
-          - tests/e2e/function/__init__.py
-          - tests/e2e/function/agentbench/__init__.py
-          - tests/e2e/function/agentbench/conftest.py
-          - tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/function/*
+          - tests/e2e/function/agentbench/*
+          - tests/e2e/function/agentbench/jiuwenswarm/
         mirror_hardwares: l20_2
         env:
           AGENTINFER_CI_AS_ROOT: "1"
@@ -105,65 +88,32 @@ steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/__init__.py
-          - agentinfer/agentbench/__init__.py
-          - agentinfer/agentbench/agents/__init__.py
-          - agentinfer/agentbench/agents/contracts.py
-          - agentinfer/agentbench/agents/registry.py
-          - agentinfer/agentbench/agents/runtime.py
-          - agentinfer/agentbench/agents/dispatch.py
-          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/jiuwenswarm/
-          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
-          - agentinfer/agentbench/benchkit/__init__.py
-          - agentinfer/agentbench/benchkit/artifacts/
-          - agentinfer/agentbench/benchkit/cli.py
-          - agentinfer/agentbench/benchkit/collectors/
-          - agentinfer/agentbench/benchkit/common.py
-          - agentinfer/agentbench/benchkit/compare.py
-          - agentinfer/agentbench/benchkit/config.py
-          - agentinfer/agentbench/benchkit/dataset.py
-          - agentinfer/agentbench/benchkit/evaluation/
-          - agentinfer/agentbench/benchkit/metrics/
-          - "!agentinfer/agentbench/benchkit/metrics/router.py"
-          - agentinfer/agentbench/benchkit/runner.py
-          - agentinfer/agentbench/benchkit/session_analysis.py
-          - agentinfer/agentbench/benchkit/swebench.py
-          - agentinfer/agentbench/benchkit/workspace.py
-          - agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml
-          - agentinfer/agentbench/replay/__init__.py
-          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
-          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/*
           - agentinfer/agentcache/core/
-          - agentinfer/agentcache/entrypoints/__init__.py
-          - agentinfer/agentcache/entrypoints/bench.py
-          - agentinfer/agentcache/entrypoints/cli/__init__.py
-          - agentinfer/agentcache/entrypoints/cli/main.py
-          - agentinfer/scheduling/
-          - "!agentinfer/scheduling/mori/"
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - agentinfer/scheduling/progress_ttl/
           - pyproject.toml
           - setup.py
           - docker/
           - .dockerignore
-          - .buildkite/pipeline.yml
-          - .buildkite/test-ready.yml
-          - .buildkite/hardware.yml
-          - .buildkite/upload_pipeline.py
-          - .buildkite/hooks/
-          - .buildkite/upload-test-artifacts.sh
-          - tests/__init__.py
-          - tests/conftest.py
-          - tests/helpers/__init__.py
-          - tests/helpers/marks.py
-          - tests/e2e/__init__.py
-          - tests/e2e/conftest.py
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
           - tests/e2e/helpers/
-          - tests/e2e/acc/__init__.py
-          - tests/e2e/acc/conftest.py
-          - tests/e2e/acc/output.py
-          - tests/e2e/acc/test_correctness.py
-          - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image
         secrets:
           - HF_TOKEN
@@ -212,67 +162,31 @@ steps:
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/__init__.py
-          - agentinfer/agentbench/__init__.py
-          - agentinfer/agentbench/agents/__init__.py
-          - agentinfer/agentbench/agents/contracts.py
-          - agentinfer/agentbench/agents/registry.py
-          - agentinfer/agentbench/agents/runtime.py
-          - agentinfer/agentbench/agents/dispatch.py
-          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/jiuwenswarm/
-          - agentinfer/agentbench/benchkit/__init__.py
-          - agentinfer/agentbench/benchkit/artifacts/
-          - agentinfer/agentbench/benchkit/cli.py
-          - agentinfer/agentbench/benchkit/collectors/
-          - agentinfer/agentbench/benchkit/common.py
-          - agentinfer/agentbench/benchkit/compare.py
-          - agentinfer/agentbench/benchkit/config.py
-          - agentinfer/agentbench/benchkit/dataset.py
-          - agentinfer/agentbench/benchkit/harbor_environment.py
-          - agentinfer/agentbench/benchkit/harbor_jiuwenswarm.py
-          - agentinfer/agentbench/benchkit/jiuwenswarm_runtime.py
-          - agentinfer/agentbench/benchkit/metrics/
-          - "!agentinfer/agentbench/benchkit/metrics/router.py"
-          - agentinfer/agentbench/benchkit/runner.py
-          - agentinfer/agentbench/benchkit/session_analysis.py
-          - agentinfer/agentbench/benchkit/terminalbench.py
-          - agentinfer/agentbench/benchkit/terminalbench_images.py
-          - agentinfer/agentbench/benchkit/workspace.py
-          - agentinfer/agentbench/configs/terminalbench_vllm.yaml
-          - agentinfer/agentbench/replay/__init__.py
-          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/evaluation/"
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
-          - agentinfer/agentcache/__init__.py
-          - agentinfer/agentcache/entrypoints/__init__.py
-          - agentinfer/agentcache/entrypoints/bench.py
-          - agentinfer/agentcache/entrypoints/cli/__init__.py
-          - agentinfer/agentcache/entrypoints/cli/main.py
-          - agentinfer/scheduling/__init__.py
-          - agentinfer/scheduling/headers.py
-          - agentinfer/scheduling/identity.py
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
           - pyproject.toml
           - setup.py
           - docker/
           - .dockerignore
-          - .buildkite/pipeline.yml
-          - .buildkite/test-ready.yml
-          - .buildkite/hardware.yml
-          - .buildkite/upload_pipeline.py
-          - .buildkite/hooks/
-          - .buildkite/upload-test-artifacts.sh
-          - tests/__init__.py
-          - tests/conftest.py
-          - tests/helpers/__init__.py
-          - tests/helpers/marks.py
-          - tests/e2e/__init__.py
-          - tests/e2e/conftest.py
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
           - tests/e2e/helpers/
-          - tests/e2e/acc/__init__.py
-          - tests/e2e/acc/conftest.py
-          - tests/e2e/acc/output.py
-          - tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
-          - tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
+          - tests/e2e/acc/*
+          - tests/e2e/acc/terminalbench/
         depends_on: ci-image
         secrets:
           - HF_TOKEN

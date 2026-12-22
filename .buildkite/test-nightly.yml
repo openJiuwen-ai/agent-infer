@@ -3,7 +3,8 @@
 # The schedule sets NIGHTLY=1; this step YAML does not register a timer.
 # Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
 # The GPU uploader adds the shared image build and cleanup.
-# Each job lists its PR paths. Quoted ! entries exclude individual paths.
+# A trailing / includes subdirectories. A trailing /* matches only files at that level.
+# Quoted ! entries exclude paths from an individual job's PR filter.
 # Scheduled builds and NIGHTLY=1 run both jobs.
 
 steps:
@@ -14,71 +15,33 @@ steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
         source_file_dependencies:
-          - agentinfer/__init__.py
-          - agentinfer/agentbench/__init__.py
-          - agentinfer/agentbench/agents/__init__.py
-          - agentinfer/agentbench/agents/contracts.py
-          - agentinfer/agentbench/agents/registry.py
-          - agentinfer/agentbench/agents/runtime.py
-          - agentinfer/agentbench/agents/dispatch.py
-          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/claude/
           - agentinfer/agentbench/agents/dsh/
           - agentinfer/agentbench/agents/jiuwenswarm/
-          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
           - agentinfer/agentbench/agents/zcode/
-          - agentinfer/agentbench/benchkit/__init__.py
-          - agentinfer/agentbench/benchkit/artifacts/
-          - agentinfer/agentbench/benchkit/cli.py
-          - agentinfer/agentbench/benchkit/collectors/
-          - agentinfer/agentbench/benchkit/common.py
-          - agentinfer/agentbench/benchkit/compare.py
-          - agentinfer/agentbench/benchkit/config.py
-          - agentinfer/agentbench/benchkit/dataset.py
-          - agentinfer/agentbench/benchkit/evaluation/
-          - agentinfer/agentbench/benchkit/metrics/
-          - "!agentinfer/agentbench/benchkit/metrics/router.py"
-          - agentinfer/agentbench/benchkit/runner.py
-          - agentinfer/agentbench/benchkit/session_analysis.py
-          - agentinfer/agentbench/benchkit/swebench.py
-          - agentinfer/agentbench/benchkit/workspace.py
-          - agentinfer/agentbench/configs/swebench_vllm.yaml
-          - agentinfer/agentbench/configs/swebench_vllm_dsh.yaml
-          - agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml
-          - agentinfer/agentbench/configs/swebench_vllm_zcode.yaml
-          - agentinfer/agentbench/replay/__init__.py
-          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
-          - agentinfer/agentcache/__init__.py
-          - agentinfer/agentcache/entrypoints/__init__.py
-          - agentinfer/agentcache/entrypoints/bench.py
-          - agentinfer/agentcache/entrypoints/cli/__init__.py
-          - agentinfer/agentcache/entrypoints/cli/main.py
-          - agentinfer/scheduling/__init__.py
-          - agentinfer/scheduling/headers.py
-          - agentinfer/scheduling/identity.py
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
           - pyproject.toml
           - setup.py
           - docker/
           - .dockerignore
-          - .buildkite/pipeline.yml
-          - .buildkite/test-nightly.yml
-          - .buildkite/hardware.yml
-          - .buildkite/upload_pipeline.py
-          - .buildkite/hooks/
-          - .buildkite/upload-test-artifacts.sh
-          - tests/__init__.py
-          - tests/conftest.py
-          - tests/helpers/__init__.py
-          - tests/helpers/marks.py
-          - tests/e2e/__init__.py
-          - tests/e2e/conftest.py
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-ready.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
           - tests/e2e/helpers/
-          - tests/e2e/acc/__init__.py
-          - tests/e2e/acc/conftest.py
-          - tests/e2e/acc/output.py
-          - tests/e2e/acc/test_correctness.py
-          - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image
         secrets:
           - HF_TOKEN
@@ -128,68 +91,34 @@ steps:
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
         source_file_dependencies:
-          - agentinfer/__init__.py
-          - agentinfer/agentbench/__init__.py
-          - agentinfer/agentbench/agents/__init__.py
-          - agentinfer/agentbench/agents/contracts.py
-          - agentinfer/agentbench/agents/registry.py
-          - agentinfer/agentbench/agents/runtime.py
-          - agentinfer/agentbench/agents/dispatch.py
-          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/claude/
           - agentinfer/agentbench/agents/dsh/
           - agentinfer/agentbench/agents/zcode/
-          - agentinfer/agentbench/benchkit/__init__.py
-          - agentinfer/agentbench/benchkit/artifacts/
-          - agentinfer/agentbench/benchkit/cli.py
-          - agentinfer/agentbench/benchkit/collectors/
-          - agentinfer/agentbench/benchkit/common.py
-          - agentinfer/agentbench/benchkit/compare.py
-          - agentinfer/agentbench/benchkit/config.py
-          - agentinfer/agentbench/benchkit/dataset.py
-          - agentinfer/agentbench/benchkit/evaluation/
-          - agentinfer/agentbench/benchkit/metrics/
-          - "!agentinfer/agentbench/benchkit/metrics/router.py"
-          - agentinfer/agentbench/benchkit/runner.py
-          - agentinfer/agentbench/benchkit/session_analysis.py
-          - agentinfer/agentbench/benchkit/swebench.py
-          - agentinfer/agentbench/benchkit/workspace.py
-          - agentinfer/agentbench/configs/swebench_vllm.yaml
-          - agentinfer/agentbench/configs/swebench_vllm_dsh.yaml
-          - agentinfer/agentbench/configs/swebench_vllm_zcode.yaml
-          - agentinfer/agentbench/replay/__init__.py
-          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
-          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/*
           - agentinfer/agentcache/core/
-          - agentinfer/agentcache/entrypoints/__init__.py
-          - agentinfer/agentcache/entrypoints/bench.py
-          - agentinfer/agentcache/entrypoints/cli/__init__.py
-          - agentinfer/agentcache/entrypoints/cli/main.py
-          - agentinfer/scheduling/
-          - "!agentinfer/scheduling/mori/"
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - agentinfer/scheduling/progress_ttl/
           - pyproject.toml
           - setup.py
           - docker/
           - .dockerignore
-          - .buildkite/pipeline.yml
-          - .buildkite/test-nightly.yml
-          - .buildkite/hardware.yml
-          - .buildkite/upload_pipeline.py
-          - .buildkite/hooks/
-          - .buildkite/upload-test-artifacts.sh
-          - tests/__init__.py
-          - tests/conftest.py
-          - tests/helpers/__init__.py
-          - tests/helpers/marks.py
-          - tests/e2e/__init__.py
-          - tests/e2e/conftest.py
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-ready.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
           - tests/e2e/helpers/
-          - tests/e2e/acc/__init__.py
-          - tests/e2e/acc/conftest.py
-          - tests/e2e/acc/output.py
-          - tests/e2e/acc/test_correctness.py
-          - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image
         secrets:
           - HF_TOKEN

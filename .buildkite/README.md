@@ -13,16 +13,25 @@ A documentation-only PR with just `nightly-test` schedules no GPU work. With `re
 the two single-L20 tests still need the image even if all two-L20 tests are skipped.
 
 Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
-lists all its inputs in `source_file_dependencies`, including shared CI and test files.
-Entries match exact repository-relative files or directory prefixes ending in `/`.
-Quote entries that start with `!` to exclude a file or directory from that job.
-A job runs if any changed path matches an inclusion and no exclusion for that path.
-Jobs without this key always run in their selected lane. The uploader strips the key
-and removes empty groups before upload.
+declares its own `source_file_dependencies`. List source and test directories so new
+files in an existing module inherit the same triggers.
+
+- A trailing `/` includes the directory and all subdirectories.
+- A trailing `/*` matches only direct children. For example,
+  `agentinfer/agentbench/agents/*` covers the registry and shared contracts.
+  Each job lists its own adapter subdirectories separately.
+- Directory rules ignore Markdown and reStructuredText files. An exact path
+  matches one file, such as `pyproject.toml`.
+- A quoted `!` prefix excludes a path from that job. Other changed files can
+  still select the job.
+
+Jobs without this key always run in their selected lane. The uploader strips the
+key and removes empty groups before upload.
 
 The native runtime job uses a simulated model. Only the two AgentInfer SWE-bench
 jobs use the AgentCache scheduler. Terminal-Bench and the Nightly baseline use
-upstream vLLM. Each job tracks its own runtime, benchmark modules and case files.
+upstream vLLM. A shared directory can select several jobs even if only one
+benchmark uses the changed file.
 
 When adding source files under `agentinfer/`, declare the paths in the jobs that
 exercise them. The uploader checks additions against both pipelines, even when
@@ -33,23 +42,20 @@ additions do not activate this fallback. Edits to existing files use only the jo
 | Example PR changes | `ready` two-L20 jobs | `nightly-test` two-L20 jobs |
 | --- | --- | --- |
 | Claude, DSH or ZCode under `agentinfer/agentbench/agents/` | None | Both |
-| JiuwenSwarm hooks, profiles or runner | All three | Baseline |
-| JiuwenSwarm `terminalbench_entry.py`, Terminal-Bench runner or Harbor JiuwenSwarm adapter | Terminal-Bench | None |
-| `agentinfer/agentbench/benchkit/swebench.py` or SWE-bench evaluation | JiuwenSwarm SWE-bench | Both |
-| `agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml` | JiuwenSwarm SWE-bench | Baseline |
-| Benchmark runner, request proxy or `tests/e2e/helpers/benchmark.py` | Both accuracy jobs | Both |
-| `agentinfer/agentcache/core/`, scheduling runtime or progress TTL | JiuwenSwarm SWE-bench | AgentInfer |
-| Existing AgentRouter, MORI or replay runner files | None | None |
-| Agent contracts, registry, scheduling identity, shared image inputs or unclassified source additions | All three | Both |
+| `agentinfer/agentbench/agents/jiuwenswarm/` | All three | Baseline |
+| Files directly in `agentinfer/agentbench/benchkit/` or `agentinfer/scheduling/` | All three | Both |
+| `agentinfer/agentbench/benchkit/evaluation/` | JiuwenSwarm SWE-bench | Both |
+| Benchmark configs, request proxy or files directly in `agentinfer/agentbench/replay/` | Both accuracy jobs | Both |
+| `agentinfer/agentcache/core/` or `agentinfer/scheduling/progress_ttl/` | JiuwenSwarm SWE-bench | AgentInfer |
+| Existing AgentRouter or MORI files | None | None |
+| Agent contracts, registry, shared CI and test helpers or unclassified source additions | All three | Both |
 | `.buildkite/test-ready.yml` | All three | None |
 | `.buildkite/test-nightly.yml` | None | Both |
-| `tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py` | JiuwenSwarm native runtime | None |
-| `tests/e2e/acc/test_correctness.py` | JiuwenSwarm SWE-bench | Both |
-| AgentInfer SWE-bench case JSON | JiuwenSwarm SWE-bench | AgentInfer |
-| Baseline SWE-bench case JSON | None | Baseline |
-| Terminal-Bench accuracy test or its case JSON | JiuwenSwarm Terminal-Bench | None |
-| `tests/e2e/acc/conftest.py` or `tests/e2e/acc/output.py` | Both accuracy jobs | Both |
-| Only `docs/`, root README, unit tests or the local smoke matrix | None | None |
+| `tests/e2e/function/agentbench/jiuwenswarm/` | JiuwenSwarm native runtime | None |
+| Files directly in `tests/e2e/acc/` | Both accuracy jobs | Both |
+| `tests/e2e/acc/cases/` | JiuwenSwarm SWE-bench | Both |
+| `tests/e2e/acc/terminalbench/` | JiuwenSwarm Terminal-Bench | None |
+| Only `docs/`, README files or unrelated unit tests | None | None |
 
 The uploader fetches the target branch from `origin` and compares its merge base with
 `HEAD` to cover the whole PR. Deletions and both paths of a rename count. Non-PR
