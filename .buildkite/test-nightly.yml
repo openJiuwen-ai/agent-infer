@@ -14,7 +14,49 @@ steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
         source_file_dependencies:
-          - agentinfer/
+          - agentinfer/__init__.py
+          - agentinfer/agentbench/__init__.py
+          - agentinfer/agentbench/agents/__init__.py
+          - agentinfer/agentbench/agents/contracts.py
+          - agentinfer/agentbench/agents/registry.py
+          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/agentbench/agents/dispatch.py
+          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/__init__.py
+          - agentinfer/agentbench/benchkit/artifacts/
+          - agentinfer/agentbench/benchkit/cli.py
+          - agentinfer/agentbench/benchkit/collectors/
+          - agentinfer/agentbench/benchkit/common.py
+          - agentinfer/agentbench/benchkit/compare.py
+          - agentinfer/agentbench/benchkit/config.py
+          - agentinfer/agentbench/benchkit/dataset.py
+          - agentinfer/agentbench/benchkit/evaluation/
+          - agentinfer/agentbench/benchkit/metrics/
+          - "!agentinfer/agentbench/benchkit/metrics/router.py"
+          - agentinfer/agentbench/benchkit/runner.py
+          - agentinfer/agentbench/benchkit/session_analysis.py
+          - agentinfer/agentbench/benchkit/swebench.py
+          - agentinfer/agentbench/benchkit/workspace.py
+          - agentinfer/agentbench/configs/swebench_vllm.yaml
+          - agentinfer/agentbench/configs/swebench_vllm_dsh.yaml
+          - agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml
+          - agentinfer/agentbench/configs/swebench_vllm_zcode.yaml
+          - agentinfer/agentbench/replay/__init__.py
+          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/entrypoints/__init__.py
+          - agentinfer/agentcache/entrypoints/bench.py
+          - agentinfer/agentcache/entrypoints/cli/__init__.py
+          - agentinfer/agentcache/entrypoints/cli/main.py
+          - agentinfer/scheduling/__init__.py
+          - agentinfer/scheduling/headers.py
+          - agentinfer/scheduling/identity.py
           - pyproject.toml
           - setup.py
           - docker/
@@ -87,8 +129,46 @@ steps:
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
         source_file_dependencies:
-          - agentinfer/
-          - "!agentinfer/agentbench/agents/jiuwenswarm/"
+          - agentinfer/__init__.py
+          - agentinfer/agentbench/__init__.py
+          - agentinfer/agentbench/agents/__init__.py
+          - agentinfer/agentbench/agents/contracts.py
+          - agentinfer/agentbench/agents/registry.py
+          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/agentbench/agents/dispatch.py
+          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/__init__.py
+          - agentinfer/agentbench/benchkit/artifacts/
+          - agentinfer/agentbench/benchkit/cli.py
+          - agentinfer/agentbench/benchkit/collectors/
+          - agentinfer/agentbench/benchkit/common.py
+          - agentinfer/agentbench/benchkit/compare.py
+          - agentinfer/agentbench/benchkit/config.py
+          - agentinfer/agentbench/benchkit/dataset.py
+          - agentinfer/agentbench/benchkit/evaluation/
+          - agentinfer/agentbench/benchkit/metrics/
+          - "!agentinfer/agentbench/benchkit/metrics/router.py"
+          - agentinfer/agentbench/benchkit/runner.py
+          - agentinfer/agentbench/benchkit/session_analysis.py
+          - agentinfer/agentbench/benchkit/swebench.py
+          - agentinfer/agentbench/benchkit/workspace.py
+          - agentinfer/agentbench/configs/swebench_vllm.yaml
+          - agentinfer/agentbench/configs/swebench_vllm_dsh.yaml
+          - agentinfer/agentbench/configs/swebench_vllm_zcode.yaml
+          - agentinfer/agentbench/replay/__init__.py
+          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/core/
+          - agentinfer/agentcache/entrypoints/__init__.py
+          - agentinfer/agentcache/entrypoints/bench.py
+          - agentinfer/agentcache/entrypoints/cli/__init__.py
+          - agentinfer/agentcache/entrypoints/cli/main.py
+          - agentinfer/scheduling/
+          - "!agentinfer/scheduling/mori/"
           - pyproject.toml
           - setup.py
           - docker/

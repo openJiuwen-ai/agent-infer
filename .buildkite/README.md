@@ -19,23 +19,34 @@ A job runs if any changed path matches an inclusion and no exclusion for that pa
 Jobs without this key always run in their selected lane. The uploader strips the key
 and removes empty groups before upload.
 
-Each job includes `agentinfer/` and excludes only known adapters it does not exercise.
-For example, `"!agentinfer/agentbench/agents/claude/"` skips Claude-only changes for
-the JiuwenSwarm tests. A PR that also touches shared code or a new adapter still
-selects every two-L20 job in the requested lanes.
+The native runtime job uses a simulated model. Only the two AgentInfer SWE-bench
+jobs use the AgentCache scheduler. Terminal-Bench and the Nightly baseline use
+upstream vLLM. Each job tracks its own runtime, benchmark modules and case files.
+
+When adding source files under `agentinfer/`, declare the paths in the jobs that
+exercise them. The uploader checks additions against both pipelines, even when
+only one label is present. An added path outside all job lists keeps all jobs in
+the requested lanes, including in a mixed PR. Markdown and reStructuredText
+additions do not activate this fallback. Edits to existing files use only the job rules.
 
 | Example PR changes | `ready` two-L20 jobs | `nightly-test` two-L20 jobs |
 | --- | --- | --- |
 | Claude, DSH or ZCode under `agentinfer/agentbench/agents/` | None | Both |
-| `agentinfer/agentbench/agents/jiuwenswarm/` | All three | Baseline |
-| Other `agentinfer/` paths, Docker inputs, shared CI files or E2E helpers | All three | Both |
+| JiuwenSwarm hooks, profiles or runner | All three | Baseline |
+| JiuwenSwarm `terminalbench_entry.py`, Terminal-Bench runner or Harbor JiuwenSwarm adapter | Terminal-Bench | None |
+| `agentinfer/agentbench/benchkit/swebench.py` or SWE-bench evaluation | JiuwenSwarm SWE-bench | Both |
+| `agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml` | JiuwenSwarm SWE-bench | Baseline |
+| Benchmark runner, request proxy or `tests/e2e/helpers/benchmark.py` | Both accuracy jobs | Both |
+| `agentinfer/agentcache/core/`, scheduling runtime or progress TTL | JiuwenSwarm SWE-bench | AgentInfer |
+| Existing AgentRouter, MORI or replay runner files | None | None |
+| Agent contracts, registry, scheduling identity, shared image inputs or unclassified source additions | All three | Both |
 | `.buildkite/test-ready.yml` | All three | None |
 | `.buildkite/test-nightly.yml` | None | Both |
 | `tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py` | JiuwenSwarm native runtime | None |
 | `tests/e2e/acc/test_correctness.py` | JiuwenSwarm SWE-bench | Both |
 | AgentInfer SWE-bench case JSON | JiuwenSwarm SWE-bench | AgentInfer |
 | Baseline SWE-bench case JSON | None | Baseline |
-| `tests/e2e/acc/terminalbench/` | JiuwenSwarm Terminal-Bench | None |
+| Terminal-Bench accuracy test or its case JSON | JiuwenSwarm Terminal-Bench | None |
 | `tests/e2e/acc/conftest.py` or `tests/e2e/acc/output.py` | Both accuracy jobs | Both |
 | Only `docs/`, root README, unit tests or the local smoke matrix | None | None |
 

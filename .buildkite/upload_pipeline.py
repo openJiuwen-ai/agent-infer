@@ -41,6 +41,7 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
+GPU_LANES = {"ready": "test-ready.yml", "nightly-test": "test-nightly.yml"}
 
 
 def _load(path: Path) -> dict:
@@ -72,8 +73,21 @@ def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
         git("fetch", "--no-tags", "origin", f"refs/heads/{base}")
         ancestor = git("merge-base", "FETCH_HEAD", "HEAD").decode("ascii").strip()
         # Treat renames as delete/add so both the old and new paths can match.
-        changed = git("diff", "--name-only", "--no-renames", "-z", ancestor, "HEAD", "--")
-        return [path.decode("utf-8", errors="surrogateescape") for path in changed.split(b"\0") if path] or None
+        diff = git("diff", "--name-status", "--no-renames", "-z", ancestor, "HEAD", "--")
+        if not diff.endswith(b"\0"):
+            return None
+        fields = diff[:-1].decode("utf-8", errors="surrogateescape").split("\0")
+        if len(fields) % 2:
+            return None
+        paths = fields[1::2]
+        added = {
+            path
+            for status, path in zip(fields[::2], paths, strict=True)
+            if status == "A" and path.startswith("agentinfer/") and not path.endswith((".md", ".rst"))
+        }
+        if added and _has_unclassified_sources(added):
+            return None
+        return paths
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         print(f"Could not resolve the PR diff ({exc}).", file=sys.stderr)
         return None
@@ -171,22 +185,33 @@ def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: l
     return pipeline
 
 
-def _gpu_job_keys(steps: list):
+def _gpu_jobs(steps: list):
     for step in steps:
         if "steps" in step:
-            yield from _gpu_job_keys(step["steps"])
+            yield from _gpu_jobs(step["steps"])
         else:
-            yield step["key"]
+            yield step
+
+
+def _has_unclassified_sources(added: set[str]) -> bool:
+    """Check both lanes so a Nightly-only adapter never forces Ready jobs."""
+    for lane in GPU_LANES.values():
+        for job in _gpu_jobs(_load(ROOT / lane)["steps"]):
+            if "source_file_dependencies" in job:
+                rules = job["source_file_dependencies"]
+                added = {path for path in added if not _matches_changes(rules, [path], job["key"])}
+                if not added:
+                    return False
+    print(f"New source paths without a GPU job: {sorted(added)!r}. Keeping all jobs.", file=sys.stderr)
+    return True
 
 
 def gpu_pipeline(hardware_path: Path, env: Mapping[str, str], changed_files: list[str] | None = None) -> dict:
     """Select both lanes before scheduling the image shared by their consumers."""
     labels = {label.strip() for label in env.get("BUILDKITE_PULL_REQUEST_LABELS", "").split(",")}
-    lanes = []
-    if "ready" in labels:
-        lanes.append("test-ready.yml")
-    if "nightly-test" in labels or env.get("NIGHTLY") == "1":
-        lanes.append("test-nightly.yml")
+    if env.get("NIGHTLY") == "1":
+        labels.add("nightly-test")
+    lanes = [lane for label, lane in GPU_LANES.items() if label in labels]
     if not lanes:
         raise SystemExit("GPU upload requires the ready or nightly-test label or NIGHTLY=1")
 
@@ -197,7 +222,7 @@ def gpu_pipeline(hardware_path: Path, env: Mapping[str, str], changed_files: lis
         return {"steps": []}
 
     build, cleanup = _load(ROOT / "gpu-image.yml")["steps"]
-    cleanup["depends_on"].extend(_gpu_job_keys(tests))
+    cleanup["depends_on"].extend(job["key"] for job in _gpu_jobs(tests))
     return {"steps": [build, *tests, cleanup]}
 
 
@@ -232,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
 
     changed_files = resolve_changed_files(os.environ) if args.filter_pr_changes else None
     if args.filter_pr_changes and not changed_files:
-        print("No verified non-empty PR diff. Keeping all jobs.", file=sys.stderr)
+        print("PR path filtering bypassed. Keeping all jobs.", file=sys.stderr)
     if args.gpu:
         pipeline = gpu_pipeline(Path(args.hardware), os.environ, changed_files)
     else:

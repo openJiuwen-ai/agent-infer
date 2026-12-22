@@ -34,10 +34,19 @@ steps:
       - label: "JiuwenSwarm native runtime"
         key: function-agentbench
         source_file_dependencies:
-          - agentinfer/
-          - "!agentinfer/agentbench/agents/claude/"
-          - "!agentinfer/agentbench/agents/dsh/"
-          - "!agentinfer/agentbench/agents/zcode/"
+          - agentinfer/__init__.py
+          - agentinfer/agentbench/__init__.py
+          - agentinfer/agentbench/agents/__init__.py
+          - agentinfer/agentbench/agents/contracts.py
+          - agentinfer/agentbench/agents/registry.py
+          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
+          - agentinfer/agentbench/benchkit/__init__.py
+          - agentinfer/agentbench/benchkit/dataset.py
+          - agentinfer/agentbench/benchkit/workspace.py
+          - agentinfer/scheduling/__init__.py
+          - agentinfer/scheduling/identity.py
           - pyproject.toml
           - setup.py
           - docker/
@@ -55,7 +64,11 @@ steps:
           - tests/helpers/marks.py
           - tests/e2e/__init__.py
           - tests/e2e/conftest.py
-          - tests/e2e/helpers/
+          - tests/e2e/helpers/__init__.py
+          - tests/e2e/helpers/case_loader.py
+          - tests/e2e/helpers/ci_artifacts.py
+          - tests/e2e/helpers/ci_output.py
+          - tests/e2e/helpers/server.py
           - tests/e2e/function/__init__.py
           - tests/e2e/function/agentbench/__init__.py
           - tests/e2e/function/agentbench/conftest.py
@@ -93,10 +106,43 @@ steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/
-          - "!agentinfer/agentbench/agents/claude/"
-          - "!agentinfer/agentbench/agents/dsh/"
-          - "!agentinfer/agentbench/agents/zcode/"
+          - agentinfer/__init__.py
+          - agentinfer/agentbench/__init__.py
+          - agentinfer/agentbench/agents/__init__.py
+          - agentinfer/agentbench/agents/contracts.py
+          - agentinfer/agentbench/agents/registry.py
+          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/agentbench/agents/dispatch.py
+          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - "!agentinfer/agentbench/agents/jiuwenswarm/terminalbench_entry.py"
+          - agentinfer/agentbench/benchkit/__init__.py
+          - agentinfer/agentbench/benchkit/artifacts/
+          - agentinfer/agentbench/benchkit/cli.py
+          - agentinfer/agentbench/benchkit/collectors/
+          - agentinfer/agentbench/benchkit/common.py
+          - agentinfer/agentbench/benchkit/compare.py
+          - agentinfer/agentbench/benchkit/config.py
+          - agentinfer/agentbench/benchkit/dataset.py
+          - agentinfer/agentbench/benchkit/evaluation/
+          - agentinfer/agentbench/benchkit/metrics/
+          - "!agentinfer/agentbench/benchkit/metrics/router.py"
+          - agentinfer/agentbench/benchkit/runner.py
+          - agentinfer/agentbench/benchkit/session_analysis.py
+          - agentinfer/agentbench/benchkit/swebench.py
+          - agentinfer/agentbench/benchkit/workspace.py
+          - agentinfer/agentbench/configs/swebench_vllm_jiuwenswarm.yaml
+          - agentinfer/agentbench/replay/__init__.py
+          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/core/
+          - agentinfer/agentcache/entrypoints/__init__.py
+          - agentinfer/agentcache/entrypoints/bench.py
+          - agentinfer/agentcache/entrypoints/cli/__init__.py
+          - agentinfer/agentcache/entrypoints/cli/main.py
+          - agentinfer/scheduling/
+          - "!agentinfer/scheduling/mori/"
           - pyproject.toml
           - setup.py
           - docker/
@@ -168,10 +214,45 @@ steps:
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/
-          - "!agentinfer/agentbench/agents/claude/"
-          - "!agentinfer/agentbench/agents/dsh/"
-          - "!agentinfer/agentbench/agents/zcode/"
+          - agentinfer/__init__.py
+          - agentinfer/agentbench/__init__.py
+          - agentinfer/agentbench/agents/__init__.py
+          - agentinfer/agentbench/agents/contracts.py
+          - agentinfer/agentbench/agents/registry.py
+          - agentinfer/agentbench/agents/runtime.py
+          - agentinfer/agentbench/agents/dispatch.py
+          - agentinfer/agentbench/agents/preflight.py
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/benchkit/__init__.py
+          - agentinfer/agentbench/benchkit/artifacts/
+          - agentinfer/agentbench/benchkit/cli.py
+          - agentinfer/agentbench/benchkit/collectors/
+          - agentinfer/agentbench/benchkit/common.py
+          - agentinfer/agentbench/benchkit/compare.py
+          - agentinfer/agentbench/benchkit/config.py
+          - agentinfer/agentbench/benchkit/dataset.py
+          - agentinfer/agentbench/benchkit/harbor_environment.py
+          - agentinfer/agentbench/benchkit/harbor_jiuwenswarm.py
+          - agentinfer/agentbench/benchkit/jiuwenswarm_runtime.py
+          - agentinfer/agentbench/benchkit/metrics/
+          - "!agentinfer/agentbench/benchkit/metrics/router.py"
+          - agentinfer/agentbench/benchkit/runner.py
+          - agentinfer/agentbench/benchkit/session_analysis.py
+          - agentinfer/agentbench/benchkit/terminalbench.py
+          - agentinfer/agentbench/benchkit/terminalbench_images.py
+          - agentinfer/agentbench/benchkit/workspace.py
+          - agentinfer/agentbench/configs/terminalbench_vllm.yaml
+          - agentinfer/agentbench/replay/__init__.py
+          - agentinfer/agentbench/replay/config.py
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/__init__.py
+          - agentinfer/agentcache/entrypoints/__init__.py
+          - agentinfer/agentcache/entrypoints/bench.py
+          - agentinfer/agentcache/entrypoints/cli/__init__.py
+          - agentinfer/agentcache/entrypoints/cli/main.py
+          - agentinfer/scheduling/__init__.py
+          - agentinfer/scheduling/headers.py
+          - agentinfer/scheduling/identity.py
           - pyproject.toml
           - setup.py
           - docker/
@@ -193,7 +274,8 @@ steps:
           - tests/e2e/acc/__init__.py
           - tests/e2e/acc/conftest.py
           - tests/e2e/acc/output.py
-          - tests/e2e/acc/terminalbench/
+          - tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
+          - tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
         depends_on: ci-image
         secrets:
           - HF_TOKEN
