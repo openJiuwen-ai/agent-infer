@@ -93,11 +93,14 @@ def upload(monkeypatch, uploader):
         if cpu:
             return pipeline
         build, *tests, cleanup = pipeline["steps"]
+        image_build, image_cleanup = bootstrap["gpu_image_steps"]
+        assert build == image_build
         assert build["key"] == "ci-image"
         assert cleanup["key"] == "cleanup-gpu-image"
         assert cleanup["allow_dependency_failure"]
         consumers = [step["key"] for step in leaf_steps(tests)]
         assert consumers and len(consumers) == len(set(consumers))
+        assert cleanup == {**image_cleanup, "depends_on": [*image_cleanup["depends_on"], *consumers]}
         assert set(cleanup["depends_on"]) == {"ci-image", *consumers}
         return {"steps": tests}
 
@@ -128,7 +131,7 @@ def upload(monkeypatch, uploader):
         (["setup.py"], TWO_GPU),
         ([".buildkite/upload_pipeline.py"], TWO_GPU),
         ([".buildkite/test-ready.yml"], TWO_GPU),
-        ([".buildkite/gpu-image.yml"], TWO_GPU),
+        ([".buildkite/pipeline.yml"], TWO_GPU),
         ([".buildkite/hooks/pre-command"], TWO_GPU),
         (["tests/conftest.py"], TWO_GPU),
         (["tests/helpers/marks.py"], TWO_GPU),
@@ -176,7 +179,7 @@ def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expe
         (["agentinfer/agentcache/core/scheduler.py"], {AGENTINFER}),
         (["docker/Dockerfile"], NIGHTLY_JOBS),
         ([".buildkite/test-nightly.yml"], NIGHTLY_JOBS),
-        ([".buildkite/gpu-image.yml"], NIGHTLY_JOBS),
+        ([".buildkite/pipeline.yml"], NIGHTLY_JOBS),
     ],
 )
 def test_nightly_pr_upload_selects_accuracy_jobs(upload, uploader, changed_files, expected):

@@ -52,7 +52,6 @@ steps:
           - docker/
           - .dockerignore
           - .buildkite/pipeline.yml
-          - .buildkite/gpu-image.yml
           - .buildkite/test-ready.yml
           - .buildkite/hardware.yml
           - .buildkite/upload_pipeline.py
@@ -148,7 +147,6 @@ steps:
           - docker/
           - .dockerignore
           - .buildkite/pipeline.yml
-          - .buildkite/gpu-image.yml
           - .buildkite/test-ready.yml
           - .buildkite/hardware.yml
           - .buildkite/upload_pipeline.py
@@ -258,7 +256,6 @@ steps:
           - docker/
           - .dockerignore
           - .buildkite/pipeline.yml
-          - .buildkite/gpu-image.yml
           - .buildkite/test-ready.yml
           - .buildkite/hardware.yml
           - .buildkite/upload_pipeline.py

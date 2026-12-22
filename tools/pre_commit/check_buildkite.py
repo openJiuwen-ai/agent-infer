@@ -15,10 +15,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".buildkite"))
 
-from upload_pipeline import render  # noqa: E402
+from upload_pipeline import gpu_pipeline, render  # noqa: E402
 
 SKIP_FILES = {
     ".buildkite/hardware.yml",
@@ -84,6 +86,11 @@ def main(argv: list[str]) -> int:
             continue
         try:
             rendered = render(path, HARDWARE)
+            if rel == ".buildkite/pipeline.yml":
+                # The bootstrap schema only validates steps, so check the image
+                # templates in the actual GPU pipeline with both lanes enabled.
+                gpu = gpu_pipeline(HARDWARE, {"BUILDKITE_PULL_REQUEST_LABELS": "ready,nightly-test"})
+                rc |= _validate(path, yaml.safe_dump(gpu))
         except SystemExit as exc:
             message = exc.code if isinstance(exc.code, str) else exc
             sys.stderr.write(f"{rel}: {message}\n")

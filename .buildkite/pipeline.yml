@@ -15,6 +15,38 @@ env:
   # Task-source downloads try GitHub directly before using this fallback.
   GITHUB_GIT_BASE_URL: "https://gh-proxy.com/https://github.com/"
 
+# The GPU uploader reads these templates only when at least one GPU test matches.
+# Keep them outside steps so the bootstrap never schedules them on its own.
+gpu_image_steps:
+  # The GPU queues share a Docker daemon.
+  - label: ":docker: Build CI image"
+    key: ci-image
+    agents:
+      queue: L20-1-small
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu" || true
+      - |
+        export CI_PREPARE_TERMINALBENCH_RUNTIME=0
+        case ",$${BUILDKITE_PULL_REQUEST_LABELS:-}," in
+          *,ready,*) export CI_PREPARE_TERMINALBENCH_RUNTIME=1 ;;
+        esac
+        COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
+          docker compose -f docker/docker-compose.yml build --pull agentinfer-ci
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-ci-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-accuracy-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
+
+  # The uploader adds the selected GPU jobs to this dependency list.
+  - label: ":broom: Cleanup GPU image"
+    key: cleanup-gpu-image
+    depends_on:
+      - ci-image
+    allow_dependency_failure: true
+    agents:
+      queue: L20-1-small
+    timeout_in_minutes: 5
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu" || true
+
 steps:
   # Select both lanes from one diff before scheduling the shared GPU image.
   - label: ":pipeline: Upload GPU tests"

@@ -221,7 +221,7 @@ def gpu_pipeline(hardware_path: Path, env: Mapping[str, str], changed_files: lis
     if not tests:
         return {"steps": []}
 
-    build, cleanup = _load(ROOT / "gpu-image.yml")["steps"]
+    build, cleanup = _load(ROOT / "pipeline.yml")["gpu_image_steps"]
     cleanup["depends_on"].extend(job["key"] for job in _gpu_jobs(tests))
     return {"steps": [build, *tests, cleanup]}
 

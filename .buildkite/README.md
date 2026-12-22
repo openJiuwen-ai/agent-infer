@@ -6,7 +6,8 @@ and selects the GPU jobs for both labels. CPU tests and their image keep their
 existing triggers, including Nightly unit test coverage.
 Scheduled builds and explicit `NIGHTLY=1` runs bypass the diff and run both Nightly accuracy jobs.
 
-When at least one GPU job remains, the uploader includes one shared [image build and cleanup](gpu-image.yml).
+The [bootstrap](pipeline.yml) defines the GPU image build and cleanup in `gpu_image_steps`.
+The uploader adds these steps once when at least one GPU job remains.
 Cleanup depends on the image and each selected test, including failed tests.
 A documentation-only PR with just `nightly-test` schedules no GPU work. With `ready`,
 the two single-L20 tests still need the image even if all two-L20 tests are skipped.
