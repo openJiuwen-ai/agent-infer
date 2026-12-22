@@ -2,16 +2,16 @@
 # Buildkite Schedule setup: tests/e2e/acc/README.md (Nightly triggers).
 # The schedule sets NIGHTLY=1; this step YAML does not register a timer.
 # Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
-# pipeline.yml builds and cleans up the shared GPU image.
+# The GPU uploader adds the shared image build and cleanup.
 
 # Only PR builds use these paths. Scheduled builds and NIGHTLY=1 run both jobs.
 common_source_file_dependencies:
-  - agentinfer/
   - pyproject.toml
   - setup.py
   - docker/
   - .dockerignore
   - .buildkite/pipeline.yml
+  - .buildkite/gpu-image.yml
   - .buildkite/test-nightly.yml
   - .buildkite/hardware.yml
   - .buildkite/upload_pipeline.py
@@ -37,6 +37,10 @@ steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
         source_file_dependencies:
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/agents/zcode/
           - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json
         depends_on: ci-image
         secrets:
@@ -87,6 +91,9 @@ steps:
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
         source_file_dependencies:
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/zcode/
           - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json
         depends_on: ci-image
         secrets:

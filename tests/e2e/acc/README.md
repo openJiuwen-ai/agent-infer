@@ -123,7 +123,7 @@ Unexpected confirmation events still fail the task.
 
 ### Nightly triggers
 
-The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condition as vLLM-Omni's
+Nightly selection uses the same `NIGHTLY=1` or `nightly-test` condition as vLLM-Omni's
 [nightly pipeline](https://github.com/vllm-project/vllm-omni/blob/main/.buildkite/cuda/test-nightly.yml):
 
 | Trigger | Configuration | Code tested |
@@ -149,13 +149,13 @@ later scenarios run. The job uploads shared logs and remaining files at exit. On
 also includes short excerpts from the latest vLLM, proxy and worker or scoring logs.
 
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
-The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
-both pipelines run in the same build; execution order follows their dependencies and agent availability.
-The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same image for the functional
-`agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
-scheduled nightly builds use the same entry point even when ready is not selected.
+The GPU uploader selects tests for both labels from one PR diff. If no GPU tests match,
+it skips the GPU image build and cleanup. Ready always includes single-GPU tests.
+For selected tests, Buildkite builds `agentinfer-ci:<build-id>-gpu` once and records the same
+image for the functional `agentinfer-ci` and scoring `agentinfer-accuracy` Compose services.
+Scheduled Nightly builds use the same entry point.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
+The GPU image is removed only after all selected GPU jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.

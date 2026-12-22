@@ -1,10 +1,15 @@
 # Ready and Nightly job selection
 
-The `ready` and `nightly-test` labels independently select their PR pipelines.
-The [uploader](upload_pipeline.py) compares the PR with its target branch and
-omits two-L20 jobs whose inputs did not change. Single-L20 tests, image builds
-and CPU tests keep their existing triggers, including Nightly unit test coverage.
+The `ready` and `nightly-test` labels independently select their PR tests.
+One [GPU upload](upload_pipeline.py) on the CPU queue computes the PR diff once
+and selects the GPU jobs for both labels. CPU tests and their image keep their
+existing triggers, including Nightly unit test coverage.
 Scheduled builds and explicit `NIGHTLY=1` runs bypass the diff and run both Nightly accuracy jobs.
+
+When at least one GPU job remains, the uploader includes one shared [image build and cleanup](gpu-image.yml).
+Cleanup depends on the image and each selected test, including failed tests.
+A documentation-only PR with just `nightly-test` schedules no GPU work. With `ready`,
+the two single-L20 tests still need the image even if all two-L20 tests are skipped.
 
 [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
 list shared inputs in `common_source_file_dependencies`
@@ -12,11 +17,16 @@ and job-specific inputs in `source_file_dependencies`. Only jobs with the latter
 participate in filtering. Each entry matches an exact repository-relative file or a
 directory prefix ending in `/`. A change to any shared or job-specific input selects
 the job. The uploader strips both keys and removes groups left empty by filtering.
-If neither Nightly job matches, the upload step succeeds without calling the Buildkite agent.
+
+Only the four adapter directories in `SCOPED_ADAPTERS` are filtered within `agentinfer/`.
+The job lists follow the agents exercised by the corresponding test cases.
+Changes to shared code or new source directories select every job in the requested lanes.
 
 | Example PR changes | `ready` two-L20 jobs | `nightly-test` two-L20 jobs |
 | --- | --- | --- |
-| `agentinfer/`, Docker inputs, shared CI files or E2E helpers | All three | Both |
+| Claude, DSH or ZCode under `agentinfer/agentbench/agents/` | None | Both |
+| `agentinfer/agentbench/agents/jiuwenswarm/` | All three | Baseline |
+| Other `agentinfer/` paths, Docker inputs, shared CI files or E2E helpers | All three | Both |
 | `.buildkite/test-ready.yml` | All three | None |
 | `.buildkite/test-nightly.yml` | None | Both |
 | `tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py` | JiuwenSwarm native runtime | None |
@@ -38,9 +48,11 @@ messages go to stderr and the rendered YAML goes to stdout.
 
 ```bash
 BUILDKITE_PULL_REQUEST=156 BUILDKITE_PULL_REQUEST_BASE_BRANCH=main \
-  python .buildkite/upload_pipeline.py --filter-pr-changes --dry-run .buildkite/test-ready.yml
+  BUILDKITE_PULL_REQUEST_LABELS=ready,nightly-test \
+  python .buildkite/upload_pipeline.py --gpu --filter-pr-changes --dry-run
 ```
 
-Use `.buildkite/test-nightly.yml` to preview the Nightly PR selection. A preview
-with no matching jobs prints `steps: []`. Omit `--filter-pr-changes` to preview all jobs without fetching. Run
+Set `BUILDKITE_PULL_REQUEST_LABELS=nightly-test` to preview Nightly alone.
+An empty preview prints `steps: []` and the real uploader skips the upload.
+Omit `--filter-pr-changes` to preview all jobs without fetching. Run
 `python -m pytest -q tests/tools/test_buildkite_pipeline.py` to check the rules locally.

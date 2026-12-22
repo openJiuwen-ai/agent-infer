@@ -7,6 +7,7 @@ Buildkite does not read hardware.yml. This script is the step that turns
 `mirror_hardwares: l20_1` into agents, plugins, and env.
 With --filter-pr-changes, jobs declaring `source_file_dependencies` run for
 changes to their own inputs or the pipeline's `common_source_file_dependencies`.
+Use --gpu to upload the selected GPU tests and their shared image steps together.
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
+# Only these adapters have a known set of consumers. Other source changes,
+# including new adapter directories and the registry, must exercise every job.
+SCOPED_ADAPTERS = tuple(f"agentinfer/agentbench/agents/{name}/" for name in ("claude", "dsh", "jiuwenswarm", "zcode"))
 
 
 def _load(path: Path) -> dict:
@@ -163,11 +167,43 @@ def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: l
     pipeline = _load(pipeline_path)
     if "common_source_file_dependencies" in pipeline:
         common = pipeline.pop("common_source_file_dependencies")
-        if _matches_changes(common, changed_files, pipeline_path.name):
+        if _matches_changes(common, changed_files, pipeline_path.name) or any(
+            path.startswith("agentinfer/") and not path.startswith(SCOPED_ADAPTERS) for path in changed_files or ()
+        ):
             changed_files = None
     if "steps" in pipeline:
         pipeline["steps"] = _expand_steps(pipeline["steps"], presets, changed_files)
     return pipeline
+
+
+def _gpu_job_keys(steps: list):
+    for step in steps:
+        if "steps" in step:
+            yield from _gpu_job_keys(step["steps"])
+        else:
+            yield step["key"]
+
+
+def gpu_pipeline(hardware_path: Path, env: Mapping[str, str], changed_files: list[str] | None = None) -> dict:
+    """Select both lanes before scheduling the image shared by their consumers."""
+    labels = {label.strip() for label in env.get("BUILDKITE_PULL_REQUEST_LABELS", "").split(",")}
+    lanes = []
+    if "ready" in labels:
+        lanes.append("test-ready.yml")
+    if "nightly-test" in labels or env.get("NIGHTLY") == "1":
+        lanes.append("test-nightly.yml")
+    if not lanes:
+        raise SystemExit("GPU upload requires the ready or nightly-test label or NIGHTLY=1")
+
+    tests = []
+    for lane in lanes:
+        tests.extend(_prepare_pipeline(ROOT / lane, hardware_path, changed_files)["steps"])
+    if not tests:
+        return {"steps": []}
+
+    build, cleanup = _load(ROOT / "gpu-image.yml")["steps"]
+    cleanup["depends_on"].extend(_gpu_job_keys(tests))
+    return {"steps": [build, *tests, cleanup]}
 
 
 def _dump(pipeline: dict) -> str:
@@ -180,11 +216,9 @@ def render(pipeline_path: Path, hardware_path: Path, *, changed_files: list[str]
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "pipeline",
-        nargs="?",
-        default=str(ROOT / "test-ready.yml"),
-    )
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("pipeline", nargs="?", type=Path)
+    target.add_argument("--gpu", action="store_true", help="select GPU lanes and manage the shared image")
     parser.add_argument(
         "--hardware",
         default=str(ROOT / "hardware.yml"),
@@ -204,13 +238,16 @@ def main(argv: list[str] | None = None) -> None:
     changed_files = resolve_changed_files(os.environ) if args.filter_pr_changes else None
     if args.filter_pr_changes and not changed_files:
         print("No verified non-empty PR diff. Keeping all jobs.", file=sys.stderr)
-    pipeline = _prepare_pipeline(Path(args.pipeline), Path(args.hardware), changed_files)
+    if args.gpu:
+        pipeline = gpu_pipeline(Path(args.hardware), os.environ, changed_files)
+    else:
+        pipeline = _prepare_pipeline(args.pipeline or ROOT / "test-ready.yml", Path(args.hardware), changed_files)
     if args.dry_run or not os.environ.get("BUILDKITE_JOB_ID"):
         sys.stdout.write(_dump(pipeline))
         return
     # Nightly has no unconditional GPU steps. An unrelated PR can omit the entire group.
     if changed_files and pipeline.get("steps") == []:
-        print(f"No matching PR jobs in {args.pipeline}. Skipping upload.", file=sys.stderr)
+        print("No matching PR jobs. Skipping upload.", file=sys.stderr)
         return
 
     subprocess.run(
