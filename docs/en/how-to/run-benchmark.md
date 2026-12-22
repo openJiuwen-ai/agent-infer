@@ -530,7 +530,11 @@ The following command exercises the real runtime with a local simulated model.
 AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
 ```
 
-Ready functional CI runs all 15 checks in this module, using the real JiuwenSwarm
+For PRs labeled `ready` or `nightly-test`, Buildkite [selects two-GPU jobs](../../../.buildkite/README.md)
+by changed paths. Each job runs when the PR touches its own inputs or a shared dependency.
+Scheduled builds and explicit `NIGHTLY=1` runs always include both Nightly accuracy jobs.
+
+The Ready functional job runs all 15 checks in this module, using the real JiuwenSwarm
 runtime with a simulated HTTP model. The multi-agent local-task matrix in
 `tests/e2e/function/agentbench` is marked `local` for manual runs.
 

@@ -1,5 +1,6 @@
 # Bootstrap. Buildkite runs this file directly.
 # Ready GPU tests use test-ready.yml. Nightly GPU tests use test-nightly.yml.
+# Both PR labels filter two-GPU jobs. Scheduled builds and NIGHTLY=1 keep all jobs.
 # The Ready and Nightly triggers each upload the shared CPU pipeline.
 # A Buildkite schedule on main with NIGHTLY=1 selects the Nightly tests.
 # Example schedule: 0 2 * * * Asia/Shanghai. Schedule setup is in tests/e2e/acc/README.md.
@@ -49,14 +50,14 @@ steps:
   - label: ":pipeline: Upload ready pipeline"
     key: upload-ready-pipeline
     if: build.pull_request.labels includes "ready"
-    command: python3 .buildkite/upload_pipeline.py .buildkite/test-ready.yml
+    command: python3 .buildkite/upload_pipeline.py --filter-pr-changes .buildkite/test-ready.yml
     agents:
       queue: L20-cpu-small
 
   - label: ":pipeline: Upload nightly pipeline"
     key: upload-nightly-pipeline
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
-    command: python3 .buildkite/upload_pipeline.py .buildkite/test-nightly.yml
+    command: python3 .buildkite/upload_pipeline.py --filter-pr-changes .buildkite/test-nightly.yml
     agents:
       queue: L20-cpu-small
 

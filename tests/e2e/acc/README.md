@@ -135,6 +135,10 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
+On PRs labeled `nightly-test`, the [uploader](../../../.buildkite/README.md) selects the baseline
+and AgentInfer accuracy jobs by changed path. Each case JSON selects its own job. Shared accuracy
+code and image inputs select both. Scheduled builds and explicit `NIGHTLY=1` builds always run both jobs.
+
 The CPU UT coverage job in `.buildkite/test-cpu.yml` runs when `NIGHTLY=1` or a PR has the
 `nightly-test` label. Its Buildkite log shows coverage and missing lines, and its artifacts include
 `test-results/nightly-ut/coverage.xml.gz`.

@@ -521,7 +521,11 @@ python -m pytest tests/agentbench/agents/jiuwenswarm -q
 AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
 ```
 
-ready 功能 CI 执行该模块全部 15 条检查，使用真实九问运行时和受控 HTTP 模型。
+带有 `ready` 或 `nightly-test` 标签的 PR 按变更路径[选择双卡任务](../../../.buildkite/README.md)。
+每个任务匹配自身输入和所在流水线的公共依赖。夜间定时构建和显式设置 `NIGHTLY=1` 的构建
+始终运行 baseline 和 AgentInfer 两个 Nightly 精度任务。
+
+ready 功能任务执行该模块全部 15 条检查，使用真实九问运行时和受控 HTTP 模型。
 `tests/e2e/function/agentbench` 的多 Agent 本地任务矩阵标记为 `local`，可手动运行。
 
 真实 SWE-bench 测试使用 `AGENTBENCH_VLLM_URL`、`AGENTBENCH_VLLM_MODEL`、

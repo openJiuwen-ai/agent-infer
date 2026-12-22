@@ -4,6 +4,31 @@
 # Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
 # pipeline.yml builds and cleans up the shared GPU image.
 
+# Only PR builds use these paths. Scheduled builds and NIGHTLY=1 run both jobs.
+common_source_file_dependencies:
+  - agentinfer/
+  - pyproject.toml
+  - setup.py
+  - docker/
+  - .dockerignore
+  - .buildkite/pipeline.yml
+  - .buildkite/test-nightly.yml
+  - .buildkite/hardware.yml
+  - .buildkite/upload_pipeline.py
+  - .buildkite/hooks/
+  - .buildkite/upload-test-artifacts.sh
+  - tests/__init__.py
+  - tests/conftest.py
+  - tests/helpers/__init__.py
+  - tests/helpers/marks.py
+  - tests/e2e/__init__.py
+  - tests/e2e/conftest.py
+  - tests/e2e/helpers/
+  - tests/e2e/acc/__init__.py
+  - tests/e2e/acc/conftest.py
+  - tests/e2e/acc/output.py
+  - tests/e2e/acc/test_correctness.py
+
 steps:
   - group: ":full_moon: Nightly accuracy"
     key: nightly-accuracy
@@ -11,6 +36,8 @@ steps:
     steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
+        source_file_dependencies:
+          - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json
         depends_on: ci-image
         secrets:
           - HF_TOKEN
@@ -59,6 +86,8 @@ steps:
 
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
+        source_file_dependencies:
+          - tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json
         depends_on: ci-image
         secrets:
           - HF_TOKEN

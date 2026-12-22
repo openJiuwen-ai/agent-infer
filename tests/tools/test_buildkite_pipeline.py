@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+"""Exercise Ready and Nightly job selection through the bootstrap's upload commands."""
+
+from __future__ import annotations
+
+import importlib.util
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.e2e.helpers.case_loader import load_case_group
+from tests.helpers.marks import test_marks
+
+pytestmark = test_marks(hardware="cpu", ci="ready")
+ROOT = Path(__file__).resolve().parents[2]
+BUILDKITE = ROOT / ".buildkite"
+FUNCTION = "function-agentbench"
+SWE = "ready-accuracy-jiuwenswarm"
+TERMINAL = "ready-accuracy-terminalbench-jiuwenswarm"
+TWO_GPU = {FUNCTION, SWE, TERMINAL}
+BASELINE = "nightly-accuracy-baseline"
+AGENTINFER = "nightly-accuracy-agentinfer"
+NIGHTLY_JOBS = {BASELINE, AGENTINFER}
+PR_ENV = {"BUILDKITE_PULL_REQUEST": "7", "BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main"}
+
+
+@pytest.fixture
+def uploader():
+    spec = importlib.util.spec_from_file_location("upload_pipeline", BUILDKITE / "upload_pipeline.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def leaf_steps(steps):
+    for step in steps:
+        if isinstance(step, dict):
+            if "steps" in step:
+                yield from leaf_steps(step["steps"])
+            else:
+                yield step
+
+
+@pytest.fixture
+def upload(monkeypatch, uploader):
+    bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("BUILDKITE_JOB_ID", "test-job")
+    monkeypatch.setenv("BUILDKITE_SOURCE", "webhook")
+    monkeypatch.delenv("NIGHTLY", raising=False)
+    for name, value in PR_ENV.items():
+        monkeypatch.setenv(name, value)
+
+    def invoke(key, changed_files, *, expect_diff=True):
+        step = next(step for step in bootstrap["steps"] if step.get("key") == key)
+        python, script, *args = shlex.split(step["command"])
+        assert (python, script) == ("python3", ".buildkite/upload_pipeline.py")
+        git_calls = []
+        uploads = []
+
+        def git(command, **kwargs):
+            git_calls.append(command[1])
+            if changed_files is None:
+                raise subprocess.CalledProcessError(1, command)
+            if command[1] == "diff":
+                return b"".join(path.encode() + b"\0" for path in changed_files)
+            return b"abc123\n"
+
+        def run(command, *, input, text, check):
+            assert command == ["buildkite-agent", "pipeline", "upload"]
+            assert text and check
+            assert "source_file_dependencies" not in input and "mirror_hardwares" not in input
+            uploads.append(yaml.safe_load(input))
+
+        monkeypatch.setattr(uploader.subprocess, "check_output", git)
+        monkeypatch.setattr(uploader.subprocess, "run", run)
+        uploader.main(args)
+        assert bool(git_calls) == expect_diff
+        if not uploads:
+            return None
+        (pipeline,) = uploads
+        return pipeline
+
+    return invoke
+
+
+@pytest.mark.parametrize(
+    ("changed_files", "expected"),
+    [
+        (None, TWO_GPU),
+        ([], TWO_GPU),
+        (["README.md", "docs/zh/explanation/benchmark-methodology.md"], set()),
+        (["tests/agentbench/test_correctness_ci.py"], set()),
+        (["tests/tools/test_buildkite_pipeline.py"], set()),
+        (["tests/helpers/test_marks.py"], set()),
+        (["tests/e2e/perf/run_benchmark.py"], set()),
+        ([".buildkite/test-nightly.yml"], set()),
+        ([".buildkite/test-cpu.yml"], set()),
+        (["agentinfer/agentcache/core/scheduler.py"], TWO_GPU),
+        (["agentinfer/agentbench/agents/jiuwenswarm/runtime.py"], TWO_GPU),
+        (["agentinfer/scheduling/runtime.py"], TWO_GPU),
+        (["agentinfer-other/file.py"], set()),
+        (["setup.py.bak"], set()),
+        (["docker/Dockerfile"], TWO_GPU),
+        (["docker/docker-compose.yml"], TWO_GPU),
+        ([".dockerignore"], TWO_GPU),
+        (["pyproject.toml"], TWO_GPU),
+        (["setup.py"], TWO_GPU),
+        ([".buildkite/upload_pipeline.py"], TWO_GPU),
+        ([".buildkite/test-ready.yml"], TWO_GPU),
+        ([".buildkite/hooks/pre-command"], TWO_GPU),
+        (["tests/conftest.py"], TWO_GPU),
+        (["tests/helpers/marks.py"], TWO_GPU),
+        (["tests/e2e/conftest.py"], TWO_GPU),
+        (["tests/e2e/helpers/server.py"], TWO_GPU),
+        (["tests/e2e/acc/__init__.py"], {SWE, TERMINAL}),
+        (["tests/e2e/function/__init__.py"], {FUNCTION}),
+        (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], {FUNCTION}),
+        (["tests/e2e/function/agentbench/test_smoke_task.py"], set()),
+        (["tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"], set()),
+        (["tests/e2e/acc/test_correctness.py"], {SWE}),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {SWE}),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], set()),
+        (["tests/e2e/acc/conftest.py"], {SWE, TERMINAL}),
+        (["tests/e2e/acc/output.py"], {SWE, TERMINAL}),
+        (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], {TERMINAL}),
+        (["tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json"], {TERMINAL}),
+        (["tests/e2e/function/agentbench/conftest.py", "tests/e2e/acc/test_correctness.py"], {FUNCTION, SWE}),
+    ],
+)
+def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expected):
+    selected = list(leaf_steps(upload("upload-ready-pipeline", changed_files)["steps"]))
+    full = yaml.safe_load(uploader.render(BUILDKITE / "test-ready.yml", BUILDKITE / "hardware.yml"))
+    omitted = TWO_GPU - expected
+    assert selected == [step for step in leaf_steps(full["steps"]) if step.get("key") not in omitted]
+    assert {step["key"] for step in selected if step.get("key") in TWO_GPU} == expected
+    assert all(step["agents"]["queue"] == "L20-2-small" for step in selected if step.get("key") in TWO_GPU)
+
+
+@pytest.mark.parametrize(
+    ("changed_files", "expected"),
+    [
+        (None, NIGHTLY_JOBS),
+        ([], NIGHTLY_JOBS),
+        (["README.md", "docs/guide.md"], set()),
+        ([".buildkite/test-ready.yml", ".buildkite/test-cpu.yml"], set()),
+        (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], set()),
+        (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], set()),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], {BASELINE}),
+        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {AGENTINFER}),
+        (["tests/e2e/acc/test_correctness.py"], NIGHTLY_JOBS),
+        (["tests/e2e/acc/conftest.py"], NIGHTLY_JOBS),
+        (["tests/e2e/helpers/ci_artifacts.py"], NIGHTLY_JOBS),
+        (["agentinfer/agentcache/core/scheduler.py"], NIGHTLY_JOBS),
+        (["docker/Dockerfile"], NIGHTLY_JOBS),
+        ([".buildkite/test-nightly.yml"], NIGHTLY_JOBS),
+    ],
+)
+def test_nightly_pr_upload_selects_accuracy_jobs(upload, uploader, changed_files, expected):
+    pipeline = upload("upload-nightly-pipeline", changed_files)
+    if not expected:
+        assert pipeline is None  # No agent upload for an empty pipeline.
+        return
+    full = yaml.safe_load(uploader.render(BUILDKITE / "test-nightly.yml", BUILDKITE / "hardware.yml"))
+    (group,) = full["steps"]
+    group["steps"] = [step for step in group["steps"] if step["key"] in expected]
+    assert pipeline == full
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"BUILDKITE_SOURCE": "schedule", "NIGHTLY": "1", "BUILDKITE_PULL_REQUEST": "false"},
+        {"BUILDKITE_SOURCE": "schedule"},
+        {"NIGHTLY": "1"},
+    ],
+)
+def test_scheduled_and_explicit_nightly_upload_all_jobs_without_git(upload, uploader, monkeypatch, overrides):
+    for name, value in overrides.items():
+        monkeypatch.setenv(name, value)
+    pipeline = upload("upload-nightly-pipeline", ["README.md"], expect_diff=False)
+    assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "test-nightly.yml", BUILDKITE / "hardware.yml"))
+    assert {job["key"] for job in leaf_steps(pipeline["steps"])} == NIGHTLY_JOBS
+
+
+def test_cpu_upload_remains_unfiltered(upload, uploader):
+    pipeline = upload("upload-cpu-pipeline", ["README.md"], expect_diff=False)
+    assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "test-cpu.yml", BUILDKITE / "hardware.yml"))
+
+
+def test_swe_cases_trigger_the_corresponding_jobs(upload):
+    # Pytest discovers cases dynamically, but the uploader uses explicit paths.
+    for path in (ROOT / "tests/e2e/acc/cases").rglob("*.json"):
+        cases = load_case_group(path)
+        changed = [path.relative_to(ROOT).as_posix()]
+        if any(
+            case.mark.get("ci") == "ready" and case.benchmark_params.get("agent-type") == "jiuwenswarm"
+            for case in cases
+        ):
+            pipeline = upload("upload-ready-pipeline", changed)
+            assert SWE in {step.get("key") for step in leaf_steps(pipeline["steps"])}, path
+        nightly = {f"nightly-accuracy-{case.scenario.value}" for case in cases if case.mark.get("ci") == "nightly"}
+        if nightly:
+            pipeline = upload("upload-nightly-pipeline", changed)
+            assert pipeline and nightly <= {step["key"] for step in leaf_steps(pipeline["steps"])}, path
+
+
+@pytest.mark.parametrize(("lane", "expected"), [("ready", TWO_GPU), ("nightly", NIGHTLY_JOBS)])
+def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected):
+    source = yaml.safe_load((BUILDKITE / f"test-{lane}.yml").read_text(encoding="utf-8"))
+    opted_in = set()
+    paths = set(source["common_source_file_dependencies"])
+    for step in leaf_steps(source["steps"]):
+        assert ("source_file_dependencies" in step) == (step["mirror_hardwares"] == "l20_2")
+        if "source_file_dependencies" in step:
+            opted_in.add(step["key"])
+            paths.update(step["source_file_dependencies"])
+    assert opted_in == expected
+    for dependency in paths:
+        path = ROOT / dependency
+        assert path.relative_to(ROOT).as_posix() == dependency.removesuffix("/")
+        assert path.is_dir() if dependency.endswith("/") else path.is_file(), dependency
+
+
+@pytest.mark.parametrize("dependencies", [None, [], [""], ["  "], "agentinfer/", [123]])
+def test_invalid_dependency_lists_fail_before_upload(uploader, dependencies):
+    with pytest.raises(SystemExit, match="source_file_dependencies"):
+        uploader._expand_steps([{"label": "bad", "source_file_dependencies": dependencies}], {}, None)
+
+
+def test_empty_groups_are_removed_and_wait_steps_preserved(uploader):
+    steps = [
+        {"group": "empty", "steps": [{"label": "GPU", "source_file_dependencies": ["src/"]}]},
+        {"wait": None},
+        "wait",
+        {"label": "CPU", "command": "true"},
+    ]
+    assert uploader._expand_steps(steps, {}, ["README.md"]) == steps[1:]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"BUILDKITE_PULL_REQUEST": "false"},
+        {"BUILDKITE_PULL_REQUEST": "0"},
+        {"BUILDKITE_PULL_REQUEST_BASE_BRANCH": ""},
+        {"NIGHTLY": "1"},
+        {"BUILDKITE_SOURCE": "schedule"},
+    ],
+)
+def test_non_pr_and_explicit_full_builds_do_not_resolve_a_diff(uploader, monkeypatch, overrides):
+    def unexpected(*args, **kwargs):
+        pytest.fail("this build must keep all jobs without calling git")
+
+    monkeypatch.setattr(uploader.subprocess, "check_output", unexpected)
+    assert uploader.resolve_changed_files(PR_ENV | overrides) is None
+
+
+@pytest.mark.parametrize("failure_at", range(4))
+def test_diff_resolution_failure_keeps_all_jobs(uploader, monkeypatch, failure_at):
+    calls = []
+
+    def git(command, **kwargs):
+        calls.append(command)
+        if len(calls) - 1 == failure_at:
+            raise subprocess.CalledProcessError(1, command)
+        return b"abc123\n"
+
+    monkeypatch.setattr(uploader.subprocess, "check_output", git)
+    assert uploader.resolve_changed_files(PR_ENV) is None
+    assert len(calls) == failure_at + 1
+
+
+@pytest.mark.parametrize("error", [OSError("git unavailable"), subprocess.TimeoutExpired("git", 60)])
+def test_git_unavailable_or_timeout_keeps_all_jobs(uploader, monkeypatch, error):
+    def git(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(uploader.subprocess, "check_output", git)
+    assert uploader.resolve_changed_files(PR_ENV) is None
+
+
+@pytest.mark.parametrize(
+    ("diff", "expected"),
+    [(b"src/a\nb.py\0src/\xff.py\0", ["src/a\nb.py", "src/\udcff.py"]), (b"", None)],
+)
+def test_diff_paths_preserve_special_names_and_empty_diff_keeps_all(uploader, monkeypatch, diff, expected):
+    outputs = iter([b"main\n", b"", b"abc123\n", diff])
+    monkeypatch.setattr(uploader.subprocess, "check_output", lambda *args, **kwargs: next(outputs))
+    assert uploader.resolve_changed_files(PR_ENV) == expected
+
+
+def test_real_git_diff_covers_all_pr_commits_and_both_rename_paths(uploader, monkeypatch, tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=CI Test",
+                "-c",
+                "user.email=ci@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=",
+                *args,
+            ],
+            cwd=tmp_path,
+            stderr=subprocess.PIPE,
+        )
+
+    def commit(message):
+        git("add", ".")
+        git("commit", "--signoff", "-m", message)
+
+    git("init", "-b", "main")
+    (tmp_path / "old.py").write_text("original\n", encoding="utf-8")
+    (tmp_path / "deleted.py").write_text("deleted\n", encoding="utf-8")
+    commit("initial")
+    git("remote", "add", "origin", str(tmp_path))
+    git("checkout", "-b", "feature")
+    (tmp_path / "first.py").write_text("first PR commit\n", encoding="utf-8")
+    commit("first")
+    (tmp_path / "old.py").rename(tmp_path / "moved.py")
+    (tmp_path / "deleted.py").unlink()
+    commit("rename")
+    git("checkout", "main")
+    (tmp_path / "target-only.py").write_text("target advanced\n", encoding="utf-8")
+    commit("advance target")
+    git("checkout", "feature")
+    monkeypatch.setattr(uploader, "ROOT", tmp_path / ".buildkite")
+    assert set(uploader.resolve_changed_files(PR_ENV)) == {"first.py", "old.py", "moved.py", "deleted.py"}

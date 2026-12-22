@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Expand mirror_hardwares presets and upload a test pipeline to Buildkite.
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+"""Expand hardware presets and optionally filter PR jobs before uploading.
 
 Buildkite does not read hardware.yml. This script is the step that turns
 `mirror_hardwares: l20_1` into agents, plugins, and env.
+With --filter-pr-changes, jobs declaring `source_file_dependencies` run for
+changes to their own inputs or the pipeline's `common_source_file_dependencies`.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import copy
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 try:
@@ -43,6 +47,49 @@ def _load(path: Path) -> dict:
     if not isinstance(data, dict):
         raise SystemExit(f"{path} must be a YAML mapping")
     return data
+
+
+def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
+    """Resolve the full PR diff, keeping all jobs when it cannot be verified."""
+    pr = env.get("BUILDKITE_PULL_REQUEST", "false")
+    base = env.get("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "")
+    if (
+        not pr.isdecimal()
+        or int(pr) == 0
+        or not base
+        or env.get("NIGHTLY") == "1"
+        or env.get("BUILDKITE_SOURCE") == "schedule"
+    ):
+        return None
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=ROOT.parent, stderr=subprocess.PIPE, timeout=60)
+
+    try:
+        git("check-ref-format", "--branch", base)
+        # Fetch on every build: a local target ref can be missing or stale.
+        git("fetch", "--no-tags", "origin", f"refs/heads/{base}")
+        ancestor = git("merge-base", "FETCH_HEAD", "HEAD").decode("ascii").strip()
+        # Treat renames as delete/add so both the old and new paths can match.
+        changed = git("diff", "--name-only", "--no-renames", "-z", ancestor, "HEAD", "--")
+        return [path.decode("utf-8", errors="surrogateescape") for path in changed.split(b"\0") if path] or None
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        print(f"Could not resolve the PR diff ({exc}).", file=sys.stderr)
+        return None
+
+
+def _matches_changes(dependencies: list[str], changed_files: list[str] | None, label: str) -> bool:
+    if (
+        not isinstance(dependencies, list)
+        or not dependencies
+        or any(not isinstance(path, str) or not path.strip() for path in dependencies)
+    ):
+        raise SystemExit(f"source_file_dependencies must be a non-empty list of paths in {label!r}")
+    return not changed_files or any(
+        path == dependency or (dependency.endswith("/") and path.startswith(dependency))
+        for path in changed_files
+        for dependency in dependencies
+    )
 
 
 def _apply_preset(step: dict, presets: dict) -> None:
@@ -86,28 +133,52 @@ def _apply_preset(step: dict, presets: dict) -> None:
         step["plugins"] = plugins
 
 
-def expand(node, presets: dict):
-    if isinstance(node, list):
-        return [expand(item, presets) for item in node]
-    if not isinstance(node, dict):
-        return node
-    if "mirror_hardwares" in node:
-        _apply_preset(node, presets)
-    if "steps" in node:
-        node["steps"] = [expand(step, presets) for step in node["steps"]]
-    return node
+def _expand_steps(steps: list, presets: dict, changed_files: list[str] | None) -> list:
+    expanded = []
+    for step in steps:
+        if not isinstance(step, dict):
+            expanded.append(step)
+            continue
+        step = step.copy()
+        if "source_file_dependencies" in step:
+            label = step.get("label") or step.get("key") or step.get("group") or "<unlabeled>"
+            if not _matches_changes(step.pop("source_file_dependencies"), changed_files, label):
+                print(f"Skipping {label!r}: no matching PR changes.", file=sys.stderr)
+                continue
+        if step.get("steps"):
+            step["steps"] = _expand_steps(step["steps"], presets, changed_files)
+            if not step["steps"]:
+                continue
+        if "mirror_hardwares" in step:
+            _apply_preset(step, presets)
+        expanded.append(step)
+    return expanded
 
 
-def render(pipeline_path: Path, hardware_path: Path) -> str:
+def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: list[str] | None) -> dict:
     hardware = _load(hardware_path)
     presets = hardware.get("mirror_hardwares")
     if not isinstance(presets, dict) or not presets:
         raise SystemExit(f"{hardware_path} has no mirror_hardwares presets")
-    pipeline = expand(_load(pipeline_path), presets)
+    pipeline = _load(pipeline_path)
+    if "common_source_file_dependencies" in pipeline:
+        common = pipeline.pop("common_source_file_dependencies")
+        if _matches_changes(common, changed_files, pipeline_path.name):
+            changed_files = None
+    if "steps" in pipeline:
+        pipeline["steps"] = _expand_steps(pipeline["steps"], presets, changed_files)
+    return pipeline
+
+
+def _dump(pipeline: dict) -> str:
     return yaml.dump(pipeline, Dumper=_Dumper, sort_keys=False)
 
 
-def main() -> None:
+def render(pipeline_path: Path, hardware_path: Path, *, changed_files: list[str] | None = None) -> str:
+    return _dump(_prepare_pipeline(pipeline_path, hardware_path, changed_files))
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "pipeline",
@@ -123,16 +194,28 @@ def main() -> None:
         action="store_true",
         help="print the expanded pipeline instead of uploading",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--filter-pr-changes",
+        action="store_true",
+        help="omit opted-in jobs when no PR changes match their source dependencies",
+    )
+    args = parser.parse_args(argv)
 
-    rendered = render(Path(args.pipeline), Path(args.hardware))
+    changed_files = resolve_changed_files(os.environ) if args.filter_pr_changes else None
+    if args.filter_pr_changes and not changed_files:
+        print("No verified non-empty PR diff. Keeping all jobs.", file=sys.stderr)
+    pipeline = _prepare_pipeline(Path(args.pipeline), Path(args.hardware), changed_files)
     if args.dry_run or not os.environ.get("BUILDKITE_JOB_ID"):
-        sys.stdout.write(rendered)
+        sys.stdout.write(_dump(pipeline))
+        return
+    # Nightly has no unconditional GPU steps. An unrelated PR can omit the entire group.
+    if changed_files and pipeline.get("steps") == []:
+        print(f"No matching PR jobs in {args.pipeline}. Skipping upload.", file=sys.stderr)
         return
 
     subprocess.run(
         ["buildkite-agent", "pipeline", "upload"],
-        input=rendered,
+        input=_dump(pipeline),
         text=True,
         check=True,
     )
