@@ -11,16 +11,18 @@ Cleanup depends on the image and each selected test, including failed tests.
 A documentation-only PR with just `nightly-test` schedules no GPU work. With `ready`,
 the two single-L20 tests still need the image even if all two-L20 tests are skipped.
 
-[test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
-list shared inputs in `common_source_file_dependencies`
-and job-specific inputs in `source_file_dependencies`. Only jobs with the latter key
-participate in filtering. Each entry matches an exact repository-relative file or a
-directory prefix ending in `/`. A change to any shared or job-specific input selects
-the job. The uploader strips both keys and removes groups left empty by filtering.
+Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
+lists all its inputs in `source_file_dependencies`, including shared CI and test files.
+Entries match exact repository-relative files or directory prefixes ending in `/`.
+Quote entries that start with `!` to exclude a file or directory from that job.
+A job runs if any changed path matches an inclusion and no exclusion for that path.
+Jobs without this key always run in their selected lane. The uploader strips the key
+and removes empty groups before upload.
 
-Only the four adapter directories in `SCOPED_ADAPTERS` are filtered within `agentinfer/`.
-The job lists follow the agents exercised by the corresponding test cases.
-Changes to shared code or new source directories select every job in the requested lanes.
+Each job includes `agentinfer/` and excludes only known adapters it does not exercise.
+For example, `"!agentinfer/agentbench/agents/claude/"` skips Claude-only changes for
+the JiuwenSwarm tests. A PR that also touches shared code or a new adapter still
+selects every two-L20 job in the requested lanes.
 
 | Example PR changes | `ready` two-L20 jobs | `nightly-test` two-L20 jobs |
 | --- | --- | --- |

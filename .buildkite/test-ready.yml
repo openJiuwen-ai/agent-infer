@@ -1,26 +1,6 @@
 # Uploaded by .buildkite/pipeline.yml. `mirror_hardwares` is not a Buildkite key;
 # upload_pipeline.py expands it from hardware.yml.
-# The uploader also removes both dependency keys before upload. These shared
-# inputs apply only to jobs that declare source_file_dependencies below.
-common_source_file_dependencies:
-  - pyproject.toml
-  - setup.py
-  - docker/
-  - .dockerignore
-  - .buildkite/pipeline.yml
-  - .buildkite/gpu-image.yml
-  - .buildkite/test-ready.yml
-  - .buildkite/hardware.yml
-  - .buildkite/upload_pipeline.py
-  - .buildkite/hooks/
-  - .buildkite/upload-test-artifacts.sh
-  - tests/__init__.py
-  - tests/conftest.py
-  - tests/helpers/__init__.py
-  - tests/helpers/marks.py
-  - tests/e2e/__init__.py
-  - tests/e2e/conftest.py
-  - tests/e2e/helpers/
+# Each two-GPU job lists its own PR paths. Quoted ! entries exclude individual paths.
 
 steps:
   # The GPU uploader adds the shared image build and cleanup.
@@ -54,7 +34,28 @@ steps:
       - label: "JiuwenSwarm native runtime"
         key: function-agentbench
         source_file_dependencies:
-          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/
+          - "!agentinfer/agentbench/agents/claude/"
+          - "!agentinfer/agentbench/agents/dsh/"
+          - "!agentinfer/agentbench/agents/zcode/"
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/pipeline.yml
+          - .buildkite/gpu-image.yml
+          - .buildkite/test-ready.yml
+          - .buildkite/hardware.yml
+          - .buildkite/upload_pipeline.py
+          - .buildkite/hooks/
+          - .buildkite/upload-test-artifacts.sh
+          - tests/__init__.py
+          - tests/conftest.py
+          - tests/helpers/__init__.py
+          - tests/helpers/marks.py
+          - tests/e2e/__init__.py
+          - tests/e2e/conftest.py
+          - tests/e2e/helpers/
           - tests/e2e/function/__init__.py
           - tests/e2e/function/agentbench/__init__.py
           - tests/e2e/function/agentbench/conftest.py
@@ -92,7 +93,28 @@ steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/
+          - "!agentinfer/agentbench/agents/claude/"
+          - "!agentinfer/agentbench/agents/dsh/"
+          - "!agentinfer/agentbench/agents/zcode/"
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/pipeline.yml
+          - .buildkite/gpu-image.yml
+          - .buildkite/test-ready.yml
+          - .buildkite/hardware.yml
+          - .buildkite/upload_pipeline.py
+          - .buildkite/hooks/
+          - .buildkite/upload-test-artifacts.sh
+          - tests/__init__.py
+          - tests/conftest.py
+          - tests/helpers/__init__.py
+          - tests/helpers/marks.py
+          - tests/e2e/__init__.py
+          - tests/e2e/conftest.py
+          - tests/e2e/helpers/
           - tests/e2e/acc/__init__.py
           - tests/e2e/acc/conftest.py
           - tests/e2e/acc/output.py
@@ -146,7 +168,28 @@ steps:
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
         source_file_dependencies:
-          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/
+          - "!agentinfer/agentbench/agents/claude/"
+          - "!agentinfer/agentbench/agents/dsh/"
+          - "!agentinfer/agentbench/agents/zcode/"
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/pipeline.yml
+          - .buildkite/gpu-image.yml
+          - .buildkite/test-ready.yml
+          - .buildkite/hardware.yml
+          - .buildkite/upload_pipeline.py
+          - .buildkite/hooks/
+          - .buildkite/upload-test-artifacts.sh
+          - tests/__init__.py
+          - tests/conftest.py
+          - tests/helpers/__init__.py
+          - tests/helpers/marks.py
+          - tests/e2e/__init__.py
+          - tests/e2e/conftest.py
+          - tests/e2e/helpers/
           - tests/e2e/acc/__init__.py
           - tests/e2e/acc/conftest.py
           - tests/e2e/acc/output.py

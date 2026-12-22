@@ -253,7 +253,7 @@ def test_swe_cases_trigger_the_corresponding_jobs(upload):
             assert pipeline and nightly <= {step["key"] for step in leaf_steps(pipeline["steps"])}, path
 
 
-def test_each_swe_job_tracks_the_adapters_it_executes():
+def test_each_swe_job_tracks_the_adapters_it_executes(upload):
     adapters = {}
     for path in (ROOT / "tests/e2e/acc/cases").rglob("*.json"):
         for case in load_case_group(path):
@@ -263,26 +263,23 @@ def test_each_swe_job_tracks_the_adapters_it_executes():
                 job = SWE
             else:
                 continue
-            adapters.setdefault(job, set()).add(case.benchmark_params["agent-type"])
-    for lane in ("ready", "nightly"):
-        source = yaml.safe_load((BUILDKITE / f"test-{lane}.yml").read_text(encoding="utf-8"))
-        for step in leaf_steps(source["steps"]):
-            if step["key"] in adapters:
-                assert {f"agentinfer/agentbench/agents/{name}/" for name in adapters[step["key"]]} <= set(
-                    step["source_file_dependencies"]
-                )
+            adapters.setdefault(case.benchmark_params["agent-type"], set()).add(job)
+    for name, expected in adapters.items():
+        pipeline = upload("ready,nightly-test", [f"agentinfer/agentbench/agents/{name}/runtime.py"])
+        selected = {step["key"] for step in leaf_steps(pipeline["steps"])}
+        assert selected & (NIGHTLY_JOBS | {SWE}) == expected, name
 
 
 @pytest.mark.parametrize(("lane", "expected"), [("ready", TWO_GPU), ("nightly", NIGHTLY_JOBS)])
 def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected):
     source = yaml.safe_load((BUILDKITE / f"test-{lane}.yml").read_text(encoding="utf-8"))
     opted_in = set()
-    paths = set(source["common_source_file_dependencies"])
+    paths = set()
     for step in leaf_steps(source["steps"]):
         assert ("source_file_dependencies" in step) == (step["mirror_hardwares"] == "l20_2")
         if "source_file_dependencies" in step:
             opted_in.add(step["key"])
-            paths.update(step["source_file_dependencies"])
+            paths.update(rule.removeprefix("!") for rule in step["source_file_dependencies"])
     assert opted_in == expected
     for dependency in paths:
         path = ROOT / dependency
@@ -290,7 +287,21 @@ def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected
         assert path.is_dir() if dependency.endswith("/") else path.is_file(), dependency
 
 
-@pytest.mark.parametrize("dependencies", [None, [], [""], ["  "], "agentinfer/", [123]])
+def test_jobs_filter_shared_inputs_independently(uploader):
+    steps = [
+        {"key": "first", "source_file_dependencies": ["agentinfer/", "!agentinfer/skip.py"]},
+        {"key": "second", "source_file_dependencies": ["agentinfer/"]},
+        {"key": "third", "source_file_dependencies": ["tests/"]},
+    ]
+    changed = ["agentinfer/skip.py"]
+    assert uploader._expand_steps(steps, {}, changed) == [{"key": "second"}]
+    assert uploader._expand_steps(steps, {}, changed + ["agentinfer/skip.py.bak"]) == [
+        {"key": "first"},
+        {"key": "second"},
+    ]
+
+
+@pytest.mark.parametrize("dependencies", [None, [], [""], ["  "], "agentinfer/", [123], ["!src/"], ["src/", "!"]])
 def test_invalid_dependency_lists_fail_before_upload(uploader, dependencies):
     with pytest.raises(SystemExit, match="source_file_dependencies"):
         uploader._expand_steps([{"label": "bad", "source_file_dependencies": dependencies}], {}, None)

@@ -5,8 +5,8 @@
 
 Buildkite does not read hardware.yml. This script is the step that turns
 `mirror_hardwares: l20_1` into agents, plugins, and env.
-With --filter-pr-changes, jobs declaring `source_file_dependencies` run for
-changes to their own inputs or the pipeline's `common_source_file_dependencies`.
+With --filter-pr-changes, each job declares its own PR path rules in
+`source_file_dependencies`. Jobs without that key always run.
 Use --gpu to upload the selected GPU tests and their shared image steps together.
 """
 
@@ -41,9 +41,6 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
-# Only these adapters have a known set of consumers. Other source changes,
-# including new adapter directories and the registry, must exercise every job.
-SCOPED_ADAPTERS = tuple(f"agentinfer/agentbench/agents/{name}/" for name in ("claude", "dsh", "jiuwenswarm", "zcode"))
 
 
 def _load(path: Path) -> dict:
@@ -83,17 +80,21 @@ def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
 
 
 def _matches_changes(dependencies: list[str], changed_files: list[str] | None, label: str) -> bool:
-    if (
-        not isinstance(dependencies, list)
-        or not dependencies
-        or any(not isinstance(path, str) or not path.strip() for path in dependencies)
+    """A job needs at least one changed path that it includes and does not exclude."""
+    if not isinstance(dependencies, list) or any(
+        not isinstance(path, str) or not path.removeprefix("!").strip() for path in dependencies
     ):
-        raise SystemExit(f"source_file_dependencies must be a non-empty list of paths in {label!r}")
-    return not changed_files or any(
-        path == dependency or (dependency.endswith("/") and path.startswith(dependency))
-        for path in changed_files
-        for dependency in dependencies
-    )
+        raise SystemExit(f"source_file_dependencies must be a list of paths in {label!r}")
+    included = [path for path in dependencies if not path.startswith("!")]
+    excluded = [path[1:] for path in dependencies if path.startswith("!")]
+    if not included:
+        raise SystemExit(f"source_file_dependencies must include at least one path in {label!r}")
+
+    def matches(path: str, rules: list[str]) -> bool:
+        return any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in rules)
+
+    # An exclusion only removes that path. Other files in the PR can still select this job.
+    return not changed_files or any(matches(path, included) and not matches(path, excluded) for path in changed_files)
 
 
 def _apply_preset(step: dict, presets: dict) -> None:
@@ -165,12 +166,6 @@ def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: l
     if not isinstance(presets, dict) or not presets:
         raise SystemExit(f"{hardware_path} has no mirror_hardwares presets")
     pipeline = _load(pipeline_path)
-    if "common_source_file_dependencies" in pipeline:
-        common = pipeline.pop("common_source_file_dependencies")
-        if _matches_changes(common, changed_files, pipeline_path.name) or any(
-            path.startswith("agentinfer/") and not path.startswith(SCOPED_ADAPTERS) for path in changed_files or ()
-        ):
-            changed_files = None
     if "steps" in pipeline:
         pipeline["steps"] = _expand_steps(pipeline["steps"], presets, changed_files)
     return pipeline
