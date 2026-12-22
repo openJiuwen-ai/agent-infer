@@ -357,6 +357,8 @@ The `single` profile runs without plan mode and omits `exit_plan_mode` from the 
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
+After implementation and verification, the lead reports the changes and test results (including any required tests
+that failed or were not run) in a text-only final response without calling tools.
 
 The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
 A fourth identical read within the last eight tool calls
@@ -513,6 +515,12 @@ and AgentInfer in the agent environment.
 The executable remains `jiuwenswarm`. The aliases `code.normal` and `code.team` normalize to
 `agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
 
+Both profiles run unattended in normal code mode. AgentBench hides `switch_mode`, `enter_plan_mode` and
+`exit_plan_mode` from the model. If the leader, a teammate or a subagent still requests one of these tools,
+it receives a tool error and can continue in the original mode. No approval is granted automatically.
+A real `chat.ask_user_question` or `plan.approval_required` event still fails the task with
+`confirmation_hang`, even if the agent has already produced a patch.
+
 Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
 N counts cumulative successful child launches across the entire task, including teammates and descendants,
 excluding the main agent/leader. Closing a child does not refund a launch; resuming an instance does not count again.
@@ -534,7 +542,7 @@ For PRs labeled `ready` or `nightly-test`, Buildkite [selects two-GPU jobs](../.
 by changed paths. Each job runs when the PR touches its own inputs or a shared dependency.
 Scheduled builds and explicit `NIGHTLY=1` runs always include both Nightly accuracy jobs.
 
-The Ready functional job runs all 15 checks in this module, using the real JiuwenSwarm
+The Ready functional job runs all checks in this module, using the real JiuwenSwarm
 runtime with a simulated HTTP model. The multi-agent local-task matrix in
 `tests/e2e/function/agentbench` is marked `local` for manual runs.
 

@@ -282,6 +282,12 @@ JiuwenSwarm 需要 Linux 和 `bwrap`。运行环境安装 `workswarm==0.2.8`（�
 并在该环境安装 AgentInfer；入口命令仍为 `jiuwenswarm`。主 Agent、团队成员和后代统一使用本次配置的模型。
 `code.normal`、`code.team` 分别归一为 `agent.code.normal`、`team.code.normal`。
 
+两个模式都以无人值守方式运行，执行期间保持普通代码模式。AgentBench 对模型隐藏
+`switch_mode`、`enter_plan_mode` 和 `exit_plan_mode`。主 Agent、团队 Leader、队员或子 Agent
+如果仍尝试调用这些工具，会收到工具错误，可以继续在原模式下完成任务。AgentBench 不会自动批准请求。
+如果运行时实际发出 `chat.ask_user_question` 或 `plan.approval_required` 事件，
+即使已经生成补丁，任务仍会以 `confirmation_hang` 失败。
+
 两个模式均支持 `--max-subagents N --max-concurrent-subagents C`（默认 1/1，要求 C ≤ N）。
 N 统计整个任务累计成功启动的子执行实例，包含团队成员和后代，不包含主 Agent/Leader；
 关闭实例不返还累计额度，同一实例恢复不重复计数。C 限制同时执行模型或实际工具工作的子执行实体，
@@ -334,6 +340,7 @@ vllm bench serve --agentinfer run \
 使用 `--agent-profile single` 可运行单 Agent 模式。该模式直接执行任务，模型的工具清单中没有 `exit_plan_mode`。
 `plan-subagent` 强制初始计划模式、子 Agent 只读工具和计划审批；主 Agent 必须等待所有子 Agent 正常完成，
 再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+实施和验证结束后，主 Agent 用纯文本总结改动和测试结果，说明哪些必测项失败或未运行，最终回复中不调用工具。
 
 主 Agent 最多执行 200 个步骤（`agent_step_limit`），探索子 Agent 最多执行 100 个步骤；最近 8 次工具调用中，第 4 次读取相同文件、offset 和 limit 时会终止任务，
 并分别记录为 `subagent_step_limit` 或 `subagent_read_loop`。其他子 Agent 异常结束记录为 `subagent_failed`。
@@ -525,7 +532,7 @@ AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwen
 每个任务匹配自身输入和所在流水线的公共依赖。夜间定时构建和显式设置 `NIGHTLY=1` 的构建
 始终运行 baseline 和 AgentInfer 两个 Nightly 精度任务。
 
-ready 功能任务执行该模块全部 15 条检查，使用真实九问运行时和受控 HTTP 模型。
+ready 功能任务执行该模块的全部检查，使用真实九问运行时和受控 HTTP 模型。
 `tests/e2e/function/agentbench` 的多 Agent 本地任务矩阵标记为 `local`，可手动运行。
 
 真实 SWE-bench 测试使用 `AGENTBENCH_VLLM_URL`、`AGENTBENCH_VLLM_MODEL`、

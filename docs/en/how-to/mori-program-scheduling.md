@@ -37,6 +37,8 @@ the Program scheduling interval. MORI reads these settings from `agentcache.mori
 | Setting | Values and default | Effect |
 | --- | --- | --- |
 | `interval_seconds` | Positive finite number, default `5` | Seconds between Program scheduling ticks. The legacy `scheduler_interval` key is accepted. Both values must agree if supplied together. |
+| `policy` | `safe` (default) or `mori` | Select safe relief or the original MORI policy. |
+| `aging_threshold_s` | `null` (default) or finite non-negative seconds | Enable an age reservation with the safe policy. |
 | `max_prefill_tokens` | Positive integer, default `16384` | MORI's prefill selection budget. The vLLM step budget still applies. |
 | `sglang_text_chat` | Boolean, default `false` | Use the SGLang-compatible text template. |
 | `sglang_unseeded_chat` | Boolean, default `false` | Use the compatible text template and discard per-request seeds. This mode takes precedence when both template settings are enabled. |
@@ -96,6 +98,11 @@ from `extra_body`. Null and blank values fall through to the next source. Chat u
 `{"program_id":"default"}` to release the default Program.
 
 The API derives the Program ID, character count and prefix group from the original Chat JSON.
+The character count excludes output limits in the request body and `extra_body`.
+MORI budgets KV for known tokens and keeps the fixed 100-token margin per active Program.
+The batch scheduler uses the output cap only to skip another step when the final sample is already in flight.
+vLLM enforces the requested generation limits.
+
 Each HTTP Chat triggers one admission check for its Program when its first native ADD
 reaches the Bridge. One Chat with `n=2` requests two choices and shares one admission
 decision across both native sampling children. Two concurrent HTTP Chats with the same
@@ -110,3 +117,25 @@ Overlapping requests keep the Program in REASONING until its last request finish
 A release that the cache cannot acknowledge returns `released: false` and can be retried.
 Successful release aborts children awaiting admission. Children of an already admitted Chat
 keep their original generation when a later Chat reuses the Program ID.
+
+## Pressure relief and aging
+
+Keep `--agentinfer-strategy mori` in the serve command. The default Program
+policy is `safe`, with no age reservation. The following JSON shows the defaults.
+
+```json
+{"agentcache":{"mori":{"policy":"safe","aging_threshold_s":null}}}
+```
+
+Set `aging_threshold_s` to a finite non-negative number of seconds to enable
+the original age reservation. When MORI rechecks a queued holder, it drops the
+reservation if the Program has left `REASONING` or its first-step safety demand
+exceeds total backend HBM capacity. A dispatched holder that remains active and
+in `REASONING` keeps its reservation until the native scheduler commits its
+first compute step, including while a KV load is pending. Use `"policy":"mori"`
+to select the original MORI policy.
+
+Safe MORI tries regular admission first, then can make an eligible ACTING
+Program yield its HBM reservation. If ready work remains and zero active
+Programs are REASONING, an ACTING Program can yield immediately. Placement
+commits before dispatch, and a successful Program release triggers a check.

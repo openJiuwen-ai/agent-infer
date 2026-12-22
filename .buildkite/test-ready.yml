@@ -76,7 +76,7 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
-          # Run all 15 ready native checks without starting vLLM.
+          # Run all ready native checks without starting vLLM.
           - |
             mkdir -p test-results/function/agentbench
             AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu and ready" \

@@ -4,7 +4,7 @@ One entry tests Claude Code, DSH, JiuwenSwarm, and ZCode against a local coding
 task. Functional cases no longer download SWE-bench metadata or GitHub task
 repositories. Performance benchmarks continue to use their existing datasets.
 
-Ready CI runs only the 15 native JiuwenSwarm checks described below, using the
+Ready CI runs only the native JiuwenSwarm checks described below, using the
 real runtime and a simulated HTTP model. The eight-agent/profile local-task
 matrix is marked `local` and remains available for manual runs with a real model.
 
@@ -41,11 +41,9 @@ independent item, with IDs ending in agent/profile, such as claude/single.
 
 DSH single is temporarily skipped pending [issue #102](https://github.com/openJiuwen-ai/agent-infer/issues/102)
 because repeated `exit_plan_mode` calls can prevent task completion.
-DSH plan-subagent is temporarily skipped pending [issue #131](https://github.com/openJiuwen-ai/agent-infer/issues/131)
-because repeated completion commands can prevent the agent from ending its turn.
 Both Claude Code profiles and both JiuwenSwarm profiles are temporarily skipped pending
 [issue #128](https://github.com/openJiuwen-ai/agent-infer/issues/128) for context/output budget propagation.
-The two ZCode entries stay enabled.
+DSH plan-subagent and both ZCode entries are enabled.
 An entry's optional `skip_reason` field in `benchmark_params` makes pytest skip it
 before runtime checks or model startup. Remove the field to enable the entry again.
 
@@ -124,9 +122,9 @@ is reported instead of switching services. Teardown closes the process when
 pytest exits. Separate pytest invocations do not share a service; do not
 use pytest-xdist for this suite if only one model instance is desired.
 
-The ready CI functional job runs all 15 ready-marked native WorkSwarm checks
+The Ready functional job runs all ready-marked native WorkSwarm checks
 with a simulated HTTP model in the isolated agent environment. It uses the
-existing l20_2 preset and shared CI runtime image, without starting vLLM:
+`l20_2` preset and shared CI runtime image without starting vLLM.
 
 ```bash
 mkdir -p test-results/function/agentbench
@@ -138,11 +136,13 @@ AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu a
 These checks cover child launch limits, concurrency slots, request identities,
 and two real instances with identical initial ports. Both instances must remain
 alive with distinct gateways owned by the correct service processes.
+The `team-forced-switch` case makes the simulated model request plan mode for both the leader and a teammate.
+Both must receive a tool error and continue the task without a confirmation prompt.
 Run them in the environment containing WorkSwarm and AgentInfer;
 the `AGENTBENCH_JIUWEN_NATIVE=1` opt-in is required.
 All tests in this module inherit `cpu` and `ready` marks, including full CLI
 rounds, quota denial, service shutdown, and cancellation. The existing ready CI
-command selects all 15 native checks.
+command also checks that a new teammate can finish its first assignment after the leader replies.
 Performance and replay suites retain their previous service lifecycle.
 
 Initial CI image builds and builds triggered by retried test jobs share the

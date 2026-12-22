@@ -22,6 +22,7 @@ from vllm.v1.request import Request, RequestStatus
 
 from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 from agentinfer.agentcache.mori.engine.scheduler import PrefillBatch
+from agentinfer.scheduling.domain import ProgramRef
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key, make_scheduler
 from tests.helpers.marks import test_marks
 
@@ -34,7 +35,6 @@ def test_prefill_batch_reserves_shared_device_pages_once(cache):
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 8192
     scheduler.max_num_active_reqs = 128
-    scheduler.new_token_ratio = 0.7
 
     requests = [
         SimpleNamespace(
@@ -43,7 +43,6 @@ def test_prefill_batch_reserves_shared_device_pages_once(cache):
             num_tokens=80,
             num_computed_tokens=0,
             num_output_tokens=0,
-            max_tokens=1,
             sampling_params=None,
             skip_reading_prefix_cache=False,
             status=RequestStatus.WAITING,
@@ -52,7 +51,7 @@ def test_prefill_batch_reserves_shared_device_pages_once(cache):
     ]
 
     # 128 tokens available. The first request reserves a shared 64-token
-    # prefix and 33 more tokens, leaving enough for the second shared hit.
+    # prefix and 32 more tokens, leaving enough for the second shared hit.
     batch = scheduler._prefer_prefill([], [], requests, [])
     assert (batch.tokens, batch.waiting, batch.holding) == (32, requests, [])
 
@@ -68,17 +67,17 @@ def test_lpm_uses_full_page_boundary_then_keeps_last_token_for_forward(cache):
     assert [len(cache.request_match(request)[0]) for request in ranked] == [2, 2]
 
 
-def test_chunk_that_completes_reserves_output_capacity(cache):
+@pytest.mark.parametrize("limit", [1, 64, 4096])
+def test_completed_chunk_leaves_room_for_current_input_only(cache, limit):
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
-    chunked = _request("chunk", (1, 2), 33, max_tokens=64)
+    chunked = _request("chunk", (1, 2), 33, max_tokens=limit)
     chunked.num_computed_tokens = 16
     small = _request("small", (3,), 16, max_tokens=1)
     assert scheduler._prefer_prefill([chunked], [], [small], []) == PrefillBatch(
-        tokens=17, token_caps={chunked.request_id: 17}, full=True
+        tokens=33, token_caps={chunked.request_id: 17, small.request_id: 16}, waiting=[small]
     )
 
 
@@ -87,10 +86,9 @@ def test_chunk_that_exhausts_its_budget_still_checks_waiting_hbm_capacity(cache)
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 16
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
     chunked = _request("continuation", (1, 2), 33, max_tokens=64)
     chunked.num_computed_tokens = 16
-    large = _request("waiter", (3, 4), 33, max_tokens=88)
+    large = _request("waiter", (3, 4), 97, max_tokens=1)
     assert scheduler._prefer_prefill([chunked], [], [large], []) == PrefillBatch(
         tokens=16, token_caps={chunked.request_id: 16}, full=True
     )
@@ -102,7 +100,6 @@ def test_prefill_input_limit_is_separate_from_the_chunk_limit(cache, max_prefill
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
     scheduler.max_prefill_tokens = max_prefill_tokens
     waiting = [_request("first", (1, 2), 33), _request("second", (3, 4), 33)]
     assert scheduler._prefer_prefill([], [], waiting, []).waiting == waiting[:admitted]
@@ -113,8 +110,7 @@ def test_cold_program_is_registered_when_considered_for_prefill(cache):
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
-    waiting = [_request("capacity-head", (1, 2), 33, max_tokens=128), _request("behind-head", (3,), 17)]
+    waiting = [_request("capacity-head", (1, 2), 129), _request("behind-head", (3,), 17)]
     for request in waiting:
         request.sampling_params.extra_args = {"mori_program_id": request.request_id}
     assert scheduler._prefer_prefill([], [], waiting, []) == PrefillBatch()
@@ -125,14 +121,13 @@ def test_cold_program_is_registered_when_considered_for_prefill(cache):
 def test_considered_prefix_is_stamped_even_when_budget_rejects_request(cache):
     (previous,) = insert(cache, (1,), program="previous")
     cache.placement.register("waiting")
-    req = _request("waiting", (1, 2), 33, max_tokens=128)
+    req = _request("waiting", (1, 2), 129)
     req.sampling_params.extra_args = {"mori_program_id": "waiting"}
     running = _request("running", (3,), 17)
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
     assert scheduler._prefer_prefill([], [running], [req], []) == PrefillBatch(full=True)
     assert cache.device.by_id[previous.block_id].shared
 
@@ -142,8 +137,7 @@ def test_idle_head_rejects_instead_of_admitting_a_smaller_follower(cache):
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
-    head = _request("head", (1,), 17, max_tokens=128)
+    head = _request("head", (1,), 129)
     small = _request("small", (2,), 17)
     assert scheduler._prefer_prefill([], [], [head, small], []) == PrefillBatch()
 
@@ -151,7 +145,6 @@ def test_idle_head_rejects_instead_of_admitting_a_smaller_follower(cache):
 def test_prefill_budget_reaches_native_for_partial_running_chunk(cache, step_without_worker):
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = True
     cache.stage_evictions = lambda *args: None
@@ -182,11 +175,11 @@ def test_lpm_order_persists_when_preselection_admits_nothing(cache, step_without
     insert(cache, (1, 2, 3))
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = True
     a = _request("first", (1,), 17)
-    b = _request("long-hit", (1, 2, 3), 48, max_tokens=128)
+    # Hitting the longest prefix still requires more than the 128-token pool once pinned.
+    b = _request("long-hit", (1, 2, 3), 129)
     scheduler.running = []
     scheduler.waiting = FCFSRequestQueue([a, b])
     scheduler.kv_holding_waiting = FCFSRequestQueue()
@@ -194,6 +187,7 @@ def test_lpm_order_persists_when_preselection_admits_nothing(cache, step_without
     scheduler._pause_state = PauseState.UNPAUSED
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
+    scheduler._prepare_prefill = lambda *_: pytest.fail("An oversized head should fail preselection")
     step_without_worker(scheduler)
     assert list(scheduler.waiting) == [b, a]
 
@@ -206,14 +200,15 @@ def test_full_prefill_batch_retries_after_a_running_request_leaves(
 
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = False
     running = _request("running", (), 17, max_tokens=24)
     running.status = RequestStatus.RUNNING
     running.num_computed_tokens = running.num_prompt_tokens
     running.num_output_placeholders = 1
-    waiter = _request("waiting", (1, 2), 33, max_tokens=100)
+    # The 113-token prompt fits only after the running request frees its page.
+    resident = cache.device.pool.get_new_blocks(1)
+    waiter = _request("waiting", (1, 2), 113)
     scheduler.running = [running]
     scheduler.waiting = FCFSRequestQueue([waiter])
     scheduler.kv_holding_waiting = FCFSRequestQueue()
@@ -236,6 +231,7 @@ def test_full_prefill_batch_retries_after_a_running_request_leaves(
     step_without_worker(scheduler, allocate_running=allocate_running)
     assert lookups == [[waiter]]
     scheduler.running.clear()
+    cache.device.pool.free_blocks(resident)
     step_without_worker(scheduler, allocate_running=allocate_running)
     assert lookups == [[waiter], [waiter]]
     assert scheduler._full_prefill_running is None
@@ -247,7 +243,6 @@ def test_prefill_merge_preserves_full_flag_only_for_an_existing_running_batch(
 ):
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = False
     chunk = _request("prefill", (1, 2), 33)
@@ -292,7 +287,6 @@ def test_prefill_retouches_prefixes_in_ranked_order(cache):
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 10
-    scheduler.new_token_ratio = 0.7
     batch = scheduler._prefer_prefill([], [], [short, long], [])
     assert batch.waiting == [long, short]
     assert cache.device.plan(1, include_uncached=False) == [[block.block_id for block in reversed(long_blocks)]]
@@ -326,7 +320,6 @@ def test_waiter_restores_dram_when_prior_chunk_exhausts_prefill_budget(cache, na
     manager.coordinator = SimpleNamespace(single_type_managers=[SimpleNamespace(req_to_blocks={}, num_cached_block={})])
     offload.publish_batch_load = manager.publish_batch_load
     engine.tree_cache.cache_controller = offload
-    engine.new_token_ratio = 0.7
     engine.max_prefill_tokens = 64
 
     batch = engine._prefer_prefill([chunk], [], [request], [], ranked=[request])
@@ -461,7 +454,6 @@ def test_local_worker_evicts_for_host_restore_before_allocating_extend(cache, na
     scheduler.max_num_scheduled_tokens = 128
     scheduler.max_num_active_reqs = 8
     scheduler.dense_kv = True
-    scheduler.new_token_ratio = 0.7
     request = _request("restore", (1, 2, 8), 49)
 
     batch = scheduler._prefer_prefill([], [], [request], [])
@@ -510,7 +502,8 @@ def test_decode_waits_for_writeback_before_preempting(cache):
     assert not scheduler.failed_decodes
 
 
-def test_decode_retracts_smallest_output_before_constructing_native_batch(cache):
+@pytest.mark.parametrize("limit", [64, 4096])
+def test_decode_retracts_smallest_output_before_constructing_native_batch(cache, limit):
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
     scheduler.failed_decodes = set()
@@ -519,7 +512,7 @@ def test_decode_retracts_smallest_output_before_constructing_native_batch(cache)
     old = _request("old", (), 15, max_tokens=10)
     old.append_output_token_ids([30, 31])
     old.num_computed_tokens = 16
-    new = _request("new", (), 16, max_tokens=10)
+    new = _request("new", (), 16, max_tokens=limit)
     new.append_output_token_ids(32)
     new.num_computed_tokens = 16
     oldest = _request("oldest", (), 14, max_tokens=10)
@@ -656,7 +649,6 @@ def test_decode_aborts_last_request_when_no_page_can_be_reclaimed(cache, step_wi
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
     scheduler.failed_decodes = set()
     scheduler.dense_kv = True
-    scheduler.new_token_ratio = 0.7
     cache.device.pool.get_new_blocks(8)
     req = _request("decode", (), 17)
     req.num_computed_tokens = 16
@@ -681,7 +673,7 @@ def test_decode_aborts_last_request_when_no_page_can_be_reclaimed(cache, step_wi
     scheduler.finish_requests = finish
     cache.stage_evictions = lambda *args: None
     step_without_worker(scheduler)
-    assert scheduler.new_token_ratio == 0.0
+    assert scheduler.failed_decodes == {req.request_id}
     outputs = {}
     scheduler._finish_failed_decodes(outputs)
     assert outputs[0].outputs[0].finish_reason == req.get_finished_reason()
@@ -695,7 +687,6 @@ def test_direct_schedule_falls_back_to_decode_on_real_queues(cache, monkeypatch,
 
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache)
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = False
     decode = _request("decode", (), 18)
@@ -797,7 +788,6 @@ def text_scheduler(cache):
 
     scheduler = make_scheduler()
     scheduler.dense_kv = True
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.kv_cache_manager = SimpleNamespace(
         hiradix=cache,
@@ -998,3 +988,118 @@ def test_waiters_respect_worker_lora_slots(text_scheduler, resident):
     assert output.num_scheduled_tokens == {"deferred": 6}
     LRUCacheWorkerLoRAManager._apply_adapters(worker, {req.lora_request for req in output.scheduled_new_reqs})
     assert activated == [first, second]
+
+
+@pytest.mark.parametrize("holder", [False, True])
+@pytest.mark.parametrize("prefix_hit", [False, True])
+def test_only_holder_can_use_exact_prefill_capacity(cache, text_scheduler, holder, prefix_hit):
+    scheduler = text_scheduler
+    if prefix_hit:
+        insert(cache, (1,))
+    room = cache.device.pool.get_num_free_blocks() * cache.page_size
+    # Both requests exactly fill capacity, including a new prefix pin if present.
+    request = _request("waiting", (1, 2), room, max_tokens=1)
+    ref = ProgramRef("holder", 0)
+    request._mori_program_ref = ref
+    if holder:
+        scheduler.program_admission = SimpleNamespace(
+            safe_reservation=lambda: (ref, room), safe_drain_prerequisite=lambda _: False
+        )
+    batch = scheduler._prefer_prefill([], [], [request], [])
+    assert batch.waiting == ([request] if holder else [])
+
+
+def test_async_holder_notifies_first_step_only_when_compute_is_scheduled(text_scheduler):
+    scheduler = text_scheduler
+    del scheduler._handle_blocked_waiting_request  # Use vLLM's native remote-KV acknowledgement.
+    scheduler.current_step = 0
+    scheduler.finished_recving_kv_req_ids = set()
+    scheduler.failed_recving_kv_req_ids = set()
+    scheduler.prefix_replay_tokens = 0
+    scheduler.kv_cache_manager.new_step_starts = lambda: None
+    scheduler.kv_cache_manager.cache_blocks = lambda *_: None
+    scheduler.connector.get_num_new_matched_tokens = lambda *_: (16, True)
+
+    holder = ProgramRef("holder", 0)
+    notifications = []
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (holder, 32),
+        safe_drain_prerequisite=lambda _: False,
+        native_first_step=notifications.append,
+    )
+    request = _request("load", (1,), 17)
+    request._mori_program_ref = holder
+    scheduler.requests[request.request_id] = request
+    scheduler.waiting.add_request(request)
+
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert request.status == RequestStatus.WAITING_FOR_REMOTE_KVS
+    assert list(scheduler.kv_holding_waiting) == [request]
+    assert not scheduler.schedule().num_scheduled_tokens
+    assert not notifications
+
+    scheduler.finished_recving_kv_req_ids.add(request.request_id)
+    assert scheduler.schedule().num_scheduled_tokens == {request.request_id: 1}
+    assert notifications == [holder]
+
+
+@pytest.mark.parametrize("limit", [1, 4096])
+def test_native_reservation_still_permits_small_backfill(cache, limit):
+    scheduler = make_scheduler()
+    scheduler.kv_cache_manager = SimpleNamespace(hiradix=cache, block_pool=cache.device.pool)
+    scheduler.max_num_scheduled_tokens = 128
+    scheduler.max_num_active_reqs = 4
+    scheduler.program_admission = SimpleNamespace(
+        safe_reservation=lambda: (ProgramRef("holder", 0), 64),
+        safe_drain_prerequisite=lambda ref: ref == ProgramRef("prerequisite", 0),
+    )
+    large, small = _request("large", (), 80), _request("small", (), 16, max_tokens=limit)
+    assert scheduler._prefer_prefill([], [], [large, small], [], ranked=[large, small]).waiting == [small]
+    scheduler.max_num_active_reqs = 1
+    large._mori_program_ref = ProgramRef("prerequisite", 0)
+    assert scheduler._prefer_prefill([], [], [small, large], [], ranked=[small, large]).waiting == [large]
+
+
+@pytest.mark.parametrize("limit", [64, 4096, None])
+@pytest.mark.parametrize("holding", [False, True])
+def test_prefill_charges_only_known_tokens(text_scheduler, limit, holding):
+    scheduler = text_scheduler
+    scheduler.max_num_scheduled_tokens = scheduler.scheduler_config.max_num_batched_tokens = 128
+    decode = _request("decode", (), 16, max_tokens=limit or 64)
+    decode.append_output_token_ids(42)
+    decode.num_computed_tokens = 16
+    first = _request("first", (), 33, max_tokens=limit or 64)
+    second = _request("second", (), 17, max_tokens=limit or 64)
+    if limit is None:
+        # Planning must also work when the sampling limits are inaccessible.
+        for req in (decode, first, second):
+            del req.max_tokens
+            del req.sampling_params.max_tokens
+    if holding:
+        first.num_computed_tokens = 16
+        batch = scheduler._prefer_prefill([], [decode], [second], [first])
+        assert batch.holding == [first]
+        assert batch.token_caps == {"first": 17, "second": 17}
+    else:
+        batch = scheduler._prefer_prefill([], [decode], [first, second], [])
+        assert batch.waiting == [first, second]
+        assert batch.token_caps == {"first": 33, "second": 17}
+
+
+@pytest.mark.parametrize(("limit", "issue"), [(1, False), (2, True), (4096, True)])
+def test_async_last_sample_skips_both_page_planning_and_dispatch(text_scheduler, limit, issue):
+    from agentinfer.agentcache.mori.engine.schedule_batch import ScheduleBatch
+
+    scheduler = text_scheduler
+    scheduler.current_step = 1
+    scheduler.max_model_len = 256
+    scheduler.num_sampled_tokens_per_step = 1
+    req = _request("pending", (), 16, max_tokens=limit)
+    req.num_computed_tokens = req.num_prompt_tokens
+    req.num_output_placeholders = 1
+    eligible = scheduler._decode_requests([req])
+    assert scheduler._decode_pages(eligible) == int(issue)
+    batch = ScheduleBatch(scheduler, False)
+    # The allocator can also take the fast path, bypassing _decode_requests.
+    batch.running([req], 1)
+    assert batch.tokens == ({"pending": 1} if issue else {})
