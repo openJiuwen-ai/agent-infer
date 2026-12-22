@@ -1,0 +1,475 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+"""Exercise local FlashStates with native 0.31 scheduler objects and simulated model outputs."""
+
+import random
+from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
+from types import SimpleNamespace
+
+import pytest
+
+if find_spec("vllm") is None:
+    pytest.skip("requires the optional vLLM engine", allow_module_level=True)
+
+import vllm
+
+if vllm.__version__.split("+")[0] != "0.31.0":
+    pytest.skip("FlashStates adapter tests require the vLLM 0.31.0 ABI", allow_module_level=True)
+
+import torch
+from transformers import OPTConfig
+from vllm.config import CacheConfig, DeviceConfig, ModelConfig, ParallelConfig, SchedulerConfig, VllmConfig
+from vllm.sampling_params import SamplingParams
+from vllm.utils.hashing import sha256
+from vllm.v1.core import kv_cache_coordinator, sched
+from vllm.v1.core.kv_cache_utils import KVCacheBlockCopy, get_request_block_hasher, init_none_hash
+from vllm.v1.core.sched.output import SchedulerOutput
+from vllm.v1.core.single_type_kv_cache_manager import register_all_kvcache_specs
+from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec, MambaSpec
+from vllm.v1.outputs import ModelRunnerOutput
+from vllm.v1.request import Request, RequestStatus
+from vllm.v1.structured_output import StructuredOutputManager
+
+from agentinfer.agentcache.core.vllm_compat import scoped_constructors
+from agentinfer.agentcache.entrypoints.cli.serve_profile import (
+    ASYNC_SCHEDULER_CLS,
+    AgentInferServeError,
+    inject_profile,
+)
+from agentinfer.agentcache.flashstates.config import WORKER_CLS, FlashSettings
+from agentinfer.agentcache.flashstates.scheduler import FlashStatesAsyncScheduler, FlashStatesScheduler
+from tests.helpers.marks import test_marks
+
+pytestmark = test_marks(hardware="cpu", ci="ready")
+BLOCK = 64
+
+
+def flash_options():
+    return {"mode": "frontier_gds", "prefill_cost_coefficients": [0.00013, 0.00015]}
+
+
+@pytest.fixture
+def make_scheduler(tmp_path, monkeypatch):
+    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
+    monkeypatch.delenv("AGENTCACHE_VLLM_LIFECYCLE_SOCKET", raising=False)
+    OPTConfig(architectures=["OPTForCausalLM"]).save_pretrained(tmp_path)
+    init_none_hash(sha256)
+    engines = []
+
+    def create(*, blocks=40, async_mode=True, batch=1024, pt="on"):
+        config = VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            parallel_config=ParallelConfig(distributed_executor_backend="uni"),
+            model_config=ModelConfig(model=str(tmp_path), dtype="float16", seed=42, skip_tokenizer_init=True),
+            scheduler_config=SchedulerConfig(
+                max_num_seqs=8,
+                max_num_batched_tokens=batch,
+                max_model_len=8192,
+                enable_chunked_prefill=True,
+                is_encoder_decoder=False,
+                watermark=0.0,
+                async_scheduling=async_mode,
+            ),
+            cache_config=CacheConfig(block_size=BLOCK, enable_prefix_caching=True, mamba_cache_mode="align"),
+            additional_config={"agentcache": {"progress_ttl": {"mode": pt}, "flashstates": flash_options()}},
+        )
+        config.parallel_config.worker_cls = WORKER_CLS
+        config.cache_config.num_gpu_blocks = blocks
+        groups = [
+            KVCacheGroupSpec(
+                ["attn"], FullAttentionSpec(block_size=BLOCK, num_kv_heads=1, head_size=1, dtype=torch.float32)
+            )
+        ]
+        for i in range(2):
+            groups.append(
+                KVCacheGroupSpec(
+                    [f"mamba{i}"],
+                    MambaSpec(
+                        block_size=BLOCK,
+                        shapes=((1, 1),),
+                        dtypes=(torch.float32,),
+                        mamba_cache_mode="align",
+                        num_prefill_checkpoint_blocks=1,
+                        prefill_checkpoint_alignment=16,
+                    ),
+                )
+            )
+        register_all_kvcache_specs(config)
+        cls = FlashStatesAsyncScheduler if async_mode else FlashStatesScheduler
+        before = (
+            sched.scheduler.KVCacheManager,
+            kv_cache_coordinator.BlockPool,
+            kv_cache_coordinator.get_manager_for_kv_cache_spec,
+        )
+        engine = cls(
+            vllm_config=config,
+            kv_cache_config=KVCacheConfig(
+                num_blocks=blocks, kv_cache_tensors=[], kv_cache_groups=groups, prefix_cache_retention_interval=0
+            ),
+            structured_output_manager=StructuredOutputManager(config),
+            block_size=BLOCK,
+            hash_block_size=BLOCK,
+            log_stats=True,
+        )
+        assert before == (
+            sched.scheduler.KVCacheManager,
+            kv_cache_coordinator.BlockPool,
+            kv_cache_coordinator.get_manager_for_kv_cache_spec,
+        )
+        engines.append(engine)
+        return engine
+
+    yield create
+    for engine in engines:
+        engine.shutdown()
+
+
+def add(engine, rid, tokens, outputs=5, program=None, salt=None):
+    extra = {"agentic_context": {"program_id": program, "request_id": rid}} if program else None
+    params = SamplingParams(max_tokens=outputs, ignore_eos=True, extra_args=extra)
+    params.update_from_generation_config({}, 2)
+    request = Request(
+        request_id=rid,
+        prompt_token_ids=tokens,
+        sampling_params=params,
+        pooling_params=None,
+        cache_salt=salt,
+        block_hasher=get_request_block_hasher(BLOCK, sha256),
+    )
+    engine.add_request(request)
+    return request
+
+
+def step(engine):
+    out = engine.schedule()
+    ids = list(out.num_scheduled_tokens)
+    engine.update_from_output(
+        out,
+        ModelRunnerOutput(
+            req_ids=ids,
+            req_id_to_index={rid: i for i, rid in enumerate(ids)},
+            sampled_token_ids=[[] if engine.requests[r].is_prefill_chunk else [9] for r in ids],
+            logprobs=None,
+            prompt_logprobs_dict={},
+            pooler_output=[],
+        ),
+    )
+    return out
+
+
+def run(engine, request):
+    hit = None
+    for _ in range(200):
+        for new in step(engine).scheduled_new_reqs:
+            if new.req_id == request.request_id:
+                hit = new.num_computed_tokens
+        if request.is_finished():
+            assert hit is not None
+            return hit
+    raise AssertionError("Request failed to finish")
+
+
+@pytest.mark.parametrize("pt", ["on", "off"])
+@pytest.mark.parametrize("async_mode", [True, False])
+def test_real_bridge_lookups_and_reset(make_scheduler, pt, async_mode):
+    engine = make_scheduler(pt=pt, async_mode=async_mode)
+    first = add(engine, "first", list(range(150)), 10, "agent")
+    assert run(engine, first) == 0
+    second = add(engine, "second", list(first.all_token_ids) + [8] * 40, 4, "agent")
+    mgr = engine.kv_cache_manager
+    blocks, hit, _ = mgr.coordinator.find_longest_cache_hit(second.block_hashes, 199)
+    before = mgr.block_pool.get_num_free_blocks()
+    assert hit == 128
+    assert mgr.peek_frontier_tokens(second, blocks, hit, 199) == 159
+    assert mgr.block_pool.get_num_free_blocks() == before
+    assert run(engine, second) == 159
+    assert not engine.get_num_unfinished_requests()
+    assert mgr.reset_prefix_cache()
+    assert not engine.mamba_checkpoints.graph.units
+    assert run(engine, add(engine, "cold", list(first.all_token_ids) + [8] * 40)) == 0
+
+
+@pytest.mark.parametrize("length", [33, 150])
+def test_frontier_respects_salt_and_read_bypass(make_scheduler, length):
+    engine = make_scheduler(pt="off")
+    first = add(engine, "seed", list(range(length)), outputs=4, salt="alice")
+    run(engine, first)
+    tokens = list(first.all_token_ids) + [8] * 20
+    assert run(engine, add(engine, "other", tokens, salt="bob")) == 0
+    continuation = add(engine, "same", tokens, salt="alice")
+    assert run(engine, continuation) == length + 3
+    bypass = add(engine, "bypass", tokens, salt="alice")
+    bypass.skip_reading_prefix_cache = True
+    assert run(engine, bypass) == 0
+
+
+def test_pt_probe_and_repeated_lookup_do_not_charge_unallocated_hits(make_scheduler, monkeypatch):
+    engine = make_scheduler()
+    first = add(engine, "first", list(range(150)), outputs=10)
+    run(engine, first)
+    req = add(engine, "second", list(first.all_token_ids) + [8] * 20)
+    index = engine.mamba_checkpoints.frontiers
+    manager = engine.kv_cache_manager
+    observed = []
+    hooks = engine._agentcache
+    monkeypatch.setattr(hooks.controller, "prefix_cache_candidates", lambda: [(req.request_id, req)])
+    monkeypatch.setattr(hooks.controller, "on_prefix_cache_observation", lambda rid, n: observed.append((rid, n)))
+    hooks._observe_retained_prefix_cache(engine)
+    assert observed == [("second", 159)]
+    assert not index._lookups
+    for _ in range(3):
+        assert manager.get_computed_blocks(req)[1] == 159
+    assert index.num_hits == 0
+    assert run(engine, req) == 159
+    assert index.num_hits == 1 and index.num_hit_tokens == 31
+
+
+def test_crossed_decode_boundary_survives_a_branch(make_scheduler):
+    engine = make_scheduler()
+    first = add(engine, "a", list(range(100)), 60)
+    run(engine, first)
+    assert run(engine, add(engine, "b", list(first.all_token_ids[:138]) + [11] * 40)) == 128
+
+
+def test_abort_and_losing_one_frontier_page(make_scheduler):
+    engine = make_scheduler()
+    first = add(engine, "a", list(range(150)), 15)
+    step(engine)
+    engine.finish_requests([first.request_id], RequestStatus.FINISHED_ABORTED)
+    index = engine.mamba_checkpoints.frontiers
+    assert not index.entries
+    run(engine, add(engine, "b", [10] * 150))
+    (entry,) = index.entries.values()
+    page, *states = entry.blocks.values()
+    engine.kv_cache_manager.block_pool.evict_blocks({page.block_id})
+    assert not index.entries
+    assert all(block.block_hash is None for block in states)
+
+
+def test_missing_attention_prefix_prevents_frontier_restore(make_scheduler):
+    engine = make_scheduler()
+    first = add(engine, "seed", list(range(150)), 10)
+    run(engine, first)
+    manager = engine.kv_cache_manager
+    (entry,) = engine.mamba_checkpoints.frontiers.entries.values()
+    # Losing a page before the tail makes the whole state unusable.
+    page = manager.block_pool.get_cached_block(first.block_hashes[0], [0])[0]
+    manager.block_pool.evict_blocks({page.block_id})
+    assert engine.mamba_checkpoints.eviction.units[entry.key].dead
+    assert run(engine, add(engine, "branch", list(first.all_token_ids) + [22] * 8)) == 0
+
+
+def test_gds_waiting_pins_and_index_clear_on_reset(make_scheduler):
+    engine = make_scheduler()
+    first = add(engine, "seed", list(range(150)), 10)
+    run(engine, first)
+    add(engine, "next", list(first.all_token_ids) + [8] * 40)
+    checkpoints = engine.mamba_checkpoints
+    policy = checkpoints.eviction
+    policy._pinned_at = float("-inf")
+    policy.new_step()
+    (entry,) = checkpoints.frontiers.entries.values()
+    assert all(block.block_id in policy._pinned_blocks for block in entry.blocks.values())
+    assert not checkpoints.frontiers._lookups
+    assert engine.reset_prefix_cache()
+    assert not policy._pinned_blocks and not policy.paths and not policy.heap
+    assert not checkpoints.frontiers.entries
+
+
+def test_gds_keeps_long_session_and_returns_blocks(make_scheduler):
+    engine = make_scheduler(blocks=40)
+    first = add(engine, "long", [7] * 1000)
+    run(engine, first)
+    run(engine, add(engine, "short", [8] * 200))
+    run(engine, add(engine, "fill", [10] * 600, 1))
+    assert engine.mamba_checkpoints.eviction.num_evicted_units > 0
+    assert run(engine, add(engine, "next", list(first.all_token_ids) + [11] * 50)) == 1004
+    assert engine.kv_cache_manager.block_pool.get_num_free_blocks() == 39
+
+
+def test_serve_mode_is_opt_in():
+    ns = Namespace(additional_config={"agentcache": {"flashstates": flash_options()}})
+    inject_profile(ns, set())
+    assert ns.scheduler_cls.endswith("FlashStatesAsyncScheduler")
+    assert ns.worker_cls == WORKER_CLS
+    ns.agentinfer_strategy = "mori"
+    with pytest.raises(AgentInferServeError, match="progress_ttl"):
+        inject_profile(ns, set())
+    with pytest.raises(ValueError, match="prefill_cost_coefficients"):
+        FlashSettings.parse({"mode": "frontier_gds"})
+
+
+@pytest.mark.parametrize("settings", [{}, {"mode": "off"}])
+def test_off_does_not_override_worker_or_check_vllm_version(monkeypatch, settings):
+    monkeypatch.setattr(vllm, "__version__", "0.33.0")
+    ns = Namespace(worker_cls="custom.Worker", additional_config={"agentcache": {"flashstates": settings}})
+    injected = inject_profile(ns, set())
+    assert ns.scheduler_cls == ASYNC_SCHEDULER_CLS
+    assert ns.worker_cls == "custom.Worker" and "worker_cls" not in injected
+    ns.additional_config["agentcache"]["flashstates"] = flash_options()
+    with pytest.raises(AgentInferServeError, match="0.31.0"):
+        inject_profile(ns, set())
+
+
+def test_sync_profile_preserves_pt_and_rejects_worker_conflict():
+    settings = {"progress_ttl": {"mode": "off"}, "flashstates": flash_options()}
+    ns = Namespace(additional_config={"agentcache": settings}, async_scheduling=False, worker_cls="auto")
+    injected = inject_profile(ns, {"async_scheduling"})
+    assert ns.scheduler_cls.endswith(".FlashStatesScheduler")
+    assert ns.additional_config["agentcache"] == settings
+    assert injected["worker_cls"] == WORKER_CLS
+    ns.worker_cls = "custom.Worker"
+    with pytest.raises(AgentInferServeError, match="worker"):
+        inject_profile(ns, {"worker_cls"})
+
+
+def test_incompatible_engine_settings_are_rejected_before_injection(make_scheduler, monkeypatch):
+    from agentinfer.agentcache.flashstates.scheduler import _check_config
+
+    engine = make_scheduler()
+    config = engine.vllm_config
+    native = sched.scheduler.KVCacheManager
+    for owner, name, value, error in (
+        (config.cache_config, "enable_prefix_caching", False, "prefix caching"),
+        (config.cache_config, "prefix_cache_retention_interval", 1, "interval 0"),
+        (config, "kv_transfer_config", object(), "KV connectors"),
+        (config, "speculative_config", object(), "speculative decoding"),
+        (config.parallel_config, "pipeline_parallel_size", 2, "pipeline"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, name, value)
+            with pytest.raises(ValueError, match=error):
+                _check_config(config, BLOCK)
+            assert sched.scheduler.KVCacheManager is native
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"mode": "frontier_lru"},
+        {"mode": "aligned_gds", "prefill_cost_coefficients": [1, 2]},
+    ],
+)
+def test_reject_removed_modes_before_dispatch(settings):
+    ns = Namespace(additional_config={"agentcache": {"flashstates": settings}})
+    with pytest.raises(AgentInferServeError, match=r"flashstates\.mode must be off or frontier_gds"):
+        inject_profile(ns, set())
+    assert not hasattr(ns, "worker_cls") and not hasattr(ns, "scheduler_cls")
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"mode": "unknown"},
+        {"mode": "off", "prefill_cost_coefficients": [1, 2]},
+        {"mode": "frontier_gds", "prefill_cost_coefficients": [1, float("nan")]},
+        {"mode": "frontier_gds", "prefill_cost_coefficients": [False, 1]},
+        {"mode": "frontier_gds", "prefill_cost_coefficients": [0, 1]},
+        {"mode": "frontier_gds", "prefill_cost_coefficients": [1, -1]},
+        {"mode": "off", "unexpected": True},
+    ],
+)
+def test_reject_invalid_profile_before_dispatch(settings):
+    ns = Namespace(additional_config={"agentcache": {"flashstates": settings}})
+    with pytest.raises(AgentInferServeError):
+        inject_profile(ns, set())
+    assert not hasattr(ns, "worker_cls")
+
+
+def test_engine_constructor_isolation_and_failure_cleanup():
+    factories = SimpleNamespace(pool=lambda: "native")
+    original = factories.pool
+    with ThreadPoolExecutor(1) as other, pytest.raises(RuntimeError, match="setup failed"):
+        with scoped_constructors(((factories, "pool", lambda: "flash"),)):
+            assert factories.pool() == "flash"
+            assert other.submit(lambda: factories.pool()).result() == "native"
+            raise RuntimeError("setup failed")
+    assert factories.pool is original
+
+
+@pytest.mark.parametrize("pt", ["on", "off"])
+def test_sessions_under_pressure_keep_only_complete_units(make_scheduler, pt):
+    # Adapted from FutureMLS-Lab/vllm@3cfd432, test_gds_eviction.py.
+    rng = random.Random(0)
+    engine = make_scheduler(pt=pt, blocks=90, batch=512)
+    checkpoints = engine.mamba_checkpoints
+    pool = engine.kv_cache_manager.block_pool
+    sessions = [rng.choices(range(3, 30000), k=rng.randrange(80, 700)) for _ in range(6)]
+    for turn in range(30):
+        batch = []
+        for j in range(rng.randrange(1, 3)):
+            index = rng.randrange(len(sessions))
+            tokens = sessions[index]
+            if rng.random() < 0.2:
+                tokens = tokens[: rng.randrange(1, len(tokens))]
+            prompt = tokens + rng.choices(range(3, 30000), k=rng.randrange(1, 300))
+            req = add(engine, f"{turn}-{j}", prompt, rng.randrange(1, 90))
+            batch.append((index, req))
+        for _ in range(300):
+            step(engine)
+            assert all(checkpoints.complete(key) for key in checkpoints.graph.units)
+            free = pool.free_block_queue.get_all_free_blocks()
+            assert len(free) == sum(b.ref_cnt == 0 for b in pool.blocks if not b.is_null)
+            assert all(block.ref_cnt == 0 and not block.is_null for block in free)
+            if all(req.is_finished() for _, req in batch):
+                break
+        else:
+            raise AssertionError("A session stalled under memory pressure")
+        for index, req in batch:
+            sessions[index] = list(req.all_token_ids) if req.num_tokens < 2000 else [turn + 99] * 300
+    assert pool.get_num_free_blocks() == 89
+    assert checkpoints.frontiers.num_published > 0
+    assert checkpoints.eviction.num_evicted_units > 0
+
+
+@pytest.fixture
+def cpu_copy_indices(monkeypatch):
+    # vLLM's async H2D staging uses pinned memory even for a CPU target.
+    # Keep the view layout and the entire copy algorithm under test on CPU.
+    from agentinfer.agentcache.flashstates import worker
+
+    monkeypatch.setattr(worker, "async_tensor_h2d", torch.as_tensor)
+
+
+def test_worker_copies_the_entire_overlaid_page(cpu_copy_indices):
+    # An attention view can share the address of a narrower Mamba view.
+    from agentinfer.agentcache.flashstates.worker import copy_kv_cache_blocks_inplace
+
+    storage = torch.arange(128, dtype=torch.uint8).reshape(8, 16)
+    wide = storage[:4]
+    narrow = wide[:, :6]
+    copy_kv_cache_blocks_inplace([narrow, wide], 4, [KVCacheBlockCopy(0, 2)])
+    torch.testing.assert_close(wide[2], wide[0])
+
+
+def test_worker_updates_only_its_runner_after_native_zeroing(cpu_copy_indices):
+    from agentinfer.agentcache.flashstates.worker import install_block_copy
+
+    pages = torch.arange(64, dtype=torch.uint8).reshape(4, 16)
+    events = []
+
+    def native_update(output):
+        events.append(output)
+        if output.new_block_ids_to_zero:
+            pages[output.new_block_ids_to_zero] = 0
+
+    runner = SimpleNamespace(
+        kv_caches=[pages[:, :6], pages],
+        kv_cache_config=SimpleNamespace(num_blocks=4),
+        update_requests=native_update,
+    )
+    other = SimpleNamespace(update_requests=native_update)
+    install_block_copy(runner)
+    empty = SchedulerOutput.make_empty()
+    runner.update_requests(empty)
+    assert events[0] is empty
+    output = SchedulerOutput.make_empty()
+    output.new_block_ids_to_zero = [2]
+    output.kv_cache_block_copies = [KVCacheBlockCopy(0, 2)]
+    runner.update_requests(output)
+    assert len(events) == 2 and events[-1].kv_cache_block_copies is None
+    assert output.kv_cache_block_copies == [KVCacheBlockCopy(0, 2)]
+    assert other.update_requests is native_update
+    torch.testing.assert_close(pages[2], pages[0])
