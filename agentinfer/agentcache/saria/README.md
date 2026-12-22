@@ -1,0 +1,103 @@
+# SARIA 式 DRAM 缓存与 GDS 直读
+
+通过 vLLM 的 `OffloadingConnector` 加载 [SariaSpec](saria_vllm.py)。
+调度器决定每块 KV 从哪读、往哪写，[SariaWorker](saria_worker.py) 在各张卡上执行搬运。
+无需给 vLLM 或 Mooncake 打补丁。
+
+## 两种写盘配置
+
+两份配置仅 `eviction_threshold` 不同。它们都保留显存前缀缓存、DRAM 缓存、部分回升和双路回读。
+
+| 配置 | 阈值 | 写入 SSD 的条件 |
+| --- | ---: | --- |
+| [SARIA](../../../benchmarks/saria/configs/saria.json) | 2 | 块从 DRAM 淘汰过至少一次，或观察到至少 8 次复用，再次提交保存时预写 |
+| [FD](../../../benchmarks/saria/configs/fd.json) | 1 | 首次提交保存就写盘，已有或正在写入的副本跳过 |
+
+- **写入**。新块尽量写 DRAM。参考 [SARIA §4.2](https://arxiv.org/html/2610.31169v1#S4.SS2)，
+  用已淘汰次数加一与阈值比较。同一请求对同一块的复用最多计一次。
+  选择性写盘可能导致只有 DRAM 副本的块在淘汰后需要重算。FD 全量写盘只覆盖 vLLM 提交的合格块。
+- **回读**。vLLM 先复用显存前缀。其余连续前缀逐块优先读 DRAM，缺的块经 GDS 从 SSD 直读显存。
+  两路读取不同的块，全部完成后才报告成功。回读失败时按配置重算。
+- **部分回升**。参考 [SARIA §4.4](https://arxiv.org/html/2610.31169v1#S4.SS4)，
+  设 DRAM 和 SSD 分别命中 D 和 S 块，输入算完后最多将
+  `max(0, floor(0.4 × (D + S)) − D)` 个 SSD 命中块从显存复制到 DRAM。
+  回升时保护最近 60 秒复用过的块。普通新块按 LRU 淘汰，正在读写的槽位不会被覆盖。
+- **配速**。参考 [SARIA §4.5](https://arxiv.org/html/2610.31169v1#S4.SS5)，
+  GDS 读盘期间，单卡 DRAM 回读每批最多 4 块，目标速率上限为
+  `min(dram_gbps, ingress_gbps − disk_gbps)`。默认参数为 12、12、1，单位为十进制 GB/s。
+  这些是配速参数，迁移机器后应按实测带宽调整。
+
+## 环境与限制
+
+- 使用 Linux、CUDA 和 vLLM 0.35.0。要求单机张量并行、全注意力、单个 KV 组、每块一个文件。
+  代码使用这一版 vLLM 的 CPU 传输处理器和 GDS 完成事件。升级后需重新验证。
+- 运行 GPU 检查或启动服务前，用 `gdscheck -p` 确认目标文件系统和显卡支持 GDS。
+  vLLM 会禁用兼容模式并在指定目录试读写。Python 缺少 `os.memfd_create` 时，
+  DRAM 使用 vLLM 的每卡独立张量分配方式。
+- SSD 预算按逻辑 KV 字节数计算。配额用完后停止接收新键，暂未实现 SSD 淘汰或重启后恢复索引。
+  重置外部缓存也会保留已经预留的盘上空间。每个引擎、每轮对照都应使用独立空目录。
+- 默认没有额外日志。可将 `SARIA_TRACE_DIR` 指向事先建好的目录，按进程记录分层读写、回升和传输结果。
+
+## 启动服务
+
+以下命令均从仓库根目录执行。先在独立的 vLLM 0.35.0 环境中安装本项目。
+
+```bash
+python -m pip install -e '.[dev]'
+```
+
+设置 `MODEL` 为模型名或本地路径，`SSD_DIR` 为 GDS 可用的父目录。
+示例使用 Qwen3-Coder-30B-A3B-Instruct-FP8，TP 为 2，每卡 12 GiB 显存 KV。
+两份 JSON 均为整机 24 GiB DRAM、256 GiB SSD。显存预算通过 vLLM 参数单独指定。
+
+```bash
+: "${MODEL:?Set MODEL}" "${SSD_DIR:?Set SSD_DIR}"
+MODE=saria  # 改成 fd 即可全量写盘
+mkdir -p "$SSD_DIR"
+CACHE_DIR="$(mktemp -d "$SSD_DIR/$MODE.XXXXXXXX")"
+KV_CONFIG="$(python - "$MODE" "$CACHE_DIR" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config = json.loads((Path("benchmarks/saria/configs") / f"{sys.argv[1]}.json").read_text())
+config["kv_connector_extra_config"]["root_dir"] = str(Path(sys.argv[2]).resolve())
+print(json.dumps(config))
+PY
+)"
+python -m vllm.entrypoints.cli.main serve "$MODEL" \
+  --tensor-parallel-size 2 --kv-cache-memory-bytes 12884901888 \
+  --block-size 64 --max-model-len 118784 --max-num-seqs 64 \
+  --max-num-batched-tokens 8192 --async-scheduling --enable-prefix-caching \
+  --prefix-caching-hash-algo sha256 --no-enable-extensible-kv-cache \
+  --enable-request-id-headers --enable-prompt-tokens-details \
+  --kv-transfer-config "$KV_CONFIG"
+```
+
+JSON 的默认 `root_dir` 为相对路径 `./kv-cache`。上面的命令会覆盖它，退出服务后保留本轮目录。
+
+## 验证
+
+单元测试使用 vLLM 0.35.0 的配置工厂和调度器接口，不加载模型、不分配 GPU 缓存。
+
+```bash
+python -m pytest -q tests/agentcache/test_saria.py
+```
+
+GPU 检查各自创建临时目录并在退出时清理。单卡逐字节检查不需要模型。
+双卡检查使用上述模型，要求 `gds_stats` 在 PATH 中或通过 `--gds-stats` 指定。
+如已设置 `CUFILE_ENV_PATH_JSON`，该配置应开启 `profile.cufile_stats=3` 并禁用兼容模式。
+
+```bash
+python -m benchmarks.saria.bytecheck --ssd-dir "$SSD_DIR"
+benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode saria
+benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd
+```
+
+- [逐字节检查](../../../benchmarks/saria/bytecheck.py) 将 8 层随机数据写入两层，再清零显存并倒序读回。
+  覆盖纯 DRAM、纯 GDS 和两种交错读取，四组的 `mismatches` 都应为零。
+- [双卡检查](../../../benchmarks/saria/smoke.py) 通过私有 Unix 套接字启动临时服务。
+  仅在检查中将 DRAM 缩至 768 MiB、SSD 缩至 4 GiB。每块 64 token，两卡合计 6 MiB。
+  依次发送 A、B、A、C、A、A，每条生成 1 个 token 并读到 `[DONE]`，请求间只清显存前缀。
+  第三条在 SARIA 下重算并预写，在 FD 下直接读盘。最后两条的 DRAM / SSD 命中应为
+  32 / 96 块和 51 / 77 块。脚本核对首个 token、回升数量、每卡 cuFile 读写量和 POSIX 回退计数。

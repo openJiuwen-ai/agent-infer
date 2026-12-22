@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+"""Rank-local transfer fan-out/join for vLLM 0.35.0."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import torch
+from vllm.v1.kv_offload.base import DevicePointers, OffloadingWorker, TransferResult
+from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
+from vllm.v1.kv_offload.cpu.gpu_worker import CPUOffloadingWorker
+from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
+from vllm.v1.kv_offload.fs.worker import ThreadPoolFSWorker
+
+from .saria_vllm import Plan, Policy, trace
+
+log = logging.getLogger(__name__)
+
+
+def select(ptrs: DevicePointers, indices: list[int]) -> DevicePointers:
+    """Select the same ordered block subset in each layer."""
+    (n,) = ptrs.group_block_counts
+
+    def take(array):
+        return array.reshape(-1, n)[:, indices].copy(order="C").reshape(-1)
+
+    return DevicePointers(
+        take(ptrs.ptrs),
+        take(ptrs.sizes),
+        (len(indices),),
+        ptrs.group_data_ref_counts,
+        (0,),
+    )
+
+
+@dataclass
+class Join:
+    req: str
+    load: bool
+    pending: set[str]
+    start: float = field(default_factory=time.monotonic)
+    success: bool = True
+    size: int = 0
+
+
+class SariaWorker(OffloadingWorker):
+    """Dispatch a plan to native workers and report one result after both finish."""
+
+    def __init__(self, cpu: CPUOffloadingWorker, gds: ThreadPoolFSWorker, policy: Policy, device: torch.device):
+        self.cpu, self.gds, self.policy, self.device = cpu, gds, policy, device
+        self.jobs: dict[int, Join] = {}
+        self.loads: dict[int, Future[TransferResult]] = {}
+        self.done: list[TransferResult] = []
+        trace("worker_ready", pid=os.getpid(), device=str(device))
+        # Each native handler has a single owner. The main thread owns stores
+        # and GDS dispatch. A separate thread paces H2D without blocking vLLM.
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="saria-h2d")
+        self.no_reads = threading.Event()
+        self.no_reads.set()
+        self.lock = threading.Lock()
+        self.inflight = 0
+
+    def _track_reads(self, job_id: int) -> None:
+        # Native GDS backend returns one concurrent.futures.Future per file.
+        futures = self.gds._transfers[job_id].completions
+        if futures:
+            with self.lock:
+                self.inflight += len(futures)
+                self.no_reads.clear()
+            for f in futures:
+                f.add_done_callback(self._read_done)
+
+    def _read_done(self, future: Future) -> None:
+        with self.lock:
+            self.inflight -= 1
+            if not self.inflight:
+                self.no_reads.set()
+
+    def _copy_host(self, job_id: int, plan: Plan, ptrs: DevicePointers, ready: torch.cuda.Event) -> TransferResult:
+        handler = self.cpu._load_handler
+        policy = self.policy
+        start = time.monotonic()
+        total = paced = batches = 0
+        with (
+            torch.cuda.device(self.device),
+            torch.cuda.stream(torch.cuda.Stream(device=self.device)),
+        ):
+            # Attach the original stream dependency to this dispatch thread.
+            torch.cuda.current_stream().wait_event(ready)
+            i = 0
+            while i < len(plan.slots):
+                limit = policy.pace and not self.no_reads.is_set()
+                end = min(len(plan.slots), i + policy.batch_blocks) if limit else len(plan.slots)
+                batch = select(ptrs, plan.host_indices[i:end])
+                spec = CPULoadStoreSpec(plan.slots[i:end])
+                t0 = time.monotonic()
+                if not handler.transfer_async(job_id, batch, spec):
+                    raise RuntimeError("DRAM submission failed")
+                handler.wait({job_id})
+                (result,) = handler.get_finished()
+                if not result.success or result.job_id != job_id:
+                    raise RuntimeError("DRAM transfer failed")
+                nbytes = int(result.transfer_size)
+                total += nbytes
+                batches += 1
+                if limit:
+                    paced += 1
+                    # Credits are shared across all requests in this rank's queue.
+                    delay = t0 + nbytes / policy.paced_bytes_per_s - time.monotonic()
+                    if delay > 0:
+                        self.no_reads.wait(delay)
+                i = end
+        elapsed = time.monotonic() - start
+        trace(
+            "host_read",
+            req=plan.req,
+            job=job_id,
+            device=str(self.device),
+            nbytes=total,
+            batches=batches,
+            paced=paced,
+            seconds=elapsed,
+        )
+        return TransferResult(job_id, True, total, elapsed)
+
+    def _begin(self, job_id: int, plan: Plan, ptrs: DevicePointers, load: bool) -> bool:
+        channels = set()
+        if plan.slots:
+            channels.add("host")
+        if plan.files:
+            channels.add("disk")
+        if not channels or job_id in self.jobs:
+            raise RuntimeError("Invalid transfer job")
+        self.jobs[job_id] = Join(plan.req, load, channels)
+        if plan.files:
+            spec = FSLoadStoreSpec(plan.files)
+            disk = select(ptrs, plan.disk_indices)
+            if load:
+                accepted = self.gds.submit_load(job_id, spec, disk)
+                if accepted:
+                    self._track_reads(job_id)
+            else:
+                accepted = self.gds.submit_store(job_id, disk, spec)
+            if not accepted:
+                self._finish("disk", TransferResult(job_id, False))
+        if plan.slots:
+            if load:
+                ready = torch.cuda.Event()
+                ready.record()
+                self.loads[job_id] = self.pool.submit(self._copy_host, job_id, plan, ptrs, ready)
+            else:
+                host = select(ptrs, plan.host_indices)
+                if not self.cpu.submit_store(job_id, host, CPULoadStoreSpec(plan.slots)):
+                    self._finish("host", TransferResult(job_id, False))
+        return True
+
+    def submit_load(self, job_id: int, src_spec: Plan, device_ptrs: DevicePointers, expedited: bool = False) -> bool:
+        return self._begin(job_id, src_spec, device_ptrs, True)
+
+    def submit_store(self, job_id: int, device_ptrs: DevicePointers, dst_spec: Plan) -> bool:
+        return self._begin(job_id, dst_spec, device_ptrs, False)
+
+    def _finish(self, channel: str, result: TransferResult) -> None:
+        job = self.jobs[result.job_id]
+        job.pending.remove(channel)
+        job.success &= result.success
+        job.size += int(result.transfer_size or 0)
+        trace(
+            "channel_done",
+            req=job.req,
+            job=result.job_id,
+            device=str(self.device),
+            channel=channel,
+            load=job.load,
+            success=bool(result.success),
+            nbytes=int(result.transfer_size or 0),
+            seconds=result.transfer_time,
+        )
+        if not job.pending:
+            self.done.append(TransferResult(result.job_id, job.success, job.size, time.monotonic() - job.start))
+            del self.jobs[result.job_id]
+
+    def _poll(self) -> None:
+        for res in self.gds.get_finished():
+            self._finish("disk", res)
+        for res in self.cpu._store_handler.get_finished():
+            self._finish("host", res)
+        for job_id, future in list(self.loads.items()):
+            if future.done():
+                del self.loads[job_id]
+                try:
+                    result = future.result()
+                except Exception:
+                    log.exception("Host reload failed for job %d", job_id)
+                    result = TransferResult(job_id, False)
+                self._finish("host", result)
+
+    def get_finished(self) -> list[TransferResult]:
+        self._poll()
+        result, self.done = self.done, []
+        return result
+
+    def wait(self, job_ids: set[int]) -> None:
+        # Preserve results for get_finished, even for failed GDS reads.
+        while not job_ids.isdisjoint(self.jobs):
+            self._poll()
+            if not job_ids.isdisjoint(self.jobs):
+                time.sleep(0.0001)
+
+    def shutdown(self) -> None:
+        self.pool.shutdown(wait=True)
+        try:
+            self.gds.shutdown()
+        finally:
+            self.cpu.shutdown()
