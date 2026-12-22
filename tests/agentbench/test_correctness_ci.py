@@ -33,6 +33,21 @@ def test_manual_runs_do_not_prepare_ci(monkeypatch):
     assert accuracy_fixtures._prepare_correctness_ci_environment(config) is None
 
 
+@pytest.mark.parametrize("mirror", [None, "https://mirror.example/https://github.com/"])
+def test_sudo_wrapper_explicitly_forwards_task_source_mirror(monkeypatch, tmp_path, mirror):
+    from tests.e2e.helpers.case_loader import wrap_argv_for_user
+
+    key = "GITHUB_GIT_BASE_URL"
+    if mirror is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, mirror)
+    command = wrap_argv_for_user(["git", "--version"], run_as_user="test-user", cwd=tmp_path, effective_uid=0)
+    assignments = command[command.index("env") + 1 : command.index("bash")]
+    forwarded = next((value for value in assignments if value.startswith(key + "=")), None)
+    assert forwarded == (None if mirror is None else f"{key}={mirror}")
+
+
 def test_explicit_benchmark_directory_hands_off_parent_to_benchmark_user(monkeypatch, tmp_path):
     from contextlib import nullcontext
 

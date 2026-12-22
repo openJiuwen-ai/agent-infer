@@ -20,6 +20,7 @@ RESERVED_ARGS = frozenset(
     (ATTEMPT_ARG, PROGRAM_ARG, CONTEXT_CHARS_ARG, PREFIX_ARG, CHILD_COUNT_ARG, PREPARATION_NS_ARG)
 )
 UTILITY_METHOD = "agentinfer_program_scheduling"
+_OUTPUT_LIMITS = frozenset({"max_tokens", "max_completion_tokens", "min_tokens", "max_new_tokens", "min_new_tokens"})
 
 
 class Event(str, Enum):
@@ -30,7 +31,7 @@ class Event(str, Enum):
 
 
 def chat_facts(payload: dict) -> tuple[int, str]:
-    """Port ThunderAgent router._prefix_group_key and its pre-template JSON size.
+    """Compute the prefix group and pre-template size without sampling length hints.
 
     Extract the original Chat facts before template rendering and tokenization.
     """
@@ -55,7 +56,14 @@ def chat_facts(payload: dict) -> tuple[int, str]:
         key = hashlib.sha1((system + "\x01" + tool_json).encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()[
             :16
         ]
-    return len(json.dumps(payload, ensure_ascii=False)), key
+    # The replay adapter sets both bounds to the true length. Even their
+    # number of digits must not influence the Program context estimate.
+    context = {k: v for k, v in payload.items() if k not in _OUTPUT_LIMITS}
+    if isinstance(extra := context.get("extra_body"), dict):
+        context["extra_body"] = {k: v for k, v in extra.items() if k not in _OUTPUT_LIMITS}
+        if not context["extra_body"]:
+            del context["extra_body"]
+    return len(json.dumps(context, ensure_ascii=False)), key
 
 
 def handle_event(admission, name: str, args: list):
