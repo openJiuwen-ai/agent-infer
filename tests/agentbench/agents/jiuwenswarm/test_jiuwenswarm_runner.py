@@ -62,6 +62,11 @@ def test_team_waits_for_round_end_after_leader_and_member_replies():
     [
         ("chat.final", {"event_type": "team.error"}, TerminationReason.INTERRUPTED),
         ("chat.error", {"error": "failure"}, TerminationReason.INTERRUPTED),
+        (
+            "chat.ask_user_question",
+            {"source": "confirm_interrupt", "role": "leader"},
+            TerminationReason.CONFIRMATION_HANG,
+        ),
         ("plan.approval_required", {}, TerminationReason.CONFIRMATION_HANG),
     ],
 )

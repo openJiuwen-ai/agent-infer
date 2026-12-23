@@ -4,6 +4,7 @@
 """WorkSwarm 0.2.8 execution seams; loaded only inside task-local services."""
 
 import json
+import logging
 import os
 from contextvars import ContextVar
 from dataclasses import replace
@@ -18,6 +19,7 @@ from openjiuwen.agent_teams.harness.team_harness import TeamHarness
 from openjiuwen.agent_teams.schema.status import MemberStatus
 from openjiuwen.agent_teams.schema.team import MemberOpResult, TeamRole
 from openjiuwen.agent_teams.tools.team import TeamBackend
+from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.session import get_current_session
 from openjiuwen.core.single_agent.ability_manager import AbilityManager
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
@@ -27,7 +29,10 @@ from openjiuwen.harness.subagent_runtime.config import SubagentRuntimeConfig
 from openjiuwen.harness.subagent_runtime.control import SubagentControl
 from openjiuwen.harness.subagent_runtime.session_manager import SubagentSessionManager
 
+from . import profiles
 from .limits import Actor, QuotaExceeded, TaskBudget
+
+logger = logging.getLogger(__name__)
 
 _actor: ContextVar[Actor | None] = ContextVar("agentbench_jiuwen_actor", default=None)
 _restoring = ContextVar("agentbench_jiuwen_restoring", default=False)
@@ -68,8 +73,14 @@ def _wrap_work(original, *, tool=False):
         actor = _budget.actors.get(key)
         if actor is None:
             raise RuntimeError(f"No AgentBench actor registered for JiuwenSwarm session {key!r}")
-        token = _actor.set(actor)
         name = ctx.inputs.tool_name if tool else ""
+        # Models can emit unadvertised calls. Reject them before WorkSwarm's
+        # independent confirmation rail can suspend an unattended session.
+        if name in profiles.MODE_CHANGE_TOOLS:
+            logger.info("Rejected %s for %s in unattended code mode", name, actor.program_id)
+            message = f"{name} is disabled in AgentBench. Continue in normal code mode without requesting approval."
+            return {"error": message}, ToolMessage(content=message, tool_call_id=ctx.inputs.tool_call.id)
+        token = _actor.set(actor)
         # Waiting for a child performs no model or host IO in the parent.
         waiting = name in {"subagent_wait", "task_tool"}
         sync_token = _synchronous.set(name == "task_tool")
