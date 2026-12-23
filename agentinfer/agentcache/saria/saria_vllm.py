@@ -71,6 +71,9 @@ class Slot:
     index: int
     ready: bool = False
     readers: int = 0
+    # A readable slot stays out of the eviction LRU until the store and
+    # all concurrent readers have finished.
+    writer: int | None = None
 
 
 @dataclass
@@ -210,6 +213,7 @@ class SariaManager(OffloadingManager):
     def prepare_load(self, keys: Iterable[OffloadKey], req_context: ReqContext) -> Plan:
         state = self._state(req_context)
         plan = Plan(req_context.req_id)
+        early: dict[int, int] = {}
         for i, key in enumerate(keys):
             source = self._source(key, req_context)
             if source is None:
@@ -218,6 +222,8 @@ class SariaManager(OffloadingManager):
             self._observe(key, state, True)
             if source == HOST:
                 slot = self.host[key]
+                if slot.writer is not None:
+                    early[slot.writer] = early.get(slot.writer, 0) + 1
                 slot.readers += 1
                 self.idle.pop(key, None)
                 plan.host_indices.append(i)
@@ -233,6 +239,7 @@ class SariaManager(OffloadingManager):
             host=len(plan.slots),
             disk=len(plan.files),
             target=state.target,
+            early_jobs=early,
         )
         return plan
 
@@ -242,7 +249,7 @@ class SariaManager(OffloadingManager):
             if state.sources[key] == HOST:
                 slot = self.host[key]
                 slot.readers -= 1
-                if not slot.readers:
+                if not slot.readers and slot.writer is None:
                     self.idle[key] = None
 
     def _allocate(self, key: OffloadKey, promotion: bool, evicted: list[OffloadKey]) -> int | None:
@@ -339,21 +346,35 @@ class SariaManager(OffloadingManager):
         )
         return out
 
+    def publish_dram(self, keys: Iterable[OffloadKey], req_context: ReqContext, job_id: int) -> None:
+        """All TP copies succeeded. Keep the writer pin until the final ack."""
+        state = self._state(req_context)
+        count = 0
+        for key in keys:
+            if key in state.host_writes:
+                slot = self.host[key]
+                slot.writer = job_id
+                slot.ready = True
+                count += 1
+        trace("dram_ready", req=req_context.req_id, job=job_id, host=count)
+
     def complete_store(
         self, keys: Iterable[OffloadKey], req_context: ReqContext, *, trigger: StoreTrigger, success: bool = True
     ) -> None:
-        # The scheduler calls this once after all TP ranks finish. Do not
-        # publish a partial transaction. Pending host and disk writes may
-        # belong to different requests for the same key.
+        # A disk failure cannot invalidate a successful all-rank DRAM copy.
+        # Only publish SSD after the final, successful all-rank acknowledgement.
         state = self._state(req_context)
         host_count = disk_count = 0
         for key in keys:
             if key in state.host_writes:
                 state.host_writes.remove(key)
                 host_count += 1
-                if success:
-                    self.host[key].ready = True
-                    self.idle[key] = None
+                slot = self.host[key]
+                if success or slot.ready:
+                    slot.ready = True
+                    slot.writer = None
+                    if not slot.readers:
+                        self.idle[key] = None
                 else:
                     self.free.append(self.host.pop(key).index)
             if key in state.disk_writes:

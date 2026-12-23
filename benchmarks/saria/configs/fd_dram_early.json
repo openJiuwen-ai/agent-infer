@@ -1,0 +1,32 @@
+{
+  "kv_role": "kv_both",
+  "kv_connector": "EarlyDramConnector",
+  "kv_connector_module_path": "agentinfer.agentcache.saria.early_connector",
+  "kv_load_failure_policy": "recompute",
+  "kv_connector_extra_config": {
+    "spec_name": "SariaSpec",
+    "spec_module_path": "agentinfer.agentcache.saria.saria_vllm",
+    "fs_backend": "gds",
+    "cpu_bytes_to_use": 25769803776,
+    "ssd_bytes_to_use": 274877906944,
+    "saria": {
+      "eviction_threshold": 1,
+      "reuse_threshold": 8,
+      "protect_s": 60,
+      "dram_share": 0.4,
+      "batch_blocks": 4,
+      "pace": true,
+      "ingress_gbps": 12,
+      "disk_gbps": 1,
+      "dram_gbps": 12
+    },
+    "root_dir": "./kv-cache",
+    "block_size": 64,
+    "gds_max_io_threads": 32,
+    "gds_scheduler": {
+      "write_threads": 32,
+      "writes_during_reads": 2,
+      "write_from_dram": true
+    }
+  }
+}

@@ -51,6 +51,8 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
     worker = SariaWorker(cpu, gds, Policy(batch_blocks=2), device, write_from_dram=dram_write)
     release = threading.Event()
     if dram_write:
+        worker.copied = set()
+    if dram_write:
         direct_write = worker.pages.write
 
         def blocked_write(path, slot):
@@ -89,6 +91,15 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
             for t in tensors:
                 t[1:].zero_()
             torch.cuda.synchronize(device)
+            if worker.copied != {1}:
+                raise RuntimeError("Missing host copy acknowledgement")
+            if not worker.submit_load(6, Plan("concurrent", ids, ids), pointers(list(range(n, 0, -1)))):
+                raise RuntimeError("Concurrent host read rejected")
+            wait(6)
+            actual = torch.stack(tensors)[:, 1:].flip(1)
+            if (actual != orig).any().item() or worker.get_finished():
+                raise RuntimeError("Concurrent read failed while SSD writes were blocked")
+            print("PASS concurrent DRAM read while SSD writes blocked")
             release.set()
         wait(1)
         cases = {}

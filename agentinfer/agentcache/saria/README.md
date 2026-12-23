@@ -187,3 +187,30 @@ benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd_dram
 ```
 
 逐字节测试会暂停 SSD 写入，在显存可复用后立刻覆盖原数据，再允许写盘并检查四种回填路径。
+
+## 两卡复制完成后即可读取 DRAM
+
+[fd_dram_early.json](../../../benchmarks/saria/configs/fd_dram_early.json)
+在 `fd_dram.json` 上仅改用 [EarlyDramConnector](early_connector.py)。
+原来的 `fd_dram.json` 仍会等写盘结束才开放 DRAM 读取。两个配置共用 `SariaSpec`，
+读写线程数、全量写入、保护时间、回升目标、DRAM 配速以及无槽位时的 GDS 直写策略相同。
+
+- Worker 在本卡 D2H 成功后，通过 vLLM 已有的 Worker 元数据附带任务 ID 和卡号。
+  调度器按任务合并跨调度步的卡号，不把重复报告当成新的卡。全部 TP 卡就绪后，
+  该任务的 DRAM 副本可读。复制失败或只完成了一部分卡时不会开放。
+- 此时槽位仍由保存任务占用。并发回填增加读者计数，保存和所有读者均结束才重新加入 LRU。
+  即使读者先结束也不能覆盖写盘源数据。磁盘文件仍须等待所有卡的最终成功确认才能命中。
+  如果只有写盘失败，已在所有卡验证复制成功的 DRAM 数据仍然有效。
+- 重置时清空未完成的复制通知。沿用原生重置屏障，在在途读写全部结束前不重用旧槽位。
+  新增元数据不代替原生的任务完成、失败统计或显存复用检查。
+- `dram_ready` 表示调度器收到所有卡的成功通知，`load_plan.early_jobs` 按尚未最终确认的
+  保存任务 ID 记录本次命中的块数。最终确认可能晚于物理写入结束，精确判断读写重叠时
+  还应与两卡的 `file_batch` 时间戳比对。
+
+```bash
+python -m pytest -q tests/agentcache/test_saria{,_gds,_profile,_dram,_early}.py
+python -m benchmarks.saria.bytecheck --dram-write --ssd-dir "$SSD_DIR"
+benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd_dram_early
+```
+
+逐字节校验在故意阻塞写盘的阶段额外从同一 DRAM 槽位回填已经清零的显存，再放行写盘并校验各条回填路径。

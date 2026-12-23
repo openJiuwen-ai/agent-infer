@@ -78,6 +78,9 @@ class SariaWorker(OffloadingWorker):
         self.jobs: dict[int, Join] = {}
         self.loads: dict[int, Future[TransferResult]] = {}
         self.done: list[TransferResult] = []
+        # Enabled and drained by EarlyDramConnector. This never completes a
+        # transfer or shortens vLLM's reset / shutdown fences.
+        self.copied: set[int] | None = None
         self.profile_io = isinstance(gds, PriorityGDSWorker) and bool(os.getenv("SARIA_TRACE_DIR"))
         trace(
             "worker_ready",
@@ -225,6 +228,8 @@ class SariaWorker(OffloadingWorker):
             nbytes=int(result.transfer_size or 0),
             seconds=result.transfer_time,
         )
+        if channel == "host" and not job.load and result.success and self.copied is not None:
+            self.copied.add(result.job_id)
         if channel == "host" and job.staged is not None:
             # A failed copy must never publish stale slot contents.
             accepted = False
