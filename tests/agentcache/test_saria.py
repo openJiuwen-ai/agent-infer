@@ -36,8 +36,9 @@ from vllm.v1.kv_offload.factory import OffloadingSpecFactory
 from agentinfer.agentcache.saria.saria_vllm import DISK, HOST, Policy, SariaManager, SariaSpec
 from agentinfer.agentcache.saria.saria_worker import Join, SariaWorker, select
 from benchmarks.saria import smoke
+from tests.helpers.marks import test_marks
 
-pytestmark = pytest.mark.cpu_test
+pytestmark = test_marks(hardware="cpu", ci="ready")
 T = StoreTrigger.ON_COMPUTE
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "saria" / "configs"
 

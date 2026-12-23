@@ -101,3 +101,59 @@ benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd
   依次发送 A、B、A、C、A、A，每条生成 1 个 token 并读到 `[DONE]`，请求间只清显存前缀。
   第三条在 SARIA 下重算并预写，在 FD 下直接读盘。最后两条的 DRAM / SSD 命中应为
   32 / 96 块和 51 / 77 块。脚本核对首个 token、回升数量、每卡 cuFile 读写量和 POSIX 回退计数。
+
+## Phase 2 实验配置
+
+[fd_phase2.json](../../../benchmarks/saria/configs/fd_phase2.json) 在 FD 上增加
+`kv_connector_extra_config.gds_scheduler`。上面的服务示例设置 `MODE=fd_phase2` 即可使用。
+删除整个 `gds_scheduler` 或使用 `fd.json` 即可回到原生共享池。
+
+- 每个 TP rank 的 `gds_max_io_threads` 为读线程数，默认 32。
+  `gds_scheduler.write_threads` 为独立写池大小，实验取 32。
+- 每张卡从读文件提交到所有读文件完成，写入按 `writes_during_reads` 限制并发，实验取 2。
+  该值必须是 1 到写线程数之间的整数。设为写线程数可单独观察拆池的效果。
+  已进入文件操作的写入会自然完成，因此读任务刚到达时可能短暂超过限制。
+- 写线程等待 CUDA ready 后按取号顺序申请许可。持续有读时仍保留写入进度，
+  队列和在途读取均清空后恢复全部写并发。每个文件沿用原生 cuFile 调用和 Future，
+  整批文件结束后再与 DRAM 路径汇合，保留 vLLM 对显存块复用的同步约束。
+  `saria-h2d` 和 DRAM 配速参数不变。
+
+设置 `SARIA_TRACE_DIR` 后，拆池模式每个磁盘任务在每张卡输出一条 `file_batch`，
+携带 `req`、`job`、`rank`、`load`。每个文件的 `rows` 数组按顺序记录提交、线程开始、
+CUDA ready 等待结束、文件函数开始、文件函数结束、字节数、写许可状态。
+前五项使用 `time.monotonic_ns()`，写许可状态为 [已放行写数, 未完成读数]，读操作为 null。
+失败时结合 `channel_done.success` 检查，异常文件的时间点可能不完整。
+文件函数耗时含打开文件、注册、cuFile 调用和关闭等开销。
+各卡及文件间存在并行，按时间区间并集统计忙碌时长，排队和执行也可能重叠。
+
+[phase2_hooks.py](../../../benchmarks/saria/phase2_hooks.py) 提供可选的单引擎调度打点。
+实验的进程级导入钩子在 `TARGETS` 中的模块完成加载时调用 `install(module, wrap, emit)`。
+`wrap` 负责把原函数作为首参数传给钩子，`emit` 记录事件名、请求 ID、时间及附加字段。
+等待原因按调度步观察，连续相同的原因合并为 `wait_span`。
+`hbm` 表示本请求申请失败，`behind_hbm` 表示本轮调度在其他请求申请失败时中止。
+`prefill_execute` 记录主机侧的模型执行调用，异步执行下不等同于 GPU 内核运行时间。
+
+```bash
+python -m pytest -q tests/agentcache/test_saria.py tests/agentcache/test_saria_gds.py
+python -m benchmarks.saria.bytecheck --split --ssd-dir "$SSD_DIR"
+benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd_phase2
+```
+
+从仓库根目录启动单引擎服务时，可按下面的方式开启这些钩子。
+只把 `profiling` 目录加到当前服务进程的搜索路径，并在服务命令中增加
+`--middleware recv_trace.ReplayArrival`。客户端传入 `X-Request-Id: agentx-replay-<UUID>`
+以关联前端到调度器的时间线。进程启动后检查 `events-*.jsonl` 中的
+`hook_installed` 和 `hook_error`，并用 `worker_ready` 核对实际后端与模块路径。
+
+```bash
+TRACE_DIR="$(mktemp -d)"
+KV_TRACE_DIR="$TRACE_DIR" SARIA_TRACE_DIR="$TRACE_DIR" \
+  PYTHONPATH="$PWD/benchmarks/saria/profiling:$PWD${PYTHONPATH:+:$PYTHONPATH}" \
+  python -m vllm.entrypoints.cli.main serve "$MODEL" \
+  --middleware recv_trace.ReplayArrival --enable-request-id-headers \
+  --tensor-parallel-size 2 --kv-cache-memory-bytes 12884901888 \
+  --block-size 64 --max-model-len 118784 --max-num-seqs 64 \
+  --max-num-batched-tokens 8192 --async-scheduling --enable-prefix-caching \
+  --prefix-caching-hash-algo sha256 --no-enable-extensible-kv-cache \
+  --enable-prompt-tokens-details --kv-transfer-config "$KV_CONFIG"
+```

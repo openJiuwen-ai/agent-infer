@@ -41,7 +41,7 @@ class Step(NamedTuple):
 def steps(mode: str) -> list[Step]:
     rng = random.Random(184385)
     a, b, c = [[rng.randrange(500, 10000) for _ in range(n * 64 + 1)] for n in (128, 128, 96)]
-    fd = mode == "fd"
+    fd = mode in ("fd", "fd_phase2")
     return [
         Step("cold", a, 0, 0, 128, 128 if fd else 0),
         Step("evict", b, 0, 0, 128, 128 if fd else 0),
@@ -294,7 +294,7 @@ def run(client: httpx.Client, work: Path, mode: str, tool: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Qwen3-Coder-30B-A3B-Instruct-FP8 name or local model path")
-    parser.add_argument("--mode", choices=("saria", "fd"), default="saria")
+    parser.add_argument("--mode", choices=("saria", "fd", "fd_phase2"), default="saria")
     parser.add_argument("--ssd-dir", type=Path, required=True, help="Parent directory on a GDS-capable filesystem")
     parser.add_argument("--gds-stats", default="gds_stats", help="NVIDIA gds_stats executable")
     args = parser.parse_args()

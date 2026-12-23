@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 
-def verify(work: Path) -> dict:
+def verify(work: Path, split: bool = False) -> dict:
     import torch
     from vllm.v1.kv_offload.base import (
         CanonicalKVCacheRef,
@@ -23,6 +23,7 @@ def verify(work: Path) -> dict:
     from vllm.v1.kv_offload.fs.gds.worker import GDSOffloadingWorker
     from vllm.v1.kv_offload.pointer_utils import resolve_device_pointers
 
+    from agentinfer.agentcache.saria.gds_worker import PriorityGDSWorker
     from agentinfer.agentcache.saria.saria_vllm import Plan, Policy
     from agentinfer.agentcache.saria.saria_worker import SariaWorker
 
@@ -36,13 +37,14 @@ def verify(work: Path) -> dict:
     )
     mapper = FileMapper(str(work), "bytecheck", 64, 1, 1, 1, 1, 1, 0, "int8")
     cpu = CPUOffloadingWorker(kv, 1, n)
-    gds = GDSOffloadingWorker(
+    backend = PriorityGDSWorker if split else GDSOffloadingWorker
+    gds = backend(
         file_mapper=mapper,
         blocks_per_file=1,
         device=device,
         kv_caches=kv,
         root_dir=str(work),
-        extra_config={"gds_max_io_threads": 4},
+        extra_config={"gds_max_io_threads": 4, "gds_scheduler": {"write_threads": 4, "writes_during_reads": 1}},
     )
     worker = SariaWorker(cpu, gds, Policy(batch_blocks=2), device)
 
@@ -88,10 +90,11 @@ def verify(work: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssd-dir", required=True, type=Path, help="Parent directory on a GDS-capable filesystem")
+    parser.add_argument("--split", action="store_true", help="Use read-priority GDS dispatch")
     args = parser.parse_args()
     args.ssd_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.ssd_dir.resolve(), prefix="saria-bytecheck-") as work:
-        print(json.dumps(verify(Path(work)), indent=2))
+        print(json.dumps(verify(Path(work), args.split), indent=2))
 
 
 if __name__ == "__main__":

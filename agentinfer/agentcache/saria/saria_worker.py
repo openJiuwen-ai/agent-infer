@@ -19,6 +19,7 @@ from vllm.v1.kv_offload.cpu.gpu_worker import CPUOffloadingWorker
 from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
 from vllm.v1.kv_offload.fs.worker import ThreadPoolFSWorker
 
+from .gds_worker import PriorityGDSWorker
 from .saria_vllm import Plan, Policy, trace
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ class Join:
     start: float = field(default_factory=time.monotonic)
     success: bool = True
     size: int = 0
+    io_rows: list | None = None
 
 
 class SariaWorker(OffloadingWorker):
@@ -58,7 +60,8 @@ class SariaWorker(OffloadingWorker):
         self.jobs: dict[int, Join] = {}
         self.loads: dict[int, Future[TransferResult]] = {}
         self.done: list[TransferResult] = []
-        trace("worker_ready", pid=os.getpid(), device=str(device))
+        self.profile_io = isinstance(gds, PriorityGDSWorker) and bool(os.getenv("SARIA_TRACE_DIR"))
+        trace("worker_ready", pid=os.getpid(), device=str(device), backend=type(gds).__name__, source=__file__)
         # Each native handler has a single owner. The main thread owns stores
         # and GDS dispatch. A separate thread paces H2D without blocking vLLM.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="saria-h2d")
@@ -142,18 +145,24 @@ class SariaWorker(OffloadingWorker):
         if plan.files:
             spec = FSLoadStoreSpec(plan.files)
             disk = select(ptrs, plan.disk_indices)
+            if self.profile_io:
+                # Submission has a single owner. Pool threads retain only their own row.
+                self.gds.profile = self.jobs[job_id].io_rows = []
             if load:
                 accepted = self.gds.submit_load(job_id, spec, disk)
                 if accepted:
                     self._track_reads(job_id)
             else:
                 accepted = self.gds.submit_store(job_id, disk, spec)
+            if self.profile_io:
+                self.gds.profile = None
             if not accepted:
                 self._finish("disk", TransferResult(job_id, False))
         if plan.slots:
             if load:
                 ready = torch.cuda.Event()
                 ready.record()
+                trace("host_submit", req=plan.req, job=job_id, device=str(self.device))
                 self.loads[job_id] = self.pool.submit(self._copy_host, job_id, plan, ptrs, ready)
             else:
                 host = select(ptrs, plan.host_indices)
@@ -183,6 +192,9 @@ class SariaWorker(OffloadingWorker):
             nbytes=int(result.transfer_size or 0),
             seconds=result.transfer_time,
         )
+        if channel == "disk" and job.io_rows is not None:
+            # One write per batch, only after native completion of every file.
+            trace("file_batch", req=job.req, job=result.job_id, rank=self.device.index, load=job.load, rows=job.io_rows)
         if not job.pending:
             self.done.append(TransferResult(result.job_id, job.success, job.size, time.monotonic() - job.start))
             del self.jobs[result.job_id]

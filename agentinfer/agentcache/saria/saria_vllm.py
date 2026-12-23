@@ -413,9 +413,22 @@ class SariaSpec(OffloadingSpec):
         from .saria_worker import SariaWorker
 
         if self.worker is None:
+            if "gds_scheduler" in self.extra_config:
+                from .gds_worker import PriorityGDSWorker
+
+                gds = PriorityGDSWorker(
+                    file_mapper=self.fs.file_mapper,
+                    blocks_per_file=self.fs.blocks_per_chunk,
+                    device=kv_caches.tensors[0].tensor.device,
+                    kv_caches=kv_caches,
+                    root_dir=self.fs.root_dir,
+                    extra_config=self.extra_config,
+                )
+            else:
+                gds = self.fs.get_worker(kv_caches)
             self.worker = SariaWorker(
                 self.cpu.get_worker(kv_caches),
-                self.fs.get_worker(kv_caches),
+                gds,
                 self.policy,
                 kv_caches.tensors[0].tensor.device,
             )
