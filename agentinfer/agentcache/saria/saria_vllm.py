@@ -398,6 +398,9 @@ class SariaSpec(OffloadingSpec):
         ):
             raise ValueError("Need single-node TP, full attention, one block per file, synchronous init, GDS")
         self.policy = Policy(**self.extra_config.get("saria", {}))
+        self.write_from_dram = self.extra_config.get("gds_scheduler", {}).get("write_from_dram", False)
+        if type(self.write_from_dram) is not bool:
+            raise ValueError("write_from_dram must be a boolean")
         self.cpu, self.fs = _HostSpec(config), FSOffloadingSpec(config)
         self.manager: SariaManager | None = None
         self.worker: OffloadingWorker | None = None
@@ -431,5 +434,6 @@ class SariaSpec(OffloadingSpec):
                 gds,
                 self.policy,
                 kv_caches.tensors[0].tensor.device,
+                write_from_dram=self.write_from_dram,
             )
         return self.worker

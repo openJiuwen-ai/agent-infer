@@ -41,7 +41,7 @@ class Step(NamedTuple):
 def steps(mode: str) -> list[Step]:
     rng = random.Random(184385)
     a, b, c = [[rng.randrange(500, 10000) for _ in range(n * 64 + 1)] for n in (128, 128, 96)]
-    fd = mode in ("fd", "fd_phase2")
+    fd = mode in ("fd", "fd_phase2", "fd_dram")
     return [
         Step("cold", a, 0, 0, 128, 128 if fd else 0),
         Step("evict", b, 0, 0, 128, 128 if fd else 0),
@@ -249,11 +249,11 @@ def snapshot(tool: str, pids: set[int]) -> dict:
     return result
 
 
-def check_direct(step: Step, before: dict, after: dict) -> None:
+def check_direct(step: Step, before: dict, after: dict, dram_write: bool = False) -> None:
     if not before or before.keys() != after.keys():
         raise RuntimeError(f"{step.name}: missing cuFile worker counters")
     for pid, current in after.items():
-        for direction, blocks in (("read", step.disk_read), ("write", step.disk_write)):
+        for direction, blocks in (("read", step.disk_read), ("write", 0 if dram_write else step.disk_write)):
             delta = current[direction].copy()
             delta.subtract(before[pid][direction])
             if (
@@ -282,11 +282,12 @@ def run(client: httpx.Client, work: Path, mode: str, tool: str) -> None:
         check_events(step, wait_for_stores(work, rid, step))
         reset_hbm(client)
         current = snapshot(tool, pids)
-        check_direct(step, previous, current)
+        check_direct(step, previous, current, dram_write=mode == "fd_dram")
         previous = current
         print(
             f"PASS {step.name}: DRAM read {step.host_read} blocks, promoted {step.promoted}, "
-            f"cuFile read/write {step.disk_read * BLOCK_MIB}/{step.disk_write * BLOCK_MIB} MiB",
+            f"cuFile read {step.disk_read * BLOCK_MIB} MiB, "
+            f"{'DRAM' if mode == 'fd_dram' else 'cuFile'} write {step.disk_write * BLOCK_MIB} MiB",
             flush=True,
         )
 
@@ -294,7 +295,7 @@ def run(client: httpx.Client, work: Path, mode: str, tool: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Qwen3-Coder-30B-A3B-Instruct-FP8 name or local model path")
-    parser.add_argument("--mode", choices=("saria", "fd", "fd_phase2"), default="saria")
+    parser.add_argument("--mode", choices=("saria", "fd", "fd_phase2", "fd_dram"), default="saria")
     parser.add_argument("--ssd-dir", type=Path, required=True, help="Parent directory on a GDS-capable filesystem")
     parser.add_argument("--gds-stats", default="gds_stats", help="NVIDIA gds_stats executable")
     args = parser.parse_args()

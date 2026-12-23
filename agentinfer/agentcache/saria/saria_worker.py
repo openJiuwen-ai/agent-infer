@@ -19,6 +19,7 @@ from vllm.v1.kv_offload.cpu.gpu_worker import CPUOffloadingWorker
 from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
 from vllm.v1.kv_offload.fs.worker import ThreadPoolFSWorker
 
+from .dram_writer import DramPages
 from .gds_worker import PriorityGDSWorker
 from .saria_vllm import Plan, Policy, trace
 
@@ -50,18 +51,42 @@ class Join:
     success: bool = True
     size: int = 0
     io_rows: list | None = None
+    # Only keys and DRAM slots survive the source fence, never GPU pointers.
+    staged: tuple[list, list[int]] | None = None
+
+    @property
+    def needs_gpu(self) -> bool:
+        return self.staged is None or "host" in self.pending
 
 
 class SariaWorker(OffloadingWorker):
     """Dispatch a plan to native workers and report one result after both finish."""
 
-    def __init__(self, cpu: CPUOffloadingWorker, gds: ThreadPoolFSWorker, policy: Policy, device: torch.device):
+    def __init__(
+        self,
+        cpu: CPUOffloadingWorker,
+        gds: ThreadPoolFSWorker,
+        policy: Policy,
+        device: torch.device,
+        *,
+        write_from_dram: bool = False,
+    ):
         self.cpu, self.gds, self.policy, self.device = cpu, gds, policy, device
+        if write_from_dram and not isinstance(gds, PriorityGDSWorker):
+            raise ValueError("DRAM writes require the split GDS worker")
+        self.pages = DramPages(cpu._store_handler) if write_from_dram else None
         self.jobs: dict[int, Join] = {}
         self.loads: dict[int, Future[TransferResult]] = {}
         self.done: list[TransferResult] = []
         self.profile_io = isinstance(gds, PriorityGDSWorker) and bool(os.getenv("SARIA_TRACE_DIR"))
-        trace("worker_ready", pid=os.getpid(), device=str(device), backend=type(gds).__name__, source=__file__)
+        trace(
+            "worker_ready",
+            pid=os.getpid(),
+            device=str(device),
+            backend=type(gds).__name__,
+            source=__file__,
+            write_from_dram=write_from_dram,
+        )
         # Each native handler has a single owner. The main thread owns stores
         # and GDS dispatch. A separate thread paces H2D without blocking vLLM.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="saria-h2d")
@@ -141,8 +166,16 @@ class SariaWorker(OffloadingWorker):
             channels.add("disk")
         if not channels or job_id in self.jobs:
             raise RuntimeError("Invalid transfer job")
-        self.jobs[job_id] = Join(plan.req, load, channels)
-        if plan.files:
+        job = self.jobs[job_id] = Join(plan.req, load, channels)
+        if self.pages is not None and not load and plan.files:
+            slots = dict(zip(plan.host_indices, plan.slots, strict=True))
+            if all(i in slots for i in plan.disk_indices):
+                job.staged = (plan.files, [slots[i] for i in plan.disk_indices])
+            else:
+                # All slots can be pinned. Preserve FD admission and the full
+                # source fence in this exceptional case, without extra buffers.
+                trace("gds_store_fallback", job=job_id, req=plan.req, device=str(self.device), files=len(plan.files))
+        if plan.files and job.staged is None:
             spec = FSLoadStoreSpec(plan.files)
             disk = select(ptrs, plan.disk_indices)
             if self.profile_io:
@@ -192,6 +225,22 @@ class SariaWorker(OffloadingWorker):
             nbytes=int(result.transfer_size or 0),
             seconds=result.transfer_time,
         )
+        if channel == "host" and job.staged is not None:
+            # A failed copy must never publish stale slot contents.
+            accepted = False
+            if result.success:
+                keys, slots = job.staged
+                if self.profile_io:
+                    self.gds.profile = job.io_rows = []
+                try:
+                    accepted = self.gds.submit_host_store(result.job_id, keys, slots, self.pages)
+                except Exception:
+                    log.exception("DRAM write submission failed for job %d", result.job_id)
+                finally:
+                    self.gds.profile = None
+            if not accepted:
+                self._finish("disk", TransferResult(result.job_id, False))
+            return
         if channel == "disk" and job.io_rows is not None:
             # One write per batch, only after native completion of every file.
             trace("file_batch", req=job.req, job=result.job_id, rank=self.device.index, load=job.load, rows=job.io_rows)
@@ -220,15 +269,27 @@ class SariaWorker(OffloadingWorker):
         return result
 
     def wait(self, job_ids: set[int]) -> None:
-        # Preserve results for get_finished, even for failed GDS reads.
-        while not job_ids.isdisjoint(self.jobs):
+        # vLLM 0.35 calls wait before overwriting GPU blocks or consuming
+        # synchronous loads. Only get_finished commits stores on the scheduler.
+        def pending():
+            return any(j in self.jobs and self.jobs[j].needs_gpu for j in job_ids)
+
+        while pending():
             self._poll()
-            if not job_ids.isdisjoint(self.jobs):
+            if pending():
                 time.sleep(0.0001)
 
     def shutdown(self) -> None:
         self.pool.shutdown(wait=True)
         try:
-            self.gds.shutdown()
+            # A copy may complete here and enqueue the final SSD write.
+            while self.jobs:
+                self._poll()
+                if self.jobs:
+                    time.sleep(0.0001)
         finally:
-            self.cpu.shutdown()
+            try:
+                self.gds.shutdown()
+            finally:
+                self.pages = None
+                self.cpu.shutdown()

@@ -6,10 +6,12 @@
 import argparse
 import json
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 
-def verify(work: Path, split: bool = False) -> dict:
+def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
     import torch
     from vllm.v1.kv_offload.base import (
         CanonicalKVCacheRef,
@@ -37,7 +39,7 @@ def verify(work: Path, split: bool = False) -> dict:
     )
     mapper = FileMapper(str(work), "bytecheck", 64, 1, 1, 1, 1, 1, 0, "int8")
     cpu = CPUOffloadingWorker(kv, 1, n)
-    backend = PriorityGDSWorker if split else GDSOffloadingWorker
+    backend = PriorityGDSWorker if split or dram_write else GDSOffloadingWorker
     gds = backend(
         file_mapper=mapper,
         blocks_per_file=1,
@@ -46,14 +48,29 @@ def verify(work: Path, split: bool = False) -> dict:
         root_dir=str(work),
         extra_config={"gds_max_io_threads": 4, "gds_scheduler": {"write_threads": 4, "writes_during_reads": 1}},
     )
-    worker = SariaWorker(cpu, gds, Policy(batch_blocks=2), device)
+    worker = SariaWorker(cpu, gds, Policy(batch_blocks=2), device, write_from_dram=dram_write)
+    release = threading.Event()
+    if dram_write:
+        direct_write = worker.pages.write
+
+        def blocked_write(path, slot):
+            if not release.wait(30):
+                raise TimeoutError("HBM reuse blocked on SSD")
+            direct_write(path, slot)
+
+        worker.pages.write = blocked_write
 
     def pointers(ids):
         return resolve_device_pointers(GPULoadStoreSpec(ids, group_sizes=[len(ids)], block_indices=[0]), kv)
 
     def wait(job):
         worker.wait({job})
-        (entry,) = worker.get_finished()
+        deadline = time.monotonic() + 30
+        while not (entries := worker.get_finished()):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Missing completion for {job}")
+            time.sleep(0.001)
+        (entry,) = entries
         if entry.job_id != job or not entry.success:
             raise RuntimeError(f"Transfer failed for job {job}: {entry}")
 
@@ -65,6 +82,14 @@ def verify(work: Path, split: bool = False) -> dict:
         torch.cuda.synchronize(device)
         if not worker.submit_store(1, pointers(list(range(1, n + 1))), store):
             raise RuntimeError("Store rejected")
+        if dram_write:
+            worker.wait({1})
+            if worker.get_finished() or worker.jobs[1].pending != {"disk"}:
+                raise RuntimeError("Store committed while SSD was blocked")
+            for t in tensors:
+                t[1:].zero_()
+            torch.cuda.synchronize(device)
+            release.set()
         wait(1)
         cases = {}
         for job, host in enumerate([ids, [], ids[::2], ids[1::2]], start=2):
@@ -84,6 +109,7 @@ def verify(work: Path, split: bool = False) -> dict:
                 raise RuntimeError(f"Byte check failed: {cases}")
         return cases
     finally:
+        release.set()
         worker.shutdown()
 
 
@@ -91,10 +117,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssd-dir", required=True, type=Path, help="Parent directory on a GDS-capable filesystem")
     parser.add_argument("--split", action="store_true", help="Use read-priority GDS dispatch")
+    parser.add_argument("--dram-write", action="store_true", help="Overwrite HBM while DRAM writes are blocked")
     args = parser.parse_args()
     args.ssd_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.ssd_dir.resolve(), prefix="saria-bytecheck-") as work:
-        print(json.dumps(verify(Path(work), args.split), indent=2))
+        print(json.dumps(verify(Path(work), args.split, args.dram_write), indent=2))
 
 
 if __name__ == "__main__":

@@ -157,3 +157,33 @@ KV_TRACE_DIR="$TRACE_DIR" SARIA_TRACE_DIR="$TRACE_DIR" \
   --prefix-caching-hash-algo sha256 --no-enable-extensible-kv-cache \
   --enable-prompt-tokens-details --kv-transfer-config "$KV_CONFIG"
 ```
+
+## 复用 DRAM 副本异步写盘
+
+[fd_dram.json](../../../benchmarks/saria/configs/fd_dram.json) 在 Phase 2 的基础上设置
+`gds_scheduler.write_from_dram=true`。省略该字段或设为 `false` 可恢复原来的双路保存。
+新路径仍用 GDS 回读 SSD，保留同一套全量写入策略、读优先写入限流和 DRAM 回填配速。
+
+1. 每张卡先将 KV 复制到本次计划分配的 DRAM 槽位。原生 D2H 完成事件确认后，
+   Worker 的 `wait()` 即可放行显存复用。同步回填任务仍须全部完成才能使用显存。
+2. 写线程直接从这些槽位按层调用 `O_DIRECT` 和 `pwrite`，写到临时文件并原子重命名。
+   不额外分配整块缓冲。仅支持单块文件、各层页大小相同、行地址和页大小按 4 KiB 对齐的布局。
+3. 两卡写入成功后，调度器通过 `get_finished()` 的汇总结果提交缓存。
+   在此之前 DRAM 槽位不进 LRU，新副本不可命中。失败时不发布该批副本。
+   缓存重置须等旧任务完成，关闭时先排空写池再释放 DRAM。
+4. 当一个任务中有需要写盘的块未分配到本次复制的 DRAM 槽位时，
+   整个任务沿用原 GDS 写入并等待完整传输，记录 `gds_store_fallback`。
+   这可避免占用额外 DRAM 或漏写。测量中须单独核对该计数及 cuFile 写入增量。
+
+`channel_done` 的 `host` 表示复制完成，`disk` 表示文件任务完成。
+DRAM 写盘的 `io_submit` 在复制完成后才发出，文件行中无需再次等待 CUDA。
+cuFile 只统计 GDS 调用，DRAM 写入量可由成功的写文件事件、最终文件大小交叉校验。
+双卡测试按每卡独立的 cuFile 快照差值检查，初始化探测不计入回放。
+
+```bash
+python -m pytest -q tests/agentcache/test_saria{,_gds,_profile,_dram}.py
+python -m benchmarks.saria.bytecheck --dram-write --ssd-dir "$SSD_DIR"
+benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd_dram
+```
+
+逐字节测试会暂停 SSD 写入，在显存可复用后立刻覆盖原数据，再允许写盘并检查四种回填路径。

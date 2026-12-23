@@ -11,6 +11,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 from vllm.platforms import current_platform
 from vllm.v1.kv_offload.fs.gds.worker import GDSOffloadingWorker
+from vllm.v1.kv_offload.fs.worker import _Transfer
+
+from .dram_writer import DramPages, HostBlock
 
 
 class WriteGate:
@@ -75,14 +78,19 @@ class PriorityGDSWorker(GDSOffloadingWorker):
         clock = time.monotonic_ns
         if row is not None:
             row.append(clock())
-        event.synchronize()
+        if event is not None:  # DRAM stores are submitted only after D2H completion.
+            event.synchronize()
         if row is not None:
             row.append(clock())
         state = self.gate.enter() if store else None
         try:
             if row is not None:
                 row.append(clock())
-            (self.write_block if store else self.read_block)(path, ops)
+            if store and ops and isinstance(ops[0], HostBlock):
+                (block,) = ops
+                block.pages.write(path, block.slot)
+            else:
+                (self.write_block if store else self.read_block)(path, ops)
         finally:
             if row is not None:
                 row.extend((clock(), sum(op.size_bytes for op in ops), state))
@@ -111,6 +119,18 @@ class PriorityGDSWorker(GDSOffloadingWorker):
                 future.add_done_callback(self.gate.read_done)
             futures.append(future)
         return futures
+
+    def submit_host_store(self, job_id: int, keys, slots: list[int], pages: DramPages) -> bool:
+        # Build the entire batch before enqueuing. submit_io preserves all
+        # futures on a partial failure, so no slot can be recycled prematurely.
+        ops = [
+            (self._file_mapper.get_file_name(key), [HostBlock(pages, slot)])
+            for key, slot in zip(keys, slots, strict=True)
+        ]
+        start = time.perf_counter()
+        futures = self.submit_io(ops, True, None)
+        self._transfers[job_id] = _Transfer(job_id, futures, len(ops) * pages.size_bytes, start)
+        return True
 
     def shutdown_dispatch(self):
         # Also called by the base constructor when its direct-path probe fails.
