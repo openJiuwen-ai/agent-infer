@@ -99,7 +99,7 @@ def test_prompt_file_and_heartbeat_with_real_cli(tmp_path, monkeypatch):
     assert saved not in command
 
 
-@pytest.mark.parametrize("mode", ["completed", "timeout", "cancelled", "collector_error"])
+@pytest.mark.parametrize("mode", ["completed", "no_changes", "timeout", "cancelled", "collector_error"])
 def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
     from agentinfer.agentbench.benchkit.dataset import Task
@@ -120,7 +120,7 @@ def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
         f"#!{sys.executable}\nimport os,time\nfrom pathlib import Path\n"
         "p=Path(os.environ['ZCODE_LOG_DIR']);p.mkdir(parents=True)\n"
         "(p/'unreadable.jsonl').mkdir()\n"
-        "Path('calc.py').write_text('def add(a, b): return a + b\\n')\n"
+        f"if {mode != 'no_changes'}: Path('calc.py').write_text('def add(a, b): return a + b\\n')\n"
         f"(p/'runtime.jsonl').write_bytes({log_bytes!r})\n"
         f"time.sleep({10 if mode in ('timeout', 'cancelled') else 0})\n"
         f"print({json.dumps({'type': 'result', 'projection': {'status': 'idle'}})!r})\n"
@@ -162,7 +162,10 @@ def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
         else:
             result = await job
             assert result.outcome.value == ("failed" if mode == "timeout" else "completed")
-            assert result.has_patch
+            patch = (request.artifact_dir / "model.patch").read_bytes()
+            assert bool(patch) == (mode != "no_changes")
+            assert result.has_patch == bool(patch)
+            assert result.patch_bytes == len(patch)
 
     asyncio.run(scenario())
     status = json.loads((request.artifact_dir / "zcode-run-status.json").read_text())

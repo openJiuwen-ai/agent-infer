@@ -125,10 +125,9 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     owner = WorkspaceProcessOwner(time.monotonic() + request.cleanup_timeout_seconds)
     try:
         patch = await asyncio.to_thread(export_patch, request.workspace, owner)
-        if patch:
-            (request.artifact_dir / "model.patch").write_text(patch)
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode())
+        # The evaluator distinguishes an empty patch from a missing artifact.
+        result.patch_bytes = (request.artifact_dir / "model.patch").write_bytes(patch.encode("utf-8"))
+        result.has_patch = bool(patch)
     except Exception:
         (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
         if result.outcome is AgentRunOutcome.COMPLETED:
