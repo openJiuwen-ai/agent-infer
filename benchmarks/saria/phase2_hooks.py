@@ -30,9 +30,9 @@ class Admission:
         self.pending_write = False
 
 
-waiting = {}
-denied = {}
-remaining = {}
+waiting: dict[str, Admission] = {}
+denied: dict[str, str] = {}
+remaining: dict[str, int] = {}
 
 
 def transition(emit, rid, reason, blocker=None):

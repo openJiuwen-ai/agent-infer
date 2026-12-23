@@ -8,7 +8,9 @@ import json
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 
 def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
@@ -50,17 +52,6 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
     )
     worker = SariaWorker(cpu, gds, Policy(batch_blocks=2), device, write_from_dram=dram_write)
     release = threading.Event()
-    if dram_write:
-        worker.copied = set()
-    if dram_write:
-        direct_write = worker.pages.write
-
-        def blocked_write(path, slot):
-            if not release.wait(30):
-                raise TimeoutError("HBM reuse blocked on SSD")
-            direct_write(path, slot)
-
-        worker.pages.write = blocked_write
 
     def pointers(ids):
         return resolve_device_pointers(GPULoadStoreSpec(ids, group_sizes=[len(ids)], block_indices=[0]), kv)
@@ -76,7 +67,22 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
         if entry.job_id != job or not entry.success:
             raise RuntimeError(f"Transfer failed for job {job}: {entry}")
 
-    try:
+    with ExitStack() as stack:
+        stack.callback(worker.shutdown)
+        if dram_write:
+            worker.copied = set()
+            if worker.pages is None:
+                raise RuntimeError("DRAM write check requires host pages")
+            direct_write = worker.pages.write
+
+            def blocked_write(path: str, slot: int) -> None:
+                if not release.wait(30):
+                    raise TimeoutError("HBM reuse blocked on SSD")
+                direct_write(path, slot)
+
+            stack.enter_context(patch.object(worker.pages, "write", blocked_write))
+            stack.callback(release.set)
+
         orig = torch.stack(tensors)[:, 1:].clone()
         files = [make_offload_key(i.to_bytes(32, "big"), 0) for i in range(n)]
         ids = list(range(n))
@@ -119,9 +125,6 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
             if errors:
                 raise RuntimeError(f"Byte check failed: {cases}")
         return cases
-    finally:
-        release.set()
-        worker.shutdown()
 
 
 def main() -> None:

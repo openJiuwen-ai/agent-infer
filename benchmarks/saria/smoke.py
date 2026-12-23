@@ -218,8 +218,8 @@ def check_events(step: Step, records: list[dict]) -> None:
         raise RuntimeError(f"{step.name}: unexpected promotion count or DRAM read size")
 
 
-def parse_stats(output: str) -> dict[str, Counter]:
-    counters = {"read": Counter(), "write": Counter()}
+def parse_stats(output: str) -> dict[str, Counter[str]]:
+    counters: dict[str, Counter[str]] = {"read": Counter(), "write": Counter()}
     for line in output.splitlines():
         if not line.startswith("GPU ") or " Read: " not in line:
             continue

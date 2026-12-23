@@ -31,7 +31,7 @@ class CopyMetadata(OffloadingWorkerMetadata):
 class EarlyDramConnector(OffloadingConnector):
     """Use vLLM's existing worker-metadata channel for both acknowledgements."""
 
-    def __init__(self, vllm_config, role, kv_cache_config):
+    def __init__(self, vllm_config, role, kv_cache_config) -> None:
         super().__init__(vllm_config, role, kv_cache_config)
         self._copy_masks: dict[int, int] = {}
 
