@@ -12,9 +12,9 @@ case "${BUILDKITE_ORGANIZATION_SLUG:-}:${BUILDKITE_PIPELINE_SLUG:-}:${BUILDKITE_
         unset AGENTINFER_CHECKOUT_STATE
         export AGENTINFER_CHECKOUT_BIN AGENTINFER_CHECKOUT_GIT AGENTINFER_CHECKOUT_REPO
         export PATH="$AGENTINFER_CHECKOUT_BIN:$PATH"
-        attempts=4
-        if [ "${AGENTINFER_CHECKOUT_PROXY_FALLBACK:-1}" = 0 ]; then
-            attempts=2
+        attempts=2
+        if [ -n "${GITHUB_GIT_BASE_URL:-}" ] && [ "${AGENTINFER_CHECKOUT_PROXY_FALLBACK:-1}" != 0 ]; then
+            attempts=4
         fi
         # Keep the agent responsible for cleaning up and retrying the checkout.
         exec buildkite-agent bootstrap --checkout-attempts "$attempts" --git-checkout-timeout 60 "$@"

@@ -13,7 +13,13 @@ pytestmark = [pytest.mark.cpu, pytest.mark.ready]
 
 _CHECKOUT_SCRIPT = Path(__file__).resolve().parents[2] / ".buildkite" / "agent-checkout" / "bin" / "git"
 _REPO = "https://github.com/openJiuwen-ai/agent-infer.git"
+_MIRROR = "https://mirror.example/https://github.com/"
 _NETWORK_ERROR = "fatal: HTTP/2 stream 0 was not closed cleanly: INTERNAL_ERROR (err 2)\n"
+
+
+@pytest.fixture(autouse=True)
+def checkout_mirror(monkeypatch):
+    monkeypatch.setenv("GITHUB_GIT_BASE_URL", _MIRROR)
 
 
 def test_checkout_switches_routes_and_stops_at_four_network_attempts(tmp_path, monkeypatch, capsys):
@@ -34,10 +40,10 @@ def test_checkout_switches_routes_and_stops_at_four_network_attempts(tmp_path, m
     assert [command[2] for command in calls] == [
         f"url.{_REPO}.insteadOf={_REPO}",
         f"url.{_REPO}.insteadOf={_REPO}",
-        f"url.https://gh-proxy.com/{_REPO}.insteadOf={_REPO}",
-        f"url.https://gh-proxy.com/{_REPO}.insteadOf={_REPO}",
+        f"url.{_MIRROR}openJiuwen-ai/agent-infer.git.insteadOf={_REPO}",
+        f"url.{_MIRROR}openJiuwen-ai/agent-infer.git.insteadOf={_REPO}",
     ]
-    assert all("http.https://gh-proxy.com/.version=HTTP/1.1" in command for command in calls[2:])
+    assert all("http.version=HTTP/1.1" in command for command in calls)
     assert all(command[-len(args) :] == args for command in calls)
     assert capsys.readouterr().err.count(_NETWORK_ERROR) == 4
 
@@ -48,7 +54,7 @@ def test_checkout_keeps_the_proxy_after_a_successful_clone(tmp_path, monkeypatch
     state.write_text("2", encoding="ascii")
 
     def succeed(command, **kwargs):
-        assert "http.https://gh-proxy.com/.version=HTTP/1.1" in command
+        assert "http.version=HTTP/1.1" in command
         return subprocess.CompletedProcess(command, 0, stderr="")
 
     monkeypatch.setattr(subprocess, "run", succeed)
@@ -84,7 +90,10 @@ def test_checkout_attempt_interrupted_by_agent_deadline_counts_toward_fallback(t
     assert state.read_text(encoding="ascii") == "1"
 
 
-def test_checkout_can_disable_proxy_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("configured_mirror", [True, False])
+def test_checkout_can_disable_proxy_fallback(tmp_path, monkeypatch, configured_mirror):
+    if not configured_mirror:
+        monkeypatch.delenv("GITHUB_GIT_BASE_URL")
     wrapper = runpy.run_path(str(_CHECKOUT_SCRIPT))
     state = tmp_path / "checkout-state"
     state.touch()
@@ -99,7 +108,8 @@ def test_checkout_can_disable_proxy_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTINFER_CHECKOUT_GIT", "git")
     monkeypatch.setenv("AGENTINFER_CHECKOUT_REPO", _REPO)
     monkeypatch.setenv("AGENTINFER_CHECKOUT_STATE", str(state))
-    monkeypatch.setenv("AGENTINFER_CHECKOUT_PROXY_FALLBACK", "0")
+    if configured_mirror:
+        monkeypatch.setenv("AGENTINFER_CHECKOUT_PROXY_FALLBACK", "0")
     for _ in range(3):
         assert wrapper["main"]() == 128
 

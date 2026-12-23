@@ -18,7 +18,10 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 from .dataset import Task
 
@@ -239,6 +242,25 @@ def validate_repo_name(repo: str) -> str:
     return repo
 
 
+@contextmanager
+def _repo_cache_lock(path: Path, owner: WorkspaceProcessOwner | None):
+    lock = FileLock(path)
+    while True:
+        if owner is not None:
+            owner.check_active()
+            if owner.deadline is not None and time.monotonic() >= owner.deadline:
+                raise TimeoutError(f"Repo-cache lock deadline exceeded: {path}")
+        try:
+            lock.acquire(timeout=0.1)
+            break
+        except Timeout:
+            continue
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def ensure_repo_cache(task: Task, repo_cache: Path, owner: WorkspaceProcessOwner | None = None) -> Path:
     """Ensure the shared repo cache contains the task base commit."""
 
@@ -247,15 +269,20 @@ def ensure_repo_cache(task: Task, repo_cache: Path, owner: WorkspaceProcessOwner
     repo = validate_repo_name(task.repo)
     repo_name = repo.replace("/", "__")
     cache_dir = repo_cache / repo_name
+    repo_cache.mkdir(parents=True, exist_ok=True)
 
-    if not (cache_dir / ".git").exists():
+    with _repo_cache_lock(repo_cache / f".{repo_name}.lock", owner):
         cache_dir.mkdir(parents=True, exist_ok=True)
-        _run_git(["init"], cwd=cache_dir, owner=owner)
-        _run_git(["remote", "add", "origin", f"https://github.com/{repo}.git"], cwd=cache_dir, owner=owner)
-        _fetch_repo_cache(task, cache_dir, owner)
-
-    if not _commit_available(cache_dir, task.base_commit, owner):
-        _fetch_repo_cache(task, cache_dir, owner)
+        if (cache_dir / ".git" / "HEAD").is_file() and _commit_available(cache_dir, task.base_commit, owner):
+            logger.info("Repo-cache hit for %s@%s", repo, task.base_commit)
+        else:
+            logger.info("Repo-cache miss for %s@%s", repo, task.base_commit)
+            _run_git(["init"], cwd=cache_dir, owner=owner)
+            _fetch_repo_cache(task, cache_dir, owner)
+        # Keep each cached task commit reachable when Git runs maintenance later.
+        _run_git(
+            ["update-ref", f"refs/agentinfer/base/{task.base_commit}", task.base_commit], cwd=cache_dir, owner=owner
+        )
 
     return cache_dir
 

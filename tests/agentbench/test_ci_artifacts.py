@@ -83,12 +83,27 @@ def test_failed_case_upload_is_retried_at_job_exit(tmp_path, monkeypatch):
     uploads = []
 
     def upload(command, **kwargs):
-        uploads.append(command[-1])
+        uploads.append((command[-1], kwargs["timeout"]))
         if len(uploads) == 1:
             raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(ci_artifacts.subprocess, "run", upload)
     ci_artifacts.run_uploader(tmp_path, queue, "scenario/*.json")
 
-    assert uploads == ["scenario/summary.json", "scenario/summary.json"]
+    assert uploads == [("scenario/summary.json", 60), ("scenario/summary.json", 180)]
     assert (queue / "case.done").is_file()
+
+
+def test_final_upload_timeout_still_fails_the_job(tmp_path, monkeypatch):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    (queue / "finish").touch()
+    (tmp_path / "vllm.log").touch()
+
+    def timeout(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(ci_artifacts.subprocess, "run", timeout)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        ci_artifacts.run_uploader(tmp_path, queue, "*.log")
+    assert exc.value.timeout == 180
