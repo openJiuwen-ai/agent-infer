@@ -107,7 +107,8 @@ deadline：用请求前方剩余轮数除以近期聚合请求吞吐，乘以 `f
 > 请用相同的输入和新的 `cache_salt` 做冷重算对照，逐个核对生成的 token ID。
 
 此选项仅面向官方 vLLM 0.31.0。AgentInfer 在启动时注入缓存管理器和 GPU Worker，保留原有的
-Progress-TTL 调度入口。无需安装 vLLM 分支或改写安装目录。
+Progress-TTL 调度入口。FlashStates 只在自己的构造函数中替换缓存组件，保留 vLLM 模块原有的绑定。
+同一引擎无法同时开启 FlashStates 和 MORI。启用 FlashStates 时，请移除 `agentcache.mori` 配置。
 
 省略 `agentcache.flashstates` 或将其 `mode` 设为 `off`（默认值）时，沿用 vLLM 原生缓存。
 唯一支持的策略是 `frontier_gds`，同时启用 Frontier 和 GreedyDual-Size（GDS）。
@@ -141,7 +142,7 @@ VLLM_USE_V2_MODEL_RUNNER=1 vllm serve /path/to/Qwen3-Coder-Next-FP8 \
 表示超过整块命中的额外复用量，已包含在总命中数内。`evicted_units` 统计分配空间时 GDS 选中的淘汰单元。
 
 当前支持 Model Runner V2、本地单一块池、全注意力与 Mamba 混合模型，要求调度块、哈希块和各组块长相同。
-请关闭 MORI、推测解码、ReplaySSM、外部 KV 连接器、KV 事件、流水线和上下文并行。
+请关闭推测解码、ReplaySSM、外部 KV 连接器、KV 事件、流水线和上下文并行。
 
 ## 了解 CLI 委托行为
 

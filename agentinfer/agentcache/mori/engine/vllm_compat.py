@@ -8,11 +8,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import wraps
 from inspect import Parameter, signature
+from threading import RLock, get_ident
 
 from vllm.logger import init_logger
 
-from agentinfer.agentcache.core.vllm_compat import CONSTRUCTION_LOCK, scoped_constructors
-
+_CONSTRUCTION_LOCK = RLock()
 logger = init_logger("vllm.agentinfer.mori.compat")
 
 
@@ -328,13 +328,37 @@ def mori_text_detokenizer() -> Iterator[None]:
 
 
 @contextmanager
+def _mori_constructors(bindings) -> Iterator[None]:
+    # Native schedulers constructed concurrently in another thread still get
+    # the original components, including when they never import AgentInfer.
+    constructor_thread = get_ident()
+
+    def scoped_constructor(native, mori):
+        def create(*args, **kwargs):
+            cls = mori if get_ident() == constructor_thread else native
+            return cls(*args, **kwargs)
+
+        return create
+
+    with _CONSTRUCTION_LOCK:
+        originals = [(module, name, getattr(module, name)) for module, name, _ in bindings]
+        try:
+            for (module, name, original), (_, _, replacement) in zip(originals, bindings, strict=True):
+                setattr(module, name, scoped_constructor(original, replacement))
+            yield
+        finally:
+            for module, name, original in reversed(originals):
+                setattr(module, name, original)
+
+
+@contextmanager
 def mori_block_pool_constructor() -> Iterator[None]:
     """Use the MORI pool while a coordinator constructs its physical slots."""
     from vllm.v1.core import kv_cache_coordinator
 
     from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
 
-    with scoped_constructors(((kv_cache_coordinator, "BlockPool", MoriBlockPool),)):
+    with _mori_constructors(((kv_cache_coordinator, "BlockPool", MoriBlockPool),)):
         yield
 
 
@@ -345,7 +369,7 @@ def mori_gpu_constructors(vllm_config, kv_cache_config) -> Iterator[None]:
 
     from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
 
-    with CONSTRUCTION_LOCK:
+    with _CONSTRUCTION_LOCK:
         require_mori_engine_abi()
         _require_dense_kv_layout(vllm_config, kv_cache_config)
         native = scheduler.KVCacheManager
@@ -357,5 +381,5 @@ def mori_gpu_constructors(vllm_config, kv_cache_config) -> Iterator[None]:
                     return MoriKVCacheManager(*args, **kwargs)
             return native(*args, **kwargs)
 
-        with scoped_constructors(((scheduler, "KVCacheManager", make_manager),)):
+        with _mori_constructors(((scheduler, "KVCacheManager", make_manager),)):
             yield

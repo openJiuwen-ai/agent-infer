@@ -113,7 +113,9 @@ The policy rejects removed legacy keys instead of silently ignoring them. Replac
 > with cache reuse and cold recomputation. Compare the generated token IDs for the same input under a fresh `cache_salt`.
 
 This option targets upstream vLLM 0.31.0. AgentInfer injects a cache manager and GPU worker at startup through the
-Progress-TTL bridge. It leaves the installed vLLM files unchanged.
+Progress-TTL bridge. FlashStates overrides cache factories only in its own constructors and leaves vLLM module
+bindings intact. FlashStates and MORI are mutually exclusive on the same engine. Remove `agentcache.mori`
+settings when enabling FlashStates.
 
 Omit `agentcache.flashstates` or set its `mode` to `off` (the default) to keep native vLLM caching.
 The only supported policy, `frontier_gds`, enables Frontier and GreedyDual-Size (GDS) together.
@@ -150,7 +152,7 @@ and `FlashStates V2 block copy enabled` on each worker. With observability enabl
 tokens. `evicted_units` counts GDS victims chosen to satisfy allocations.
 
 Use Model Runner V2 and a single local pool shared by full attention and Mamba, with equal scheduling, hashing
-and group block sizes. Disable MORI, speculation, ReplaySSM, external KV connectors, KV events, pipeline
+and group block sizes. Disable speculation, ReplaySSM, external KV connectors, KV events, pipeline
 parallelism and context parallelism.
 
 ## Understand CLI Delegation

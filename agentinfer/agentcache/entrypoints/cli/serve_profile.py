@@ -186,14 +186,12 @@ def inject_profile(
         from agentinfer.agentcache.flashstates import config as flashstates
 
         try:
-            flash = flashstates.FlashSettings.parse(agentcache["flashstates"])
+            flash = flashstates.FlashSettings.from_agentcache(agentcache, selected)
             if flash.mode != "off":
                 flashstates.require_supported_version()
         except ValueError as exc:
             raise AgentInferServeError(str(exc)) from exc
         if flash.mode != "off":
-            if selected == "mori":
-                raise AgentInferServeError("FlashStates requires the progress_ttl bridge and a hybrid KV cache")
             if getattr(namespace, "worker_cls", "auto") not in (None, "auto", flashstates.WORKER_CLS):
                 raise AgentInferServeError("FlashStates requires its own GPU worker")
             namespace.worker_cls = flashstates.WORKER_CLS

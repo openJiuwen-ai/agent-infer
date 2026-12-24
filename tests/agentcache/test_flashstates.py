@@ -32,13 +32,13 @@ from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 from vllm.v1.structured_output import StructuredOutputManager
 
-from agentinfer.agentcache.core.vllm_compat import scoped_constructors
 from agentinfer.agentcache.entrypoints.cli.serve_profile import (
     ASYNC_SCHEDULER_CLS,
     AgentInferServeError,
     inject_profile,
 )
 from agentinfer.agentcache.flashstates.config import WORKER_CLS, FlashSettings
+from agentinfer.agentcache.flashstates.pool import FlashBlockPool
 from agentinfer.agentcache.flashstates.scheduler import FlashStatesAsyncScheduler, FlashStatesScheduler
 from tests.helpers.marks import test_marks
 
@@ -48,6 +48,14 @@ BLOCK = 64
 
 def flash_options():
     return {"mode": "frontier_gds", "prefill_cost_coefficients": [0.00013, 0.00015]}
+
+
+def native_factories():
+    return (
+        sched.scheduler.KVCacheManager,
+        kv_cache_coordinator.BlockPool,
+        kv_cache_coordinator.get_manager_for_kv_cache_spec,
+    )
 
 
 @pytest.fixture
@@ -99,11 +107,7 @@ def make_scheduler(tmp_path, monkeypatch):
             )
         register_all_kvcache_specs(config)
         cls = FlashStatesAsyncScheduler if async_mode else FlashStatesScheduler
-        before = (
-            sched.scheduler.KVCacheManager,
-            kv_cache_coordinator.BlockPool,
-            kv_cache_coordinator.get_manager_for_kv_cache_spec,
-        )
+        before = native_factories()
         engine = cls(
             vllm_config=config,
             kv_cache_config=KVCacheConfig(
@@ -114,11 +118,7 @@ def make_scheduler(tmp_path, monkeypatch):
             hash_block_size=BLOCK,
             log_stats=True,
         )
-        assert before == (
-            sched.scheduler.KVCacheManager,
-            kv_cache_coordinator.BlockPool,
-            kv_cache_coordinator.get_manager_for_kv_cache_spec,
-        )
+        assert before == native_factories()
         engines.append(engine)
         return engine
 
@@ -433,11 +433,37 @@ def test_serve_mode_is_opt_in():
     inject_profile(ns, set())
     assert ns.scheduler_cls.endswith("FlashStatesAsyncScheduler")
     assert ns.worker_cls == WORKER_CLS
-    ns.agentinfer_strategy = "mori"
-    with pytest.raises(AgentInferServeError, match="progress_ttl"):
-        inject_profile(ns, set())
     with pytest.raises(ValueError, match="prefill_cost_coefficients"):
         FlashSettings.parse({"mode": "frontier_gds"})
+
+
+@pytest.mark.parametrize(
+    ("strategy", "options"),
+    [("mori", {}), (None, {"strategy": "mori"}), ("progress_ttl", {"mori": {"policy": "safe"}})],
+)
+def test_mori_conflict_precedes_worker_and_scheduler_injection(strategy, options):
+    cache = {**options, "flashstates": flash_options()}
+    ns = Namespace(agentinfer_strategy=strategy, additional_config={"agentcache": cache})
+    with pytest.raises(AgentInferServeError, match="mutually exclusive"):
+        inject_profile(ns, set())
+    assert not hasattr(ns, "worker_cls") and not hasattr(ns, "scheduler_cls")
+    assert not hasattr(ns, "kv_transfer_config")
+
+
+def test_mori_with_flashstates_off_preserves_mori_dispatch(monkeypatch):
+    monkeypatch.setattr(vllm, "__version__", "0.33.0")
+    cache = {"strategy": "mori", "flashstates": {"mode": "off"}}
+    ns = Namespace(additional_config={"agentcache": cache})
+    inject_profile(ns, set())
+    assert ns.scheduler_cls.endswith("MoriAsyncSchedulerBridge")
+    assert ns.kv_transfer_config.kv_connector == "MoriCPUOffloadConnector"
+    assert not hasattr(ns, "worker_cls")
+
+
+def test_direct_scheduler_rejects_mori_before_initialization():
+    config = SimpleNamespace(additional_config={"agentcache": {"strategy": "mori", "flashstates": flash_options()}})
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        FlashStatesScheduler(config, None)
 
 
 @pytest.mark.parametrize("settings", [{}, {"mode": "off"}])
@@ -517,15 +543,49 @@ def test_reject_invalid_profile_before_dispatch(settings):
     assert not hasattr(ns, "worker_cls")
 
 
-def test_engine_constructor_isolation_and_failure_cleanup():
-    factories = SimpleNamespace(pool=lambda: "native")
-    original = factories.pool
-    with ThreadPoolExecutor(1) as other, pytest.raises(RuntimeError, match="setup failed"):
-        with scoped_constructors(((factories, "pool", lambda: "flash"),)):
-            assert factories.pool() == "flash"
-            assert other.submit(lambda: factories.pool()).result() == "native"
-            raise RuntimeError("setup failed")
-    assert factories.pool is original
+def test_mori_can_construct_while_flashstates_builds_its_pool(make_scheduler, monkeypatch):
+    from agentinfer.agentcache.mori.engine.kv.block_pool import MoriBlockPool
+    from agentinfer.agentcache.mori.engine.kv.kv_cache_manager import MoriKVCacheManager
+    from agentinfer.agentcache.mori.engine.vllm_compat import mori_gpu_constructors
+
+    spec = FullAttentionSpec(block_size=BLOCK, num_kv_heads=1, head_size=1, dtype=torch.float32)
+    cache = KVCacheConfig(8, [], [KVCacheGroupSpec(["layer"], spec)])
+    config = SimpleNamespace(
+        cache_config=SimpleNamespace(enable_prefix_caching=True, block_size=BLOCK), speculative_config=None
+    )
+
+    def create_mori():
+        with mori_gpu_constructors(config, cache):
+            return sched.scheduler.KVCacheManager(
+                cache, max_model_len=256, scheduler_block_size=BLOCK, hash_block_size=BLOCK
+            )
+
+    init = FlashBlockPool.__init__
+    with ThreadPoolExecutor(1) as other:
+
+        def init_pool(pool, *args, **kwargs):
+            # Both vLLM constructor bindings must still be native at this point.
+            manager = other.submit(create_mori).result(timeout=10)
+            assert type(manager) is MoriKVCacheManager
+            assert type(manager.block_pool) is MoriBlockPool
+            init(pool, *args, **kwargs)
+
+        monkeypatch.setattr(FlashBlockPool, "__init__", init_pool)
+        engine = make_scheduler()
+        assert type(engine.kv_cache_manager.block_pool) is FlashBlockPool
+
+
+def test_failed_flashstates_init_leaves_native_factories_untouched(make_scheduler, monkeypatch):
+    before = native_factories()
+
+    def fail(*args, **kwargs):
+        assert before == native_factories()
+        raise RuntimeError("setup failed")
+
+    monkeypatch.setattr(FlashBlockPool, "__init__", fail)
+    with pytest.raises(RuntimeError, match="setup failed"):
+        make_scheduler()
+    assert before == native_factories()
 
 
 @pytest.mark.parametrize("pt", ["on", "off"])

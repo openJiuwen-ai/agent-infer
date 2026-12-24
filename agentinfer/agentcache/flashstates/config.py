@@ -27,6 +27,14 @@ class FlashSettings:
     cost: PrefillCostModel | None
 
     @classmethod
+    def from_agentcache(cls, options: dict, strategy: str | None = None) -> "FlashSettings":
+        settings = cls.parse(options["flashstates"])
+        selected = strategy or options.get("strategy")
+        if settings.mode != "off" and (selected == "mori" or "mori" in options):
+            raise ValueError("FlashStates and MORI are mutually exclusive. Use progress_ttl without MORI settings.")
+        return settings
+
+    @classmethod
     def parse(cls, options: object) -> "FlashSettings":
         if not isinstance(options, dict):
             raise ValueError("agentcache.flashstates must be a JSON object")

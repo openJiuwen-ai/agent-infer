@@ -17,11 +17,11 @@ from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
 from vllm.v1.request import Request, RequestStatus
 
 from agentinfer.agentcache.core.scheduler import AgentCacheAsyncSchedulerBridge, AgentCacheSyncSchedulerBridge
-from agentinfer.agentcache.core.vllm_compat import scoped_constructors
 
 from .config import WORKER_CLS, FlashSettings, require_supported_version
 from .manager import HybridCheckpointManager
 from .pool import FlashBlockPool, FlashMambaManager
+from .vllm_compat import bind_factories
 
 logger = init_logger("vllm.agentinfer.flashstates.scheduler")
 
@@ -32,18 +32,32 @@ def _group_manager(kv_cache_spec, max_in_flight_tokens, max_model_len, role=None
     return get_manager_for_kv_cache_spec(kv_cache_spec, max_in_flight_tokens, max_model_len, role, **kwargs)
 
 
+class _FlashPoolInit(kv_cache_coordinator.KVCacheCoordinator):
+    __init__ = bind_factories(
+        kv_cache_coordinator.KVCacheCoordinator.__init__,
+        BlockPool=FlashBlockPool,
+        get_manager_for_kv_cache_spec=_group_manager,
+    )
+
+
+class _FlashCoordinator(kv_cache_coordinator.HybridKVCacheCoordinator, _FlashPoolInit):
+    """HybridKVCacheCoordinator calls the private pool initializer via super()."""
+
+
 class FlashKVCacheManager(KVCacheManager):
     checkpoints: HybridCheckpointManager
     drop_scratch: Callable[[], bool]
 
+    # Keep the native layout selection and specialize only the hybrid case.
+    _init_cache = bind_factories(
+        KVCacheManager.__init__,
+        get_kv_cache_coordinator=bind_factories(
+            kv_cache_coordinator.get_kv_cache_coordinator, HybridKVCacheCoordinator=_FlashCoordinator
+        ),
+    )
+
     def __init__(self, *args, **kwargs):
-        with scoped_constructors(
-            (
-                (kv_cache_coordinator, "BlockPool", FlashBlockPool),
-                (kv_cache_coordinator, "get_manager_for_kv_cache_spec", _group_manager),
-            )
-        ):
-            super().__init__(*args, **kwargs)
+        self._init_cache(*args, **kwargs)
         self._boundaries: list[tuple[Request, list[KVCacheBlock]]] = []
 
     def new_step_starts(self) -> None:
@@ -134,13 +148,12 @@ class _FlashScheduler(scheduler.Scheduler):
 
     def __init__(self, vllm_config, kv_cache_config, *args, **kwargs):
         options = vllm_config.additional_config["agentcache"]
-        settings = FlashSettings.parse(options["flashstates"])
+        settings = FlashSettings.from_agentcache(options)
         if settings.cost is None:
             raise ValueError("Use the native AgentCache bridge for flashstates.mode=off")
         block_size = kwargs["block_size"] if "block_size" in kwargs else args[1]
         _check_config(vllm_config, block_size)
-        with scoped_constructors(((scheduler, "KVCacheManager", FlashKVCacheManager),)):
-            super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
+        super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
 
         manager = self.kv_cache_manager
         if not isinstance(manager, FlashKVCacheManager):
@@ -193,9 +206,15 @@ class _FlashScheduler(scheduler.Scheduler):
         return result
 
 
-class FlashStatesAsyncScheduler(_FlashScheduler, AgentCacheAsyncSchedulerBridge):
+class _FlashCacheInit(scheduler.Scheduler):
+    """Last in the bridge chain so both PT and AsyncScheduler still initialize."""
+
+    __init__ = bind_factories(scheduler.Scheduler.__init__, KVCacheManager=FlashKVCacheManager)
+
+
+class FlashStatesAsyncScheduler(_FlashScheduler, AgentCacheAsyncSchedulerBridge, _FlashCacheInit):
     """Asynchronous scheduling with local FlashStates."""
 
 
-class FlashStatesScheduler(_FlashScheduler, AgentCacheSyncSchedulerBridge):
+class FlashStatesScheduler(_FlashScheduler, AgentCacheSyncSchedulerBridge, _FlashCacheInit):
     """Synchronous scheduling with local FlashStates."""
