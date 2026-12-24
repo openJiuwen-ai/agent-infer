@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
+def verify(work: Path, split: bool = False, dram_write: bool = False, expedited: bool = False) -> dict:
     import torch
     from vllm.v1.kv_offload.base import (
         CanonicalKVCacheRef,
@@ -41,7 +41,7 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
     )
     mapper = FileMapper(str(work), "bytecheck", 64, 1, 1, 1, 1, 1, 0, "int8")
     cpu = CPUOffloadingWorker(kv, 1, n)
-    backend = PriorityGDSWorker if split or dram_write else GDSOffloadingWorker
+    backend = PriorityGDSWorker if split or dram_write or expedited else GDSOffloadingWorker
     gds = backend(
         file_mapper=mapper,
         blocks_per_file=1,
@@ -116,7 +116,7 @@ def verify(work: Path, split: bool = False, dram_write: bool = False) -> dict:
             plan = Plan("read", host, host, disk, [files[i] for i in disk])
             # cuFile writes to the destination independently of the stream that zeroed it.
             torch.cuda.synchronize(device)
-            if not worker.submit_load(job, plan, pointers(list(range(n, 0, -1)))):
+            if not worker.submit_load(job, plan, pointers(list(range(n, 0, -1))), expedited=expedited):
                 raise RuntimeError(f"Load rejected for job {job}")
             wait(job)
             actual = torch.stack(tensors)[:, 1:].flip(1)
@@ -132,10 +132,11 @@ def main() -> None:
     parser.add_argument("--ssd-dir", required=True, type=Path, help="Parent directory on a GDS-capable filesystem")
     parser.add_argument("--split", action="store_true", help="Use read-priority GDS dispatch")
     parser.add_argument("--dram-write", action="store_true", help="Overwrite HBM while DRAM writes are blocked")
+    parser.add_argument("--expedited", action="store_true", help="Verify the independent synchronous read paths")
     args = parser.parse_args()
     args.ssd_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.ssd_dir.resolve(), prefix="saria-bytecheck-") as work:
-        print(json.dumps(verify(Path(work), args.split, args.dram_write), indent=2))
+        print(json.dumps(verify(Path(work), args.split, args.dram_write, args.expedited), indent=2))
 
 
 if __name__ == "__main__":

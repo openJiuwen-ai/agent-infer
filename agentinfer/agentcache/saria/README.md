@@ -22,6 +22,8 @@
   设 DRAM 和 SSD 分别命中 D 和 S 块，输入算完后最多将
   `max(0, floor(0.4 × (D + S)) − D)` 个 SSD 命中块从显存复制到 DRAM。
   回升时保护最近 60 秒复用过的块。普通新块按 LRU 淘汰，正在读写的槽位不会被覆盖。
+  同一次 `prepare_store` 的回升候选共用一次按 LRU 顺序的查找，跳过已淘汰或刚复用的块。
+  后续新块仍按原策略保存到 DRAM 和 SSD。下一次调用会重新检查可用槽位。
 - **配速**。参考 [SARIA §4.5](https://arxiv.org/html/2610.31169v1#S4.SS5)，
   GDS 读盘期间，单卡 DRAM 回读每批最多 4 块，目标速率上限为
   `min(dram_gbps, ingress_gbps − disk_gbps)`。默认参数为 12、12、1，单位为十进制 GB/s。
@@ -117,6 +119,10 @@ benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd
   队列和在途读取均清空后恢复全部写并发。每个文件沿用原生 cuFile 调用和 Future，
   整批文件结束后再与 DRAM 路径汇合，保留 vLLM 对显存块复用的同步约束。
   `saria-h2d` 和 DRAM 配速参数不变。
+- 实验配置沿用 vLLM 的默认值 `sync_load_budget_bytes=0`。若显式开启同步回填，
+  vLLM 标为 `expedited` 的任务使用单独的 DRAM 传输处理器、CUDA 流及 GDS 读线程，
+  跳过普通 DRAM 配速等待。紧急读取仍计入在途读取，并等待所有通道完成。
+  未配置 `gds_scheduler` 时，普通读写仍共用原来的文件线程池。
 
 设置 `SARIA_TRACE_DIR` 后，拆池模式每个磁盘任务在每张卡输出一条 `file_batch`，
 携带 `req`、`job`、`rank`、`load`。每个文件的 `rows` 数组按顺序记录提交、线程开始、
@@ -214,3 +220,18 @@ benchmarks/saria/smoke.sh --model "$MODEL" --ssd-dir "$SSD_DIR" --mode fd_dram_e
 ```
 
 逐字节校验在故意阻塞写盘的阶段额外从同一 DRAM 槽位回填已经清零的显存，再放行写盘并校验各条回填路径。
+
+## GPU 回归测试
+
+在具备两张 L20 和 NVMe GDS 的环境中，将 `gdscheck` 和 `gds_stats` 加入 `PATH`。
+`SSD_DIR` 指向已存在、可写且支持 GDS 的临时目录，`MODEL` 使用上面的模型路径。
+
+```bash
+SARIA_GDS_SSD_DIR="$SSD_DIR" SARIA_GDS_MODEL="$MODEL" \
+  python -m pytest -sv -rs tests/e2e/function/test_saria_gds_e2e.py
+```
+
+该套件分别校验读写分离、DRAM 写盘和同步回填的传输内容，并运行三种配置的双卡冒烟测试。
+Buildkite 的 nightly 流水线仅在设置 `SARIA_GDS_SSD_DIR` 时申请双卡，路径须在测试容器内可用。
+未配置 `SARIA_GDS_MODEL` 时只做逐字节校验。设备或工具缺失会显示跳过原因，
+实际目录的 GDS 直传探测失败、传输异常或内容不一致均会导致测试失败。

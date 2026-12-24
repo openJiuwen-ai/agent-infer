@@ -5,6 +5,15 @@
 # pipeline.yml builds and cleans up the shared GPU image.
 
 steps:
+  - label: "SARIA GDS transfers"
+    key: nightly-saria-gds
+    depends_on: ci-image
+    if: build.env("SARIA_GDS_SSD_DIR") != null
+    mirror_hardwares: l20_2
+    timeout_in_minutes: 60
+    commands:
+      - pytest -sv -rs -m "L20 and cards_2 and nightly" tests/e2e/function/test_saria_gds_e2e.py
+
   - group: ":full_moon: Nightly accuracy"
     key: nightly-accuracy
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
