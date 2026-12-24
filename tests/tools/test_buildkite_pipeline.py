@@ -146,7 +146,8 @@ def upload(monkeypatch, uploader):
         (["tests/e2e/function/agentbench/test_smoke_task.py"], {FUNCTION}),
         (["tests/e2e/function/agentbench/jiuwenswarm/test_live_swebench.py"], {FUNCTION}),
         (["tests/e2e/function/tracereplay/test_replay.py"], set()),
-        (["tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"], set()),
+        (["tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"], {FUNCTION}),
+        (["tests/e2e/function/agentbench/smoke_task/addition.py"], {FUNCTION}),
         (["tests/e2e/acc/test_correctness.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {SWE}),
         (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], {SWE}),
@@ -231,23 +232,23 @@ def test_documentation_pr_only_schedules_an_image_for_ready_consumers(upload):
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        (["agentbench/agents/claude/runner.py"], NIGHTLY_JOBS),
-        (["agentbench/agents/zcode/prompt.cjs"], NIGHTLY_JOBS),
-        (["agentbench/agents/dsh/profiles.py"], NIGHTLY_JOBS),
+        (["agentbench/agents/claude/runner.py"], NIGHTLY_JOBS | {FUNCTION}),
+        (["agentbench/agents/zcode/prompt.cjs"], NIGHTLY_JOBS | {FUNCTION}),
+        (["agentbench/agents/dsh/profiles.py"], NIGHTLY_JOBS | {FUNCTION}),
         (["agentbench/agents/jiuwenswarm/hooks.py"], TWO_GPU | {BASELINE}),
         (["agentbench/agents/registry.py"], ALL_TWO_GPU),
         (["agentbench/agents/contracts.py"], ALL_TWO_GPU),
         (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], TWO_GPU | {BASELINE}),
         (["agentbench/benchkit/terminalbench.py"], ALL_TWO_GPU),
         (["agentbench/benchkit/swebench.py"], ALL_TWO_GPU),
-        (["agentbench/benchkit/evaluation/runner.py"], {SWE} | NIGHTLY_JOBS),
-        (["agentbench/benchkit/metrics/router.py"], ALL_ACCURACY),
-        (["agentbench/request_proxy/server.py"], ALL_ACCURACY),
+        (["agentbench/benchkit/evaluation/runner.py"], {FUNCTION, SWE} | NIGHTLY_JOBS),
+        (["agentbench/benchkit/metrics/router.py"], ALL_TWO_GPU),
+        (["agentbench/request_proxy/server.py"], ALL_TWO_GPU),
         (["agentbench/configs/terminalbench_vllm.yaml"], ALL_ACCURACY),
         (["agentbench/configs/swebench_vllm_jiuwenswarm.yaml"], ALL_ACCURACY),
-        (["agentbench/replay/runner.py"], ALL_ACCURACY),
+        (["agentbench/replay/runner.py"], ALL_TWO_GPU),
         (["agentbench/replay/converters/adapter.py"], set()),
-        (["agentcache/entrypoints/bench.py"], ALL_ACCURACY),
+        (["agentcache/entrypoints/bench.py"], ALL_TWO_GPU),
         (["agentcache/core/controller.py"], {SWE, AGENTINFER}),
         (["agentcache/mori/serving/profile.py"], set()),
         (["agentrouter/agent_hint_affinity/src/lib.rs"], set()),
@@ -255,7 +256,7 @@ def test_documentation_pr_only_schedules_an_image_for_ready_consumers(upload):
         (["scheduling/mori/strategy.py"], set()),
         (["scheduling/headers.py"], ALL_TWO_GPU),
         (["scheduling/identity.py"], ALL_TWO_GPU),
-        (["agentbench/agents/dsh/runtime.py", "agentcache/core/scheduler.py"], NIGHTLY_JOBS | {SWE}),
+        (["agentbench/agents/dsh/runtime.py", "agentcache/core/scheduler.py"], NIGHTLY_JOBS | {FUNCTION, SWE}),
     ],
 )
 def test_both_labels_share_one_diff_and_one_image(upload, paths, expected):
@@ -281,7 +282,7 @@ def test_unclassified_additions_keep_all_jobs_even_in_mixed_diffs(upload, new_so
 def test_new_paths_check_dependencies_in_both_lanes_before_falling_back(upload):
     paths = ["agentinfer/agentbench/agents/dsh/new.py", "agentinfer/agentbench/README.md"]
     ready = upload("ready", paths, added=paths)
-    assert {job["key"] for job in leaf_steps(ready["steps"])} == ONE_GPU
+    assert {job["key"] for job in leaf_steps(ready["steps"])} == ONE_GPU | {FUNCTION}
     assert upload("nightly-test", ["agentinfer/scheduling/mori/strategy.py"]) is None
     terminal = ["tests/e2e/acc/terminalbench/new_test.py"]
     assert upload("nightly-test", terminal, added=terminal) is None
@@ -293,7 +294,7 @@ def test_new_paths_check_dependencies_in_both_lanes_before_falling_back(upload):
         ("tests/e2e/acc/cases/new.json", {SWE} | NIGHTLY_JOBS),
         ("tests/e2e/acc/terminalbench/cases/new.json", {TERMINAL}),
         ("tests/e2e/function/agentbench/jiuwenswarm/new_test.py", {FUNCTION}),
-        ("agentinfer/agentbench/agents/dsh/tools/new.py", NIGHTLY_JOBS),
+        ("agentinfer/agentbench/agents/dsh/tools/new.py", NIGHTLY_JOBS | {FUNCTION}),
         ("agentinfer/agentbench/agents/new_shared.py", ALL_TWO_GPU),
         ("agentinfer/agentcache/core/new.py", {SWE, AGENTINFER}),
     ],

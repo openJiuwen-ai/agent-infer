@@ -82,8 +82,7 @@ Compare baseline and AgentInfer results from the same agent and profile.
 
 ## Ready CI
 
-The `ready` pipeline runs only JiuwenSwarm's AgentInfer accuracy case with one task and concurrency one.
-Nightly cases retain two tasks.
+The `ready` pipeline runs only JiuwenSwarm's AgentInfer accuracy case with two tasks.
 Its `agentinfer-accuracy` Compose service reuses the ready functional image and the common `ci` target.
 The image contains all four agent CLIs and an isolated SWE-bench scoring environment at
 `/opt/agentbench/swebench-venv`, configured through `/opt/agentbench/evaluation.yaml`.
@@ -123,7 +122,7 @@ Unexpected confirmation events still fail the task.
 
 ### Nightly triggers
 
-Nightly selection uses the same `NIGHTLY=1` or `nightly-test` condition as vLLM-Omni's
+The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condition as vLLM-Omni's
 [nightly pipeline](https://github.com/vllm-project/vllm-omni/blob/main/.buildkite/cuda/test-nightly.yml):
 
 | Trigger | Configuration | Code tested |
@@ -135,12 +134,6 @@ Nightly selection uses the same `NIGHTLY=1` or `nightly-test` condition as vLLM-
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
-On PRs labeled `nightly-test`, the [uploader](../../../.buildkite/README.md) selects the baseline
-and AgentInfer accuracy jobs by directory. Both jobs track the SWE-bench case directory
-(`tests/e2e/acc/cases/`), shared accuracy code and image inputs. Changes confined to
-`tests/e2e/acc/terminalbench/` select neither Nightly job. Scheduled builds and explicit
-`NIGHTLY=1` builds always run both jobs.
-
 The CPU UT coverage job in `.buildkite/test-cpu.yml` runs when `NIGHTLY=1` or a PR has the
 `nightly-test` label. Its Buildkite log shows coverage and missing lines, and its artifacts include
 `test-results/nightly-ut/coverage.xml.gz`.
@@ -151,13 +144,13 @@ later scenarios run. The job uploads shared logs and remaining files at exit. On
 also includes short excerpts from the latest vLLM, proxy and worker or scoring logs.
 
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
-The GPU uploader selects tests for both labels from one PR diff. If no GPU tests match,
-it skips the GPU image build and cleanup. Ready always includes single-GPU tests.
-For selected tests, Buildkite builds `agentinfer-ci:<build-id>-gpu` once and records the same
-image for the functional `agentinfer-ci` and scoring `agentinfer-accuracy` Compose services.
-Scheduled Nightly builds use the same entry point.
+The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
+both pipelines run in the same build; execution order follows their dependencies and agent availability.
+The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same image for the functional
+`agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
+scheduled nightly builds use the same entry point even when ready is not selected.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The GPU image is removed only after all selected GPU jobs finish,
+The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.

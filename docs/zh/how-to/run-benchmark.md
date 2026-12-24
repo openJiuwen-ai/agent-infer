@@ -528,13 +528,6 @@ python -m pytest tests/agentbench/agents/jiuwenswarm -q
 AGENTBENCH_JIUWEN_NATIVE=1 python -m pytest tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py -q
 ```
 
-带有 `ready` 或 `nightly-test` 标签的 PR 按变更路径[选择双卡任务](../../../.buildkite/README.md)。
-每个任务匹配自身输入和所在流水线的公共依赖。夜间定时构建和显式设置 `NIGHTLY=1` 的构建
-始终运行 baseline 和 AgentInfer 两个 Nightly 精度任务。
-
-ready 功能任务执行该模块的全部检查，使用真实九问运行时和受控 HTTP 模型。
-`tests/e2e/function/agentbench` 的多 Agent 本地任务矩阵标记为 `local`，可手动运行。
-
 真实 SWE-bench 测试使用 `AGENTBENCH_VLLM_URL`、`AGENTBENCH_VLLM_MODEL`、
 `AGENTBENCH_JIUWENSWARM_EXECUTABLE`。测试读取 `swebench_vllm.yaml`，通过命令行参数选择 JiuwenSwarm。
 可以用 `AGENTBENCH_JIUWEN_TEST_CONFIG` 指定其他 YAML 文件。
@@ -550,7 +543,7 @@ Claude 精度用例通过环境变量传入 serve 上下文上限及 `8192` 的�
 pytest 按 root 运行时，E2E 公共 helper 在每个 case 开始前收回缓存所有权，运行时交给指定普通用户，
 并在 case 结束的 `finally` 中交回 root；case 失败时同样恢复。
 用例使用 `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8`，serve 上限为 65536，每组自动申请一个本地端口。
-ready 九问精度执行 1 题，nightly 四个 agent 的各用例执行 2 题，并发均为 1。九问在 CI 中按 root 运行，
+ready 只执行九问精度，nightly 执行四个 agent。九问在 CI 中按 root 运行，
 已跟踪的原生沙箱问题仍可能导致用例失败。
 
 `docker/Dockerfile` 提供 `ci`、`accuracy-jiuwen`、`accuracy` 三个 target，复用公共依赖 stage。

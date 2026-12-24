@@ -690,13 +690,11 @@ def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services
 
     repo = Path(__file__).resolve().parents[2]
     buildkite = repo / ".buildkite"
-    uploader = runpy.run_path(str(buildkite / "upload_pipeline.py"))
-    hardware = buildkite / "hardware.yml"
+    render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
     pipelines = {
-        name: yaml.safe_load(uploader["render"](buildkite / name, hardware))
-        for name in ("pipeline.yml", "test-cpu.yml")
+        name: yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
+        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml", "test-cpu.yml")
     }
-    pipelines["gpu"] = uploader["gpu_pipeline"](hardware, {"BUILDKITE_PULL_REQUEST_LABELS": "ready,nightly-test"})
 
     def jobs(steps, inherited=()):
         for step in steps:
@@ -746,10 +744,10 @@ def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services
         cpu_upload = next(job for job in bootstrap if job.get("key") == "upload-cpu-pipeline")
         assert cpu_upload["command"] == "python3 .buildkite/upload_pipeline.py .buildkite/test-cpu.yml"
         assert cpu_upload["if"] == producer["if"]
+        dependencies = {consumer["key"] for consumer in consumers}
     else:
-        assert producer in pipelines["gpu"]["steps"] and cleanup in pipelines["gpu"]["steps"]
-        assert producer not in bootstrap and cleanup not in bootstrap
-    dependencies = {consumer["key"] for consumer in consumers}
+        assert cleanup in bootstrap
+        dependencies = {"upload-ready-pipeline", "upload-nightly-pipeline"}
     assert set(cleanup["depends_on"]) == dependencies | {producer["key"]}
     assert cleanup["allow_dependency_failure"] is True
     for job, _ in all_jobs:

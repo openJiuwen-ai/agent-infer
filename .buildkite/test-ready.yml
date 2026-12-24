@@ -31,15 +31,22 @@ steps:
   - group: ":card_index_dividers: e2e function"
     depends_on: ci-image
     steps:
-      # Real JiuwenSwarm CLI and tools with a simulated HTTP model.
-      - label: "JiuwenSwarm native runtime"
+      # One pytest process shares vLLM across all agent/profile cases.
+      - label: "agentbench local smoke"
         key: function-agentbench
         source_file_dependencies:
           - agentinfer/*
           - agentinfer/agentbench/*
           - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
           - agentinfer/agentbench/agents/jiuwenswarm/
-          - agentinfer/agentbench/benchkit/*
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
           - agentinfer/scheduling/*
           - pyproject.toml
           - setup.py
@@ -53,12 +60,23 @@ steps:
           - tests/e2e/*
           - tests/e2e/helpers/
           - tests/e2e/function/*
-          - tests/e2e/function/agentbench/*
-          - tests/e2e/function/agentbench/jiuwenswarm/
+          - tests/e2e/function/agentbench/
         mirror_hardwares: l20_2
+        secrets:
+          - HF_TOKEN
         env:
           AGENTINFER_CI_AS_ROOT: "1"
           AGENTINFER_CI_ARTIFACT_PATHS: |-
+            test-results/function/agentbench/vllm-logs/*.log
+            test-results/function/agentbench/run-*/*.{json,jsonl,csv,log}
+            test-results/function/agentbench/run-*/evidence/*.json
+            test-results/function/agentbench/run-*/tasks/*/*.{json,jsonl,log,txt,yaml,patch}
+            test-results/function/agentbench/run-*/tasks/*/claude_state/projects/**/*.jsonl
+            test-results/function/agentbench/run-*/tasks/*/dsh-{sessions,home/sessions}/**/*.{json,jsonl,zstd}
+            test-results/function/agentbench/run-*/tasks/*/jiuwenswarm-worker/**/*.log
+            test-results/function/agentbench/run-*/tasks/*/jiuwenbox-audit/**/*.log
+            test-results/function/agentbench/run-*/tasks/*/zcode-home/logs/**/*.jsonl
+            test-results/function/agentbench/run-*/workspaces/*/addition.py
             test-results/function/agentbench/native-runtime/**/artifacts/*.{json,jsonl,log,yaml,patch}
             test-results/function/agentbench/native-runtime/**/artifacts/jiuwenswarm-worker/**/*.log
             test-results/function/agentbench/native-runtime/**/artifacts/jiuwenbox-audit/**/*.log
@@ -74,13 +92,14 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
-          # Run all ready native checks without starting vLLM.
+          # Reuse the upstream runtime checks with a simulated model before loading vLLM.
           - |
             mkdir -p test-results/function/agentbench
             AGENTBENCH_JIUWEN_NATIVE=1 /opt/jiuwenswarm/bin/python -m pytest -s -v -m "cpu and ready" \
               tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py \
               --basetemp=test-results/function/agentbench/native-runtime --timeout=240
           - python3 -m tests.e2e.helpers.ci_artifacts --stage test-results/function/agentbench/native-runtime
+          - pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py --benchmark-run-as-user test-user
 
   - group: ":card_index_dividers: e2e accuracy"
     depends_on: ci-image

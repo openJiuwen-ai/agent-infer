@@ -4,7 +4,7 @@
   "mark": {
     "hardware": "L20",
     "num_cards": 2,
-    "ci": "local"
+    "ci": "ready"
   },
   "description": "Local add() smoke task across four agents and eight profiles, 1 task x 1 concurrency",
   "server_params": {
