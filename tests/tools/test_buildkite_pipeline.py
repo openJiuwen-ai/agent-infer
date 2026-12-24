@@ -99,6 +99,7 @@ def upload(monkeypatch, uploader):
         assert build == image_build
         assert build["key"] == "ci-image"
         assert cleanup["key"] == "cleanup-gpu-image"
+        assert cleanup["checkout"]["skip"] is True
         assert cleanup["allow_dependency_failure"]
         consumers = [step["key"] for step in leaf_steps(tests)]
         assert consumers and len(consumers) == len(set(consumers))

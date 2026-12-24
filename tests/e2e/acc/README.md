@@ -170,6 +170,11 @@ without a global GitHub URL rewrite. After both direct attempts fail, the downlo
 Outside Buildkite, leave the argument unset to use GitHub directly, or configure your own mirror before building.
 The setting is applied after the agent dependency layers, so those layers remain cached.
 It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
+The accuracy service mounts `${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}` from
+the Docker host at `/app/agentinfer/agentbench/data/swebench`. Baseline, AgentInfer, Ready and subsequent
+builds reuse the prepared task metadata and cached repository commits on that host. Per-repository
+locks serialize cache writes. Each run creates its own task workspaces from the specified base commits.
+Fetches retain a ref for each cached commit so Git maintenance can preserve it.
 See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
 The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
 minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90

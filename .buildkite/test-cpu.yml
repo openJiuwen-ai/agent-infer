@@ -62,6 +62,8 @@ steps:
 
   - label: ":broom: Cleanup CPU image"
     key: cleanup-cpu-image
+    checkout:
+      skip: true
     depends_on:
       - ci-image-cpu
       - unit-tests

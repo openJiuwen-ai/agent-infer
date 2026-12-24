@@ -38,6 +38,8 @@ gpu_image_steps:
   # The uploader adds the selected GPU jobs to this dependency list.
   - label: ":broom: Cleanup GPU image"
     key: cleanup-gpu-image
+    checkout:
+      skip: true
     depends_on:
       - ci-image
     allow_dependency_failure: true
