@@ -6,6 +6,7 @@
 import json
 import os
 import unittest
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ import pytest
 pytest.importorskip("vllm", minversion="0.35.0")
 
 from vllm.config.kv_transfer import KVTransferConfig
+from vllm.platforms import current_platform
 from vllm.v1.kv_offload.base import (
     DevicePointers,
     LookupResult,
@@ -32,6 +34,7 @@ from vllm.v1.kv_offload.config import (
     OffloadingParallelConfig,
 )
 from vllm.v1.kv_offload.factory import OffloadingSpecFactory
+from vllm.v1.kv_offload.fs.gds.worker import GDSOffloadingWorker
 
 from agentinfer.agentcache.saria.saria_vllm import DISK, HOST, Policy, SariaManager, SariaSpec
 from agentinfer.agentcache.saria.saria_worker import Join, SariaWorker, select
@@ -54,12 +57,20 @@ def test_configs_only_change_disk_admission():
     assert fd == saria
 
 
-def make_spec(name: str) -> SariaSpec:
+def stub_gds_probe(monkeypatch):
+    # Keep the native constructor, dispatch pools and shutdown path.
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(current_platform, "set_device", lambda device: None)
+    monkeypatch.setattr(GDSOffloadingWorker, "_validate_gds", lambda *args: None)
+
+
+def make_spec(name: str, **overrides) -> SariaSpec:
     transfer = KVTransferConfig(**load_config(name))
-    assert transfer.kv_connector == "OffloadingConnector"
+    assert transfer.kv_connector == ("EarlyDramConnector" if name == "fd_dram_early" else "OffloadingConnector")
     assert transfer.kv_role == "kv_both"
     assert transfer.kv_load_failure_policy == "recompute"
     extra = transfer.kv_connector_extra_config
+    extra.update(overrides)
     assert extra["fs_backend"] == "gds"
     assert extra["block_size"] == 64
     # Same layout as the 2-rank reference workload, without allocating any KV tensors.
@@ -112,6 +123,24 @@ def test_rank_private_cpu_storage_without_memfd(monkeypatch):
     assert spec.get_manager().capacity == 4096
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        True,
+        None,
+        {},
+        {"write_threads": 4},
+        {"write_threads": True, "writes_during_reads": 1},
+        {"write_threads": 4, "writes_during_reads": 0},
+        {"write_threads": 4, "writes_during_reads": 5},
+        {"write_threads": 4, "writes_during_reads": 1, "write_from_dram": 1},
+    ],
+)
+def test_scheduler_rejects_bad_options_before_worker_startup(options):
+    with pytest.raises(ValueError, match="gds_scheduler|write_threads|write_from_dram"):
+        make_spec("fd", gds_scheduler=options)
+
+
 @pytest.mark.parametrize("name", ["saria", "fd"])
 def test_six_prompt_sequence_without_gpu(name, tmp_path):
     """Check the smoke script's expectations against the real policy in both modes."""
@@ -154,6 +183,28 @@ def test_cufile_counters_reject_posix_fallback():
     smoke.check_direct(mixed, before, {0: counters(4, 0)})
     with pytest.raises(RuntimeError, match="cuFile read"):
         smoke.check_direct(mixed, before, {0: counters(3, 1)})
+
+
+def test_dram_smoke_requires_direct_reads_but_no_cufile_writes():
+    before = {0: {"read": {}, "write": {}}}
+    blank = smoke.parse_stats(
+        "GPU 0 Read: n=0 pcie p2pdma=0 nvfs=0 posix=0 err=0 MiB=0 "
+        "Write: n=0 pcie p2pdma=0 nvfs=0 posix=0 err=0 MiB=0 BufRegister: n=0 err=0 MiB=0"
+    )
+    cold, _, reload = smoke.steps("fd_dram")[:3]
+    smoke.check_direct(cold, before, {0: blank}, dram_write=True)
+    with pytest.raises(RuntimeError, match="cuFile write"):
+        smoke.check_direct(cold, before, {0: blank})
+    stats = blank["write"]
+    stats.update({"n": 1, "pcie p2pdma": 1, "MiB": 384})
+    with pytest.raises(RuntimeError, match="cuFile write"):
+        smoke.check_direct(cold, before, {0: blank}, dram_write=True)
+    stats.clear()
+    blank["read"].update({"n": 1, "pcie p2pdma": 1, "MiB": 384})
+    smoke.check_direct(reload, before, {0: blank}, dram_write=True)
+    blank["read"]["err"] = 1
+    with pytest.raises(RuntimeError, match="cuFile read"):
+        smoke.check_direct(reload, before, {0: blank}, dram_write=True)
 
 
 def test_stream_must_finish_before_reset():
@@ -282,6 +333,89 @@ class TestPolicy(unittest.TestCase):
         self.m.complete_load("ab", c)
         self.assertFalse(self.save("ab", c).keys_to_store)
         self.assertEqual(set(self.m.host), set("cd"))
+
+    def test_failed_promotion_scan_only_blocks_promotions_in_this_call(self):
+        self.setup_cache(2, eviction_threshold=1, dram_share=1)
+        self.save("ab")
+        self.save("cd")
+        self.save("ef")
+        recent = self.req()
+        self.m.prepare_load("ef", recent)
+        self.m.complete_load("ef", recent)
+        ctx = self.req()
+        self.m.prepare_load("abcd", ctx)
+        self.m.complete_load("abcd", ctx)
+        out = self.save("abcxd", ctx)
+        self.assertEqual(out.store_spec.files, ["x"])
+        self.assertEqual(out.store_spec.host_indices, [0])
+        self.assertEqual(out.evicted_keys, ["e"])
+        # The newly stored block is eligible for eviction on the next call.
+        self.assertEqual(self.save("abcd", ctx).keys_to_store, ["a"])
+
+    def test_promotion_scans_protected_prefix_once_even_with_some_victims(self):
+        class CountingLRU(OrderedDict):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        for protected in ("ef", "efgh"):
+            with self.subTest(protected=protected):
+                self.setup_cache(4, eviction_threshold=1, dram_share=1)
+                self.save("abcd")
+                self.save(protected)
+                recent = self.req()
+                self.m.prepare_load(protected, recent)
+                self.m.complete_load(protected, recent)
+                self.save("efgh"[len(protected) :])
+                ctx = self.req()
+                self.m.prepare_load("abcd", ctx)
+                self.m.complete_load("abcd", ctx)
+                idle = self.m.idle = CountingLRU(self.m.idle)
+                out = self.save("abcd", ctx)
+                self.assertEqual(idle.scans, 1)
+                self.assertEqual(out.evicted_keys, list("efgh"[len(protected) :]))
+                self.assertEqual(out.keys_to_store, list("abcd"[: 4 - len(protected)]))
+
+    def test_interleaved_admission_and_reuse_skip_stale_promotion_candidates(self):
+        self.setup_cache(4, eviction_threshold=1, dram_share=1)
+        self.save("abcd")
+        self.save("efgh")
+        ctx = self.req()
+        self.m.prepare_load("abcd", ctx)
+        self.m.complete_load("abcd", ctx)
+        # Promote a over e, admit x over f, touch g, then promote b over h.
+        out = self.save("axgbcd", ctx)
+        self.assertEqual(out.evicted_keys, list("efh"))
+        self.assertEqual(out.keys_to_store, list("axb"))
+        self.assertEqual(out.store_spec.files, ["x"])
+        self.assertEqual(set(self.m.host), set("axgb"))
+
+    def test_disabled_protection_uses_live_lru_for_promotions(self):
+        self.setup_cache(3, eviction_threshold=1, dram_share=1, protect_s=0)
+        self.save("abc")
+        self.save("def")
+        ctx = self.req()
+        self.m.prepare_load("abc", ctx)
+        self.m.complete_load("abc", ctx)
+        # Touch e after promoting a so f becomes the next victim.
+        out = self.save("aebc", ctx)
+        self.assertEqual(out.evicted_keys, list("dfe"))
+        self.assertEqual(out.keys_to_store, list("abc"))
+
+    def test_speculative_lookup_and_invalid_load_do_not_pin_slots(self):
+        self.setup_cache(1, eviction_threshold=1)
+        self.save("a")
+        ctx = self.req()
+        self.assertEqual(self.m.lookup("a", ctx), LookupResult.HIT)
+        with self.assertRaisesRegex(RuntimeError, "committed source"):
+            self.m.prepare_load(iter("az"), ctx)
+        self.assertEqual(self.m.host["a"].readers, 0)
+        self.assertEqual(self.m.hist["a"].reuses, 0)
+        self.assertEqual(self.save("b").evicted_keys, ["a"])
+        self.assertEqual(self.m.prepare_load("a", ctx).files, ["a"])
+        self.m.complete_load("a", ctx)
 
     def test_pending_and_failed_store(self):
         self.setup_cache(1, eviction_threshold=1, disk_limit=1)

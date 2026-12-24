@@ -13,7 +13,7 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +39,11 @@ from vllm.v1.kv_offload.fs.spec import FSOffloadingSpec
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 
 HOST, DISK = CacheHitSource.HOST, CacheHitSource.DISK
+
+
+def validate_write_limits(writers: object, during_reads: object) -> None:
+    if type(writers) is not int or type(during_reads) is not int or not 1 <= during_reads <= writers:
+        raise ValueError("Require 1 <= writes_during_reads <= write_threads")
 
 
 def trace(event: str, **data: object) -> None:
@@ -197,6 +202,8 @@ class SariaManager(OffloadingManager):
         return None
 
     def lookup(self, key: OffloadKey, req_context: ReqContext) -> LookupResult:
+        # Lookup may be speculative. vLLM 0.35 holds the manager's step
+        # region through prepare_load, before prepare_store can evict a hit.
         if self._source(key, req_context):
             return LookupResult.HIT
         allow = req_context.load_tier_filter.allows
@@ -211,13 +218,18 @@ class SariaManager(OffloadingManager):
         return state.sources.get(key) or self._source(key, req_context) or CacheHitSource.EXTERNAL_UNSPECIFIED
 
     def prepare_load(self, keys: Iterable[OffloadKey], req_context: ReqContext) -> Plan:
-        state = self._state(req_context)
-        plan = Plan(req_context.req_id)
-        early: dict[int, int] = {}
-        for i, key in enumerate(keys):
+        # Resolve the whole plan before pinning anything. A violated scheduler
+        # invariant must not strand readers on an earlier block in the batch.
+        sources = []
+        for key in keys:
             source = self._source(key, req_context)
             if source is None:
                 raise RuntimeError("Load offered a key without a committed source")
+            sources.append((key, source))
+        state = self._state(req_context)
+        plan = Plan(req_context.req_id)
+        early: dict[int, int] = {}
+        for i, (key, source) in enumerate(sources):
             state.sources[key] = source
             self._observe(key, state, True)
             if source == HOST:
@@ -252,15 +264,22 @@ class SariaManager(OffloadingManager):
                 if not slot.readers and slot.writer is None:
                     self.idle[key] = None
 
-    def _allocate(self, key: OffloadKey, promotion: bool, evicted: list[OffloadKey]) -> int | None:
+    def _promotion_victims(self) -> Iterator[OffloadKey]:
+        # Take one lazy snapshot when promotion first needs an eviction. During
+        # prepare_store no slots become idle, but ordinary stores can remove a
+        # candidate and observations can move it into the protection window.
+        cutoff = time.monotonic() - self.policy.protect_s
+        for key in tuple(self.idle):
+            if key in self.idle and self.hist[key].last_use <= cutoff:
+                yield key
+
+    def _allocate(
+        self, key: OffloadKey, evicted: list[OffloadKey], victims: Iterator[OffloadKey] | None = None
+    ) -> int | None:
         if self.free:
             idx = self.free.pop()
         else:
-            cutoff = time.monotonic() - self.policy.protect_s
-            victim = next(
-                (k for k in self.idle if not promotion or self.hist[k].last_use <= cutoff),
-                None,
-            )
+            victim = next(victims if victims is not None else iter(self.idle), None)
             if victim is None:
                 return None
             del self.idle[victim]
@@ -289,6 +308,9 @@ class SariaManager(OffloadingManager):
             out.keys_to_retry = keys
             return out
         promoted = filtered = no_slot = no_disk = protected = 0
+        # Share one forward scan across all promotions. With protection off,
+        # promotions follow the live LRU just like ordinary admissions.
+        victims = self._promotion_victims() if self.policy.protect_s else None
         for key in keys:
             if key in state.host_writes or key in state.disk_writes:
                 continue
@@ -297,7 +319,7 @@ class SariaManager(OffloadingManager):
             pos = len(out.keys_to_store)
             want_copy = src == DISK and state.proposed < state.target
             if key not in self.host and (want_copy or (src is None and key not in self.disk)):
-                slot_id = self._allocate(key, want_copy, out.evicted_keys)
+                slot_id = self._allocate(key, out.evicted_keys, victims if want_copy else None)
                 if slot_id is not None:
                     plan.host_indices.append(pos)
                     state.host_writes.add(key)
@@ -419,9 +441,15 @@ class SariaSpec(OffloadingSpec):
         ):
             raise ValueError("Need single-node TP, full attention, one block per file, synchronous init, GDS")
         self.policy = Policy(**self.extra_config.get("saria", {}))
-        self.write_from_dram = self.extra_config.get("gds_scheduler", {}).get("write_from_dram", False)
-        if type(self.write_from_dram) is not bool:
-            raise ValueError("write_from_dram must be a boolean")
+        self.write_from_dram = False
+        if "gds_scheduler" in self.extra_config:
+            options = self.extra_config["gds_scheduler"]
+            if not isinstance(options, dict):
+                raise ValueError("gds_scheduler must be a dictionary")
+            validate_write_limits(options.get("write_threads"), options.get("writes_during_reads"))
+            self.write_from_dram = options.get("write_from_dram", False)
+            if type(self.write_from_dram) is not bool:
+                raise ValueError("write_from_dram must be a boolean")
         self.cpu, self.fs = _HostSpec(config), FSOffloadingSpec(config)
         self.manager: SariaManager | None = None
         self.worker: OffloadingWorker | None = None
@@ -437,7 +465,8 @@ class SariaSpec(OffloadingSpec):
         from .saria_worker import SariaWorker
 
         if self.worker is None:
-            if "gds_scheduler" in self.extra_config:
+            # Native FS in vLLM 0.35 accepts expedited=True but ignores it.
+            if "gds_scheduler" in self.extra_config or int(self.extra_config.get("sync_load_budget_bytes", 0)) > 0:
                 from .gds_worker import PriorityGDSWorker
 
                 gds = PriorityGDSWorker(

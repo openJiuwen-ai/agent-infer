@@ -5,7 +5,6 @@
 
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,17 +13,23 @@ import pytest
 pytest.importorskip("vllm", minversion="0.35.0")
 
 from agentinfer.agentcache.saria.gds_worker import PriorityGDSWorker, WriteGate
+from tests.agentcache.test_saria import stub_gds_probe
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
 
 @pytest.fixture
-def worker():
-    gds = object.__new__(PriorityGDSWorker)
-    gds._pool = ThreadPoolExecutor(1)
-    gds._writers = ThreadPoolExecutor(3)
-    gds.gate = WriteGate(3, 1)
+def worker(monkeypatch):
+    stub_gds_probe(monkeypatch)
+    gds = PriorityGDSWorker(
+        file_mapper=SimpleNamespace(get_file_name=str),
+        blocks_per_file=1,
+        device=None,
+        kv_caches=None,
+        root_dir="",
+        extra_config={"gds_max_io_threads": 1, "gds_scheduler": {"write_threads": 3, "writes_during_reads": 1}},
+    )
     gds.profile = []
     gds.read_block = gds.write_block = lambda *_: None
     yield gds
@@ -67,6 +72,39 @@ def test_reads_bypass_saturated_writers(worker):
         release.set()
     for f in writes:
         f.result(3)
+
+
+def test_writer_hands_off_credit_while_read_is_still_pending(worker, monkeypatch):
+    read_release = threading.Event()
+    writing = threading.Event()
+    waiting = threading.Event()
+    first_release = threading.Event()
+    condition = worker.gate.condition
+    wait = condition.wait
+
+    def signal_wait(*args, **kwargs):
+        waiting.set()
+        return wait(*args, **kwargs)
+
+    def write(*_):
+        writing.set()
+        assert first_release.wait(10)
+
+    monkeypatch.setattr(condition, "wait", signal_wait)
+    worker.write_block = write
+    try:
+        (read,) = dispatch(worker, False, ready=lambda: read_release.wait(10))
+        (first,) = dispatch(worker, True)
+        assert writing.wait(3)
+        (second,) = dispatch(worker, True)
+        assert waiting.wait(3) and not second.done()
+        first_release.set()
+        first.result(3)
+        second.result(3)
+        assert not read.done()
+    finally:
+        first_release.set()
+        read_release.set()
 
 
 def test_pending_read_throttles_without_starvation_and_restores_writers(worker):
@@ -116,6 +154,7 @@ def test_io_failure_releases_credit(worker, store, cuda):
         f.result(3)
     worker.shutdown_dispatch()
     assert worker.gate.active == worker.gate.reads == 0
+    assert worker.gate.idle.is_set()
 
 
 def test_partial_submit_failure_keeps_prior_fence(worker, monkeypatch):
@@ -134,6 +173,7 @@ def test_partial_submit_failure_keeps_prior_fence(worker, monkeypatch):
         with pytest.raises(RuntimeError, match="rejected"):
             b.result(3)
         assert not a.done() and worker.gate.reads == 1
+        assert not worker.gate.idle.is_set()
     finally:
         release.set()
     worker.shutdown_dispatch()
@@ -151,3 +191,4 @@ def test_cancelled_queued_read_does_not_hold_gate(worker):
     a.result(3)
     worker.shutdown_dispatch()
     assert not worker.gate.reads
+    assert worker.gate.idle.is_set()

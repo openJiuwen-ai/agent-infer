@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -20,7 +19,7 @@ from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
 from vllm.v1.kv_offload.fs.worker import ThreadPoolFSWorker
 
 from .dram_writer import DramPages
-from .gds_worker import PriorityGDSWorker
+from .gds_worker import PriorityGDSWorker, ReadTracker, WriteGate
 from .saria_vllm import Plan, Policy, trace
 
 log = logging.getLogger(__name__)
@@ -72,7 +71,7 @@ class SariaWorker(OffloadingWorker):
         write_from_dram: bool = False,
     ):
         self.cpu, self.gds, self.policy, self.device = cpu, gds, policy, device
-        if write_from_dram and not isinstance(gds, PriorityGDSWorker):
+        if write_from_dram and not (isinstance(gds, PriorityGDSWorker) and isinstance(gds.gate, WriteGate)):
             raise ValueError("DRAM writes require the split GDS worker")
         self.pages = DramPages(cpu._store_handler) if write_from_dram else None
         self.jobs: dict[int, Join] = {}
@@ -91,31 +90,16 @@ class SariaWorker(OffloadingWorker):
             write_from_dram=write_from_dram,
         )
         # Each native handler has a single owner. The main thread owns stores
-        # and GDS dispatch. A separate thread paces H2D without blocking vLLM.
+        # and GDS dispatch. Sync H2D uses vLLM's independent handler and stream
+        # so it cannot queue behind the regular handler's pacing sleeps.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="saria-h2d")
-        self.no_reads = threading.Event()
-        self.no_reads.set()
-        self.lock = threading.Lock()
-        self.inflight = 0
+        self.urgent_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="saria-h2d-sync")
+        self.reads = gds.gate if isinstance(gds, PriorityGDSWorker) else ReadTracker()
 
-    def _track_reads(self, job_id: int) -> None:
-        # Native GDS backend returns one concurrent.futures.Future per file.
-        futures = self.gds._transfers[job_id].completions
-        if futures:
-            with self.lock:
-                self.inflight += len(futures)
-                self.no_reads.clear()
-            for f in futures:
-                f.add_done_callback(self._read_done)
-
-    def _read_done(self, future: Future) -> None:
-        with self.lock:
-            self.inflight -= 1
-            if not self.inflight:
-                self.no_reads.set()
-
-    def _copy_host(self, job_id: int, plan: Plan, ptrs: DevicePointers, ready: torch.cuda.Event) -> TransferResult:
-        handler = self.cpu._load_handler
+    def _copy_host(
+        self, job_id: int, plan: Plan, ptrs: DevicePointers, ready: torch.cuda.Event, expedited: bool
+    ) -> TransferResult:
+        handler = self.cpu._expedited_load_handler if expedited else self.cpu._load_handler
         policy = self.policy
         start = time.monotonic()
         total = paced = batches = 0
@@ -127,7 +111,7 @@ class SariaWorker(OffloadingWorker):
             torch.cuda.current_stream().wait_event(ready)
             i = 0
             while i < len(plan.slots):
-                limit = policy.pace and not self.no_reads.is_set()
+                limit = not expedited and policy.pace and not self.reads.idle.is_set()
                 end = min(len(plan.slots), i + policy.batch_blocks) if limit else len(plan.slots)
                 batch = select(ptrs, plan.host_indices[i:end])
                 spec = CPULoadStoreSpec(plan.slots[i:end])
@@ -146,7 +130,7 @@ class SariaWorker(OffloadingWorker):
                     # Credits are shared across all requests in this rank's queue.
                     delay = t0 + nbytes / policy.paced_bytes_per_s - time.monotonic()
                     if delay > 0:
-                        self.no_reads.wait(delay)
+                        self.reads.idle.wait(delay)
                 i = end
         elapsed = time.monotonic() - start
         trace(
@@ -161,7 +145,7 @@ class SariaWorker(OffloadingWorker):
         )
         return TransferResult(job_id, True, total, elapsed)
 
-    def _begin(self, job_id: int, plan: Plan, ptrs: DevicePointers, load: bool) -> bool:
+    def _begin(self, job_id: int, plan: Plan, ptrs: DevicePointers, load: bool, *, expedited: bool = False) -> bool:
         channels = set()
         if plan.slots:
             channels.add("host")
@@ -185,9 +169,13 @@ class SariaWorker(OffloadingWorker):
                 # Submission has a single owner. Pool threads retain only their own row.
                 self.gds.profile = self.jobs[job_id].io_rows = []
             if load:
-                accepted = self.gds.submit_load(job_id, spec, disk)
-                if accepted:
-                    self._track_reads(job_id)
+                accepted = self.gds.submit_load(job_id, spec, disk, expedited=expedited)
+                if accepted and not isinstance(self.gds, PriorityGDSWorker):
+                    # Only the native shared pool needs external tracking.
+                    futures = self.gds._transfers[job_id].completions
+                    self.reads.add_reads(len(futures))
+                    for future in futures:
+                        future.add_done_callback(self.reads.read_done)
             else:
                 accepted = self.gds.submit_store(job_id, disk, spec)
             if self.profile_io:
@@ -198,8 +186,9 @@ class SariaWorker(OffloadingWorker):
             if load:
                 ready = torch.cuda.Event()
                 ready.record()
-                trace("host_submit", req=plan.req, job=job_id, device=str(self.device))
-                self.loads[job_id] = self.pool.submit(self._copy_host, job_id, plan, ptrs, ready)
+                trace("host_submit", req=plan.req, job=job_id, device=str(self.device), expedited=expedited)
+                pool = self.urgent_pool if expedited else self.pool
+                self.loads[job_id] = pool.submit(self._copy_host, job_id, plan, ptrs, ready, expedited)
             else:
                 host = select(ptrs, plan.host_indices)
                 if not self.cpu.submit_store(job_id, host, CPULoadStoreSpec(plan.slots)):
@@ -207,7 +196,7 @@ class SariaWorker(OffloadingWorker):
         return True
 
     def submit_load(self, job_id: int, src_spec: Plan, device_ptrs: DevicePointers, expedited: bool = False) -> bool:
-        return self._begin(job_id, src_spec, device_ptrs, True)
+        return self._begin(job_id, src_spec, device_ptrs, True, expedited=expedited)
 
     def submit_store(self, job_id: int, device_ptrs: DevicePointers, dst_spec: Plan) -> bool:
         return self._begin(job_id, dst_spec, device_ptrs, False)
@@ -286,6 +275,7 @@ class SariaWorker(OffloadingWorker):
 
     def shutdown(self) -> None:
         self.pool.shutdown(wait=True)
+        self.urgent_pool.shutdown(wait=True)
         try:
             # A copy may complete here and enqueue the final SSD write.
             while self.jobs:

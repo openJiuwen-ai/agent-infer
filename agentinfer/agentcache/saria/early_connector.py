@@ -10,8 +10,6 @@ from dataclasses import dataclass, field
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import OffloadingWorkerMetadata
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading_connector import OffloadingConnector
 
-from .saria_worker import SariaWorker
-
 
 @dataclass
 class CopyMetadata(OffloadingWorkerMetadata):
@@ -36,6 +34,8 @@ class EarlyDramConnector(OffloadingConnector):
         self._copy_masks: dict[int, int] = {}
 
     def register_kv_caches(self, kv_caches):
+        from .saria_worker import SariaWorker
+
         super().register_kv_caches(kv_caches)
         worker = self.connector_worker.worker
         if not isinstance(worker, SariaWorker) or worker.pages is None:

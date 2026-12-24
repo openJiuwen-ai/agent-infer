@@ -52,7 +52,7 @@ def test_slot_pinned_until_last_reader_and_writer(read_first, success):
         assert mgr.get_load_source(b"a", ctx) == HOST
         assert mgr.prepare_load([b"a"], ctx).slots == [0]
     assert not mgr.disk and b"a" in mgr.writing
-    assert mgr._allocate(b"other", False, []) is None
+    assert mgr._allocate(b"other", []) is None
     mgr.complete_load([b"a"], readers[0])
     if read_first:
         mgr.complete_load([b"a"], readers[1])
@@ -62,10 +62,10 @@ def test_slot_pinned_until_last_reader_and_writer(read_first, success):
     assert not mgr.writing
     assert mgr.get_load_source(b"a", readers[0]) == HOST
     if not read_first:
-        assert mgr._allocate(b"other", False, []) is None
+        assert mgr._allocate(b"other", []) is None
         mgr.complete_load([b"a"], readers[1])
     assert list(mgr.idle) == [b"a"]
-    assert mgr._allocate(b"other", False, []) == 0
+    assert mgr._allocate(b"other", []) == 0
 
 
 def connector(mgr, ctx):
