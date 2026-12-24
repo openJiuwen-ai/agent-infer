@@ -20,6 +20,8 @@ from .ci_output import iter_artifact_files
 QUEUE_ENV = "AGENTINFER_CI_ARTIFACT_QUEUE"
 POLL_SECONDS = 0.2
 UPLOAD_TIMEOUT = 60
+# The final sweep includes shared logs and has no later opportunity to retry.
+FINAL_UPLOAD_TIMEOUT = 180
 MAX_UPLOAD_ARG_BYTES = 64 * 1024
 
 
@@ -73,23 +75,24 @@ def _upload(
         if "\n" not in relative and sent.get(relative) != fingerprint:
             files[relative] = fingerprint
 
+    timeout = FINAL_UPLOAD_TIMEOUT if scopes is None else UPLOAD_TIMEOUT
     batch: list[str] = []
     batch_bytes = 0
     for relative in sorted(files):
         path_bytes = len(os.fsencode(relative)) + 1
         if batch and batch_bytes + path_bytes > MAX_UPLOAD_ARG_BYTES:
-            _upload_batch(workspace, batch)
+            _upload_batch(workspace, batch, timeout=timeout)
             sent.update((path, files[path]) for path in batch)
             batch = []
             batch_bytes = 0
         batch.append(relative)
         batch_bytes += path_bytes
     if batch:
-        _upload_batch(workspace, batch)
+        _upload_batch(workspace, batch, timeout=timeout)
         sent.update((path, files[path]) for path in batch)
 
 
-def _upload_batch(workspace: Path, batch: list[str]) -> None:
+def _upload_batch(workspace: Path, batch: list[str], *, timeout: int) -> None:
     subprocess.run(
         [
             "buildkite-agent",
@@ -103,7 +106,7 @@ def _upload_batch(workspace: Path, batch: list[str]) -> None:
         ],
         cwd=workspace,
         check=True,
-        timeout=UPLOAD_TIMEOUT,
+        timeout=timeout,
     )
 
 

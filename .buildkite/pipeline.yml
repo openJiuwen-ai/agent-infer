@@ -71,6 +71,8 @@ steps:
   # GPU image until the Ready and Nightly GPU consumers finish.
   - label: ":broom: Cleanup GPU image"
     key: cleanup-gpu-image
+    checkout:
+      skip: true
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     depends_on:
       - ci-image

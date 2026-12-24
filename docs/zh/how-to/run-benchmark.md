@@ -54,6 +54,16 @@ HTTP 408、HTTP 5xx 和其他网络失败等待 5 秒；普通 HTTP 403、鉴权
 
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
 
+再次准备同一目录时会复用完整的 SWE-bench Verified 数据。准备过程通过文件锁串行写入，
+先发布题目索引和选题列表，最后发布 manifest，因此中断后可以重试。源码缓存按题目指定的
+`base_commit` 复用，每次运行从该提交导出独立工作区供 Agent 修改。源码缓存写入会加锁，
+并为缓存提交保留 Git 引用。
+
+CI accuracy 服务把数据目录持久化到 Docker 宿主机的
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`。
+运行 Compose 前设置这个变量可以选择其他位置。后续构建复用同一宿主机上的题目数据和源码提交，
+每次运行仍生成新的工作区和评分结果。
+
 ## 运行 Terminal-Bench 4.1.0
 
 使用 Linux 宿主机，准备 Docker Compose、本机可达的 Docker 网桥和安装在 Python 3.12 环境中的
