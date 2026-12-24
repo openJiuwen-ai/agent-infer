@@ -62,7 +62,7 @@ BenchKit 将每次运行写入一个全新的结果目录。原始请求事实�
 | 文件 | 内容 |
 | --- | --- |
 | `result.json` | Agent 结果、终止原因、拓扑和补丁状态。 |
-| `model.patch` | Agent 生成的补丁。导出成功且工作区没有改动时，ZCode 写入零字节文件，评分器据此记录 `empty_patch`。DSH 可省略此文件并在 `dsh-run-status.json` 中记录 `no_changes`。 |
+| `model.patch` | Claude、ZCode 和 JiuwenSwarm 在导出成功后都会写入此文件。工作区无改动时，文件为零字节（`has_patch=false`、`patch_bytes=0`），SWE-bench 评分器将此类已完成任务记为 `empty_patch`。DSH 可省略此文件并在 `dsh-run-status.json` 中记录 `patch=no_changes`。 |
 | `transcript.jsonl` | 标准化的 Agent 对话事件。 |
 | `claude-settings.json` | 本次任务使用的非敏感 Claude Code 设置。 |
 | `claude-launch-command.txt` | 已脱敏的启动命令。 |

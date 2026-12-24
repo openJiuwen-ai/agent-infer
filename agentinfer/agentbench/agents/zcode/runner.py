@@ -18,6 +18,7 @@ from ..contracts import (
     AgentRunResult,
     TerminationReason,
 )
+from ..patch import write_patch_artifact
 from .bridge import ZCodeBridge
 from .instance import bootstrap
 from .profiles import explore_name, get_profile
@@ -125,9 +126,7 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     owner = WorkspaceProcessOwner(time.monotonic() + request.cleanup_timeout_seconds)
     try:
         patch = await asyncio.to_thread(export_patch, request.workspace, owner)
-        # The evaluator distinguishes an empty patch from a missing artifact.
-        result.patch_bytes = (request.artifact_dir / "model.patch").write_bytes(patch.encode("utf-8"))
-        result.has_patch = bool(patch)
+        await write_patch_artifact(request.artifact_dir, patch, result)
     except Exception:
         (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
         if result.outcome is AgentRunOutcome.COMPLETED:

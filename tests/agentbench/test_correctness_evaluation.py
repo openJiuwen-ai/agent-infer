@@ -249,11 +249,13 @@ def test_inconsistent_source_rejected(source, change):
         prepare_inputs(source)
 
 
-@pytest.mark.parametrize("fault", ["missing", "invalid_utf8"])
+@pytest.mark.parametrize("fault", ["missing", "size_mismatch", "invalid_utf8"])
 def test_invalid_patch_is_error_and_does_not_shrink_total(source, fake_harness, fault):
     task = source / "tasks/astropy__astropy-0"
     if fault == "missing":
         (task / "model.patch").unlink()
+    elif fault == "size_mismatch":
+        update(task / "result.json", lambda d: d.update(patch_bytes=d["patch_bytes"] + 1))
     else:
         (task / "model.patch").write_bytes(b"\xff")
         update(task / "result.json", lambda d: d.update(patch_bytes=1))
