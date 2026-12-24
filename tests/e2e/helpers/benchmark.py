@@ -142,11 +142,14 @@ def dataset_marker_paths(output_dir: Path, dataset: str = "swebench") -> tuple[P
     """Return local files that must exist after a BenchKit prepare command.
 
     Terminal-Bench exports a full selection list and a versioned task index.
-    The Git-based suites use ``task-lists/default.txt``.
+    SWE-bench also requires a full task index and manifest. Other Git-based
+    suites use ``task-lists/default.txt`` without requiring a manifest.
     """
 
     if dataset == "terminalbench":
         return (output_dir / "task-lists" / "all.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
+    if dataset == "swebench":
+        return (output_dir / "task-lists" / "default.txt", output_dir / "instances.jsonl", output_dir / "manifest.json")
     return (output_dir / "task-lists" / "default.txt",)
 
 
@@ -171,7 +174,11 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
     output_dir = config.dataset_output_dir.resolve()
     if dataset_is_ready(output_dir, config.prepare_dataset):
         return output_dir
-    if config.prepare_dataset != "terminalbench" and output_dir.exists() and any(output_dir.iterdir()):
+    if (
+        config.prepare_dataset not in {"terminalbench", "swebench"}
+        and output_dir.exists()
+        and any(output_dir.iterdir())
+    ):
         raise RuntimeError(
             f"dataset directory exists but is incomplete: {output_dir}; "
             "remove it or run prepare manually:\n"

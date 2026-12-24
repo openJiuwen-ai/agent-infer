@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -76,7 +77,8 @@ def test_ensure_repo_cache_initializes_and_fetches_missing_cache(
 
     def fake_run(args, **kwargs):  # noqa: ANN001, ANN003
         calls.append(list(args))
-        return subprocess.CompletedProcess(args=args, returncode=0, stdout=b"", stderr=b"")
+        returncode = int(args[:2] == ["cat-file", "-e"])
+        return subprocess.CompletedProcess(args=args, returncode=returncode, stdout=b"", stderr=b"")
 
     monkeypatch.setattr("agentinfer.agentbench.benchkit.workspace._run_git", fake_run)
     task = Task(instance_id="task-a", repo="owner/repo", base_commit="abc123", problem_statement="p")
@@ -85,8 +87,8 @@ def test_ensure_repo_cache_initializes_and_fetches_missing_cache(
 
     assert cache == tmp_path / "repo-cache" / "owner__repo"
     assert ["init"] in calls
-    assert ["remote", "add", "origin", "https://github.com/owner/repo.git"] in calls
-    assert [args[-2:] for args in calls if "fetch" in args] == [["https://github.com/owner/repo.git", "abc123"]]
+    assert any(args[-2:] == ["https://github.com/owner/repo.git", "abc123"] for args in calls)
+    assert ["update-ref", "refs/agentinfer/base/abc123", "abc123"] in calls
 
 
 def test_ensure_repo_cache_fetches_commit_missing_from_existing_cache(
@@ -96,6 +98,7 @@ def test_ensure_repo_cache_fetches_commit_missing_from_existing_cache(
     cache = tmp_path / "repo-cache" / "owner__repo"
     cache.mkdir(parents=True)
     (cache / ".git").mkdir()
+    (cache / ".git" / "HEAD").touch()
     calls: list[list[str]] = []
 
     def fake_run(args, **kwargs):  # noqa: ANN001, ANN003
@@ -107,7 +110,7 @@ def test_ensure_repo_cache_fetches_commit_missing_from_existing_cache(
     task = Task(instance_id="task-a", repo="owner/repo", base_commit="abc123", problem_statement="p")
 
     assert ensure_repo_cache(task, tmp_path / "repo-cache") == cache
-    assert [args[-2:] for args in calls if "fetch" in args] == [["https://github.com/owner/repo.git", "abc123"]]
+    assert sum("fetch" in args for args in calls) == 1
 
 
 @pytest.fixture
@@ -157,12 +160,11 @@ def test_repo_cache_retries_network_failures_for_all_callers(repo_cache_fetch, m
             return setup.fetch(args, **kwargs)
 
     monkeypatch.setattr(setup.module, "_run_git", git)
-    monkeypatch.setattr(setup.module, "_commit_available", lambda *_: not existing)
     owner = WorkspaceProcessOwner(150.0) if owned else None
     assert ensure_repo_cache(setup.task, setup.root, owner) == setup.cache
     assert setup.fetch.call_count == 3 and sum(setup.sleeps) == 10
     assert all(call.kwargs["owner"] is owner for call in setup.fetch.call_args_list)
-    assert commands.count(["init"]) == int(not existing)
+    assert commands.count(["init"]) == 1
     assert "attempt 2/4" in caplog.text
     assert all(call.kwargs["timeout"] == 60 for call in setup.fetch.call_args_list)
     assert [call.args[0][-2] for call in setup.fetch.call_args_list] == [
@@ -303,6 +305,48 @@ def test_repo_cache_uses_only_two_direct_attempts_without_a_mirror(repo_cache_fe
     for call in setup.fetch.call_args_list:
         assert "http.version=HTTP/1.1" in call.args[0]
         assert "url.https://github.com/owner/repo.git.insteadOf=https://github.com/owner/repo.git" in call.args[0]
+
+
+def test_shared_repo_cache_is_reused_and_task_workspaces_stay_independent(tmp_path, monkeypatch):
+    from agentinfer.agentbench.benchkit import workspace
+
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init"], cwd=source, check=True, capture_output=True)
+    (source / "answer.txt").write_text("original\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=source, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "base"],
+        cwd=source,
+        check=True,
+        capture_output=True,
+    )
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    task = Task("task-a", "owner/repo", commit, "fix it")
+    cache = source / "cache"
+    fetched = []
+
+    def local_fetch(task, target, owner):
+        fetched.append(task.base_commit)
+        subprocess.run(["git", "fetch", str(source), task.base_commit], cwd=target, check=True, capture_output=True)
+
+    monkeypatch.setattr(workspace, "_fetch_repo_cache", local_fetch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paths = list(pool.map(lambda _: ensure_repo_cache(task, cache), range(2)))
+    assert paths[0] == paths[1] and fetched == [commit]
+    assert (
+        subprocess.check_output(
+            ["git", "rev-parse", f"refs/agentinfer/base/{commit}"],
+            cwd=paths[0],
+            text=True,
+        ).strip()
+        == commit
+    )
+    first = prepare_workspace(task, cache, tmp_path / "first")
+    (first / "answer.txt").write_text("changed by agent\n", encoding="utf-8")
+    second = prepare_workspace(task, cache, tmp_path / "second")
+    assert (second / "answer.txt").read_text(encoding="utf-8") == "original\n"
+    assert workspace_has_changes(first) and not workspace_has_changes(second)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
