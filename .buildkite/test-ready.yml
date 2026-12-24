@@ -4,10 +4,9 @@
 # Quoted ! entries exclude paths from an individual job's PR filter.
 
 steps:
-  # The GPU uploader adds the shared image build and cleanup.
+  # pipeline.yml builds and cleans up the shared GPU image.
   # GPU smoke for the AgentInfer serve flag. Not the tests/e2e suite.
   - label: "smoke: agentinfer serve"
-    key: serve-smoke
     depends_on: ci-image
     secrets:
       - HF_TOKEN

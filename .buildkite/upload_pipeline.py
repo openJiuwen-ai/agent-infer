@@ -5,9 +5,8 @@
 
 Buildkite does not read hardware.yml. This script is the step that turns
 `mirror_hardwares: l20_1` into agents, plugins, and env.
-With --filter-pr-changes, each job declares its own PR path rules in
+Ready and Nightly jobs declare their PR path rules in
 `source_file_dependencies`. Jobs without that key always run.
-Use --gpu to upload the selected GPU tests and their shared image steps together.
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
-GPU_LANES = {"ready": "test-ready.yml", "nightly-test": "test-nightly.yml"}
+GPU_PIPELINES = ("test-ready.yml", "test-nightly.yml")
 DOC_SUFFIXES = (".md", ".rst")
 
 
@@ -202,7 +201,7 @@ def _gpu_jobs(steps: list):
 
 def _has_unclassified_sources(added: set[str]) -> bool:
     """Check both lanes so a Nightly-only adapter never forces Ready jobs."""
-    for lane in GPU_LANES.values():
+    for lane in GPU_PIPELINES:
         for job in _gpu_jobs(_load(ROOT / lane)["steps"]):
             if "source_file_dependencies" in job:
                 rules = job["source_file_dependencies"]
@@ -211,26 +210,6 @@ def _has_unclassified_sources(added: set[str]) -> bool:
                     return False
     print(f"New source paths without a GPU job: {sorted(added)!r}. Keeping all jobs.", file=sys.stderr)
     return True
-
-
-def gpu_pipeline(hardware_path: Path, env: Mapping[str, str], changed_files: list[str] | None = None) -> dict:
-    """Select both lanes before scheduling the image shared by their consumers."""
-    labels = {label.strip() for label in env.get("BUILDKITE_PULL_REQUEST_LABELS", "").split(",")}
-    if env.get("NIGHTLY") == "1":
-        labels.add("nightly-test")
-    lanes = [lane for label, lane in GPU_LANES.items() if label in labels]
-    if not lanes:
-        raise SystemExit("GPU upload requires the ready or nightly-test label or NIGHTLY=1")
-
-    tests = []
-    for lane in lanes:
-        tests.extend(_prepare_pipeline(ROOT / lane, hardware_path, changed_files)["steps"])
-    if not tests:
-        return {"steps": []}
-
-    build, cleanup = _load(ROOT / "pipeline.yml")["gpu_image_steps"]
-    cleanup["depends_on"].extend(job["key"] for job in _gpu_jobs(tests))
-    return {"steps": [build, *tests, cleanup]}
 
 
 def _dump(pipeline: dict) -> str:
@@ -243,9 +222,7 @@ def render(pipeline_path: Path, hardware_path: Path, *, changed_files: list[str]
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
-    target = parser.add_mutually_exclusive_group()
-    target.add_argument("pipeline", nargs="?", type=Path)
-    target.add_argument("--gpu", action="store_true", help="select GPU lanes and manage the shared image")
+    parser.add_argument("pipeline", nargs="?", type=Path, default=ROOT / "test-ready.yml")
     parser.add_argument(
         "--hardware",
         default=str(ROOT / "hardware.yml"),
@@ -255,20 +232,10 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="print the expanded pipeline instead of uploading",
     )
-    parser.add_argument(
-        "--filter-pr-changes",
-        action="store_true",
-        help="omit opted-in jobs when no PR changes match their source dependencies",
-    )
     args = parser.parse_args(argv)
 
-    changed_files = resolve_changed_files(os.environ) if args.filter_pr_changes else None
-    if args.filter_pr_changes and not changed_files:
-        print("PR path filtering bypassed. Keeping all jobs.", file=sys.stderr)
-    if args.gpu:
-        pipeline = gpu_pipeline(Path(args.hardware), os.environ, changed_files)
-    else:
-        pipeline = _prepare_pipeline(args.pipeline or ROOT / "test-ready.yml", Path(args.hardware), changed_files)
+    changed_files = resolve_changed_files(os.environ) if args.pipeline.name in GPU_PIPELINES else None
+    pipeline = _prepare_pipeline(args.pipeline, Path(args.hardware), changed_files)
     if args.dry_run or not os.environ.get("BUILDKITE_JOB_ID"):
         sys.stdout.write(_dump(pipeline))
         return

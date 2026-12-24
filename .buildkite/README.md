@@ -1,16 +1,15 @@
 # Ready and Nightly job selection
 
 The `ready` and `nightly-test` labels independently select their PR tests.
-One [GPU upload](upload_pipeline.py) on the CPU queue computes the PR diff once
-and selects the GPU jobs for both labels. CPU tests and their image keep their
-existing triggers, including Nightly unit test coverage.
-Scheduled builds and explicit `NIGHTLY=1` runs bypass the diff and run both Nightly accuracy jobs.
+[pipeline.yml](pipeline.yml) keeps separate Ready and Nightly upload steps.
+Each runs [upload_pipeline.py](upload_pipeline.py) for its own YAML file and
+checks the PR diff independently. CPU tests and image steps keep their original
+triggers. Scheduled builds and explicit `NIGHTLY=1` runs bypass the diff and run
+both Nightly accuracy jobs.
 
-The [bootstrap](pipeline.yml) defines the GPU image build and cleanup in `gpu_image_steps`.
-The uploader adds these steps once when at least one GPU job remains.
-Cleanup depends on the image and each selected test, including failed tests.
-A documentation-only PR with just `nightly-test` schedules no GPU work. With `ready`,
-the two single-L20 tests still need the image even if all two-L20 tests are skipped.
+GPU image build and cleanup still run even if a documentation-only PR with
+`nightly-test` selects no tests. Cleanup waits for both uploads and their tests.
+With `ready`, the two single-L20 tests still run.
 
 Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
 declares its own `source_file_dependencies`. List source and test directories so new
@@ -69,12 +68,11 @@ the repository root with `origin` pointing to the target repository. Selection
 messages go to stderr and the rendered YAML goes to stdout.
 
 ```bash
-BUILDKITE_PULL_REQUEST=156 BUILDKITE_PULL_REQUEST_BASE_BRANCH=main \
-  BUILDKITE_PULL_REQUEST_LABELS=ready,nightly-test \
-  python .buildkite/upload_pipeline.py --gpu --filter-pr-changes --dry-run
+export BUILDKITE_PULL_REQUEST=156 BUILDKITE_PULL_REQUEST_BASE_BRANCH=main
+python .buildkite/upload_pipeline.py .buildkite/test-ready.yml --dry-run
+python .buildkite/upload_pipeline.py .buildkite/test-nightly.yml --dry-run
 ```
 
-Set `BUILDKITE_PULL_REQUEST_LABELS=nightly-test` to preview Nightly alone.
 An empty preview prints `steps: []` and the real uploader skips the upload.
-Omit `--filter-pr-changes` to preview all jobs without fetching. Run
+Unset `BUILDKITE_PULL_REQUEST` to preview all jobs without fetching. Run
 `python -m pytest -q tests/tools/test_buildkite_pipeline.py` to check the rules locally.

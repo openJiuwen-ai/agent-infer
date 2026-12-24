@@ -2,7 +2,7 @@
 # Buildkite Schedule setup: tests/e2e/acc/README.md (Nightly triggers).
 # The schedule sets NIGHTLY=1; this step YAML does not register a timer.
 # Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
-# The GPU uploader adds the shared image build and cleanup.
+# pipeline.yml builds and cleans up the shared GPU image.
 # A trailing / includes subdirectories. A trailing /* matches only files at that level.
 # Quoted ! entries exclude paths from an individual job's PR filter.
 # Scheduled builds and NIGHTLY=1 run both jobs.
