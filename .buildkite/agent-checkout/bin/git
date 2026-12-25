@@ -79,12 +79,36 @@ def _checkout_git(git: str, args: list[str], repo: str, state: Path, *, allow_pr
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+def _with_pr_base(git: str, args: list[str]) -> list[str]:
+    """Fetch the PR target in the same operation as the agent's PR checkout."""
+    if args[:1] != ["fetch"] or os.environ.get("BUILDKITE_STEP_KEY") not in {
+        "upload-ready-pipeline",
+        "upload-nightly-pipeline",
+    }:
+        return args
+    pr = os.environ.get("BUILDKITE_PULL_REQUEST", "")
+    base = os.environ.get("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "")
+    if (
+        not pr.isdecimal()
+        or int(pr) == 0
+        or not base
+        or os.environ.get("NIGHTLY") == "1"
+        or os.environ.get("BUILDKITE_SOURCE") == "schedule"
+    ):
+        return args
+    ref = f"refs/heads/{base}"
+    if ref in args or subprocess.run([git, "check-ref-format", ref]).returncode:
+        return args
+    return [*args, ref]
+
+
 def main() -> int:
     git = os.environ["AGENTINFER_CHECKOUT_GIT"]
     args = sys.argv[1:]
     state = os.environ.get("AGENTINFER_CHECKOUT_STATE")
     repo = os.environ["AGENTINFER_CHECKOUT_REPO"]
     if state and _uses_checkout_remote(git, args, repo):
+        args = _with_pr_base(git, args)
         allow_proxy = os.environ.get("AGENTINFER_CHECKOUT_PROXY_FALLBACK") != "0"
         return _checkout_git(git, args, repo, Path(state), allow_proxy=allow_proxy)
     os.execv(git, [git, *args])

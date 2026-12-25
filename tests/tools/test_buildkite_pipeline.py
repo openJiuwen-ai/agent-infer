@@ -55,6 +55,7 @@ def leaf_steps(steps):
 
 @pytest.fixture
 def upload(monkeypatch, uploader):
+    monkeypatch.setattr(uploader, "_checkout_base", lambda *args: "a" * 40)
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     monkeypatch.chdir(ROOT)
     monkeypatch.setenv("BUILDKITE_JOB_ID", "test-job")
@@ -77,6 +78,7 @@ def upload(monkeypatch, uploader):
         uploads = []
 
         def git(command, **kwargs):
+            assert command[1] != "fetch"
             git_calls.append(command[1])
             if changed_files is None:
                 raise subprocess.CalledProcessError(1, command)
@@ -405,6 +407,7 @@ def test_non_pr_and_explicit_full_builds_do_not_resolve_a_diff(uploader, monkeyp
 
 @pytest.mark.parametrize("failure_at", range(4))
 def test_diff_resolution_failure_keeps_all_jobs(uploader, monkeypatch, failure_at):
+    monkeypatch.setattr(uploader, "_checkout_base", lambda *args: "a" * 40)
     calls = []
 
     def git(command, **kwargs):
@@ -437,6 +440,7 @@ def test_git_unavailable_or_timeout_keeps_all_jobs(uploader, monkeypatch, error)
     ],
 )
 def test_diff_paths_preserve_special_names_and_empty_diff_keeps_all(uploader, monkeypatch, diff, expected):
+    monkeypatch.setattr(uploader, "_checkout_base", lambda *args: "a" * 40)
     outputs = iter([b"main\n", b"", b"abc123\n", diff])
     monkeypatch.setattr(uploader.subprocess, "check_output", lambda *args, **kwargs: next(outputs))
     assert uploader.resolve_changed_files(PR_ENV) == expected
@@ -481,4 +485,10 @@ def test_real_git_diff_covers_all_pr_commits_and_both_rename_paths(uploader, mon
     commit("advance target")
     git("checkout", "feature")
     monkeypatch.setattr(uploader, "ROOT", tmp_path / ".buildkite")
+    git("fetch", "origin", "refs/heads/main")
+    assert uploader.resolve_changed_files(PR_ENV) is None  # Stale target without the PR head.
+    git("fetch", "origin", "refs/heads/feature")
+    assert uploader.resolve_changed_files(PR_ENV) is None  # No target in this checkout.
+    git("fetch", "origin", "refs/heads/feature", "refs/heads/main")
+    git("remote", "remove", "origin")
     assert set(uploader.resolve_changed_files(PR_ENV)) == {"first.py", "old.py", "moved.py", "deleted.py"}

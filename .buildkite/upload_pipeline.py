@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -51,6 +52,18 @@ def _load(path: Path) -> dict:
     return data
 
 
+def _checkout_base(fetch_head: Path, base: str, head: bytes) -> str | None:
+    """Only trust a target fetched together with this checkout's commit."""
+    entries = [line.split(b"\t", 2) for line in fetch_head.read_bytes().splitlines()]
+    if not any(entry[0] == head for entry in entries):
+        return None
+    prefix = f"branch '{base}' of ".encode()
+    for entry in entries:
+        if len(entry) == 3 and entry[2].startswith(prefix) and re.fullmatch(rb"[0-9a-f]{40}", entry[0]):
+            return entry[0].decode("ascii")
+    return None
+
+
 def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
     """Resolve the full PR diff, keeping all jobs when it cannot be verified."""
     pr = env.get("BUILDKITE_PULL_REQUEST", "false")
@@ -68,10 +81,14 @@ def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
         return subprocess.check_output(["git", *args], cwd=ROOT.parent, stderr=subprocess.PIPE, timeout=60)
 
     try:
-        git("check-ref-format", "--branch", base)
-        # Fetch on every build: a local target ref can be missing or stale.
-        git("fetch", "--no-tags", "origin", f"refs/heads/{base}")
-        ancestor = git("merge-base", "FETCH_HEAD", "HEAD").decode("ascii").strip()
+        fetch_head = git("rev-parse", "--git-path", "FETCH_HEAD").rstrip(b"\n")
+        head = git("rev-parse", "HEAD").strip()
+        target = _checkout_base(ROOT.parent / os.fsdecode(fetch_head), base, head)
+        if not target:
+            print("PR base missing from checkout. Keeping all jobs.", file=sys.stderr)
+            return None
+        ancestor = git("merge-base", target, "HEAD").decode("ascii").strip()
+        print(f"Using checkout base {target[:12]} for PR path filtering.", file=sys.stderr)
         # Treat renames as delete/add so both the old and new paths can match.
         diff = git("diff", "--name-status", "--no-renames", "-z", ancestor, "HEAD", "--")
         if not diff.endswith(b"\0"):

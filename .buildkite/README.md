@@ -58,16 +58,19 @@ additions do not activate this fallback. Edits to existing files use only the jo
 | `tests/e2e/acc/terminalbench/` | JiuwenSwarm Terminal-Bench | None |
 | Only `docs/`, README files or unrelated unit tests | None | None |
 
-The uploader fetches the target branch from `origin` and compares its merge base with
-`HEAD` to cover the whole PR. Deletions and both paths of a rename count. Non-PR
-builds, scheduled builds, `NIGHTLY=1`, empty diffs and Git failures (including a
-missing merge base or a 60-second fetch timeout) keep all jobs eligible.
+The [agent checkout wrapper](agent-checkout/README.md) fetches the target branch
+alongside the PR head for each upload. The uploader checks both commits in
+`FETCH_HEAD` and computes the merge base locally. It never fetches or relies on a
+cached tracking branch. Deletions and both paths of a rename count. Non-PR
+builds, scheduled builds, `NIGHTLY=1`, missing checkout data, empty diffs and
+local Git errors keep all jobs eligible.
 
-To preview selection for a checked-out PR targeting `main`, run the following from
-the repository root with `origin` pointing to the target repository. Selection
-messages go to stderr and the rendered YAML goes to stdout.
+To preview a checked-out PR targeting `main`, fetch both refs from the target
+repository in one operation. Selection messages go to stderr and the rendered
+YAML goes to stdout.
 
 ```bash
+git fetch origin refs/pull/156/head refs/heads/main
 export BUILDKITE_PULL_REQUEST=156 BUILDKITE_PULL_REQUEST_BASE_BRANCH=main
 python .buildkite/upload_pipeline.py .buildkite/test-ready.yml --dry-run
 python .buildkite/upload_pipeline.py .buildkite/test-nightly.yml --dry-run
