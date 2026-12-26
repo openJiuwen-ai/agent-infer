@@ -1,15 +1,8 @@
 # Hardware presets. upload_pipeline.py expands `mirror_hardwares: <name>`
 # into agents / plugins / env, then strips the name before Buildkite sees it.
 #
-# The GPU presets share one compose file. Card count is the queue, not a
-# CUDA_VISIBLE_DEVICES value in the repo:
-#   l20_1: one GPU per agent. Run two agents on this queue, each with its own
-#          CUDA_VISIBLE_DEVICES, so two PRs can take one card each.
-#   l20_2: both GPUs. Use a different queue so it does not run on a 1-GPU agent.
-#          Buildkite will not wait for both 1-GPU agents to go idle; do not
-#          point this queue at the same agents as l20_1.
-#   cpu_small: no GPU reservation. Runs the agentinfer-cpu service.
-#
+# B4 jobs share one queue and serialize across builds. Compose selects
+# the first card for Serve and four cards for the TP4 jobs.
 # Run steps do not build. skip-pull skips the registry pull, and require-prebuild
 # fails the step unless the build step recorded a local image in build meta-data.
 
@@ -20,7 +13,7 @@ mirror_hardwares:
     env: &pytest-env
       PYTEST_ADDOPTS: -o cache_dir=/tmp/pytest-cache
     plugins:
-      - docker-compose#v4.9.0: &gpu-plugin
+      - docker-compose#v4.9.0: &ci-plugin
           config: docker/docker-compose.yml
           cli-version: 2
           run: agentinfer-ci
@@ -34,13 +27,22 @@ mirror_hardwares:
             - HOME=/tmp/ci-home
             - PYTEST_ADDOPTS
 
-  l20_2:
-    agents:
-      queue: L20-2-small
+  b4_1:
+    agents: &b4-agent
+      queue: Ascend-910B4
     env: *pytest-env
     plugins:
       - docker-compose#v4.9.0:
-          <<: *gpu-plugin
+          <<: *ci-plugin
+          run: agentinfer-b4-serve
+
+  b4_4:
+    agents: *b4-agent
+    env: *pytest-env
+    plugins:
+      - docker-compose#v4.9.0:
+          <<: *ci-plugin
+          run: agentinfer-b4
           mount-buildkite-agent: true
           environment:
             - HF_TOKEN

@@ -1,22 +1,23 @@
 {
-  "test_name": "qwen3_coder_fp8_2x1_agentinfer_correctness",
+  "test_name": "qwen3_coder_bf16_2x1_agentinfer_correctness",
   "scenario": "agentinfer",
   "mark": {
-    "hardware": "L20",
-    "num_cards": 2,
+    "hardware": "B4",
+    "num_cards": 4,
     "ci": "nightly"
   },
-  "description": "Qwen3-Coder FP8 on 2x L20, agentinfer: shared serve for four agents with automatic SWE-bench scoring",
+  "description": "Qwen3-Coder BF16 on 4x 910B4, agentinfer: shared serve for four agents with automatic SWE-bench scoring",
   "serve_env": {},
   "server_params": {
-    "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+    "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
     "middleware": [
       "agentinfer.agentcache.core.api_adapter.AgentCacheIdentityMiddleware",
       "agentinfer.agentcache.core.api_adapter.AgentCacheLifecycleMiddleware"
     ],
     "serve_args": {
-      "served-model-name": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
-      "tensor-parallel-size": 2,
+      "served-model-name": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+      "tensor-parallel-size": 4,
+      "dtype": "bfloat16",
       "seed": 1024,
       "enable-prefix-caching": true,
       "enable-auto-tool-choice": true,
@@ -69,7 +70,7 @@
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
       "agent-executable": "claude",
       "agent-profile": "plan-subagent",
       "task-num": 2,
@@ -83,7 +84,7 @@
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
       "agent-executable": "dsh",
       "agent-profile": "plan-subagent",
       "context-window": 65536,
@@ -99,7 +100,7 @@
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
       "agent-executable": "zcode-launcher",
       "agent-profile": "plan-subagent",
       "task-num": 2,
@@ -114,7 +115,7 @@
       "prepare_dataset": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
-      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
+      "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
       "agent-executable": "jiuwenswarm",
       "agent-profile": "code.normal",
       "mark": {

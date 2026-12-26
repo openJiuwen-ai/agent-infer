@@ -2,16 +2,17 @@
 # upload_pipeline.py expands it from hardware.yml.
 
 steps:
-  # pipeline.yml builds the shared GPU image and records both Compose services.
-  # GPU smoke for the AgentInfer serve flag. Not the tests/e2e suite.
+  # The B4 queue shares one Docker daemon and one device pool.
   - label: "smoke: agentinfer serve"
-    depends_on: ci-image
+    depends_on: ci-image-b4
     secrets:
       - HF_TOKEN
     commands:
-      - AGENTINFER_E2E_MODEL=Qwen/Qwen3-0.6B pytest -sv -m "L20 and cards_1 and ready" tests/agentcache/entrypoints/test_serve_flag_e2e.py
+      - AGENTINFER_E2E_MODEL=Qwen/Qwen3-0.6B pytest -sv -m "B4 and cards_1 and ready" tests/agentcache/entrypoints/test_serve_flag_e2e.py
     timeout_in_minutes: 15
-    mirror_hardwares: l20_1
+    mirror_hardwares: b4_1
+    concurrency: 1
+    concurrency_group: agentinfer/ascend-b4
 
   - label: "MORI"
     key: mori-tests
@@ -24,14 +25,16 @@ steps:
     timeout_in_minutes: 10
     mirror_hardwares: l20_1
 
-  # Functional E2E reuses ci-image and reserves two L20s per job.
+  # Functional E2E shares the B4 image with accuracy.
   - group: ":card_index_dividers: e2e function"
-    depends_on: ci-image
+    depends_on: ci-image-b4
     steps:
       # One pytest process shares vLLM across all agent/profile cases.
       - label: "agentbench local smoke"
         key: function-agentbench
-        mirror_hardwares: l20_2
+        concurrency: 1
+        concurrency_group: agentinfer/ascend-b4
+        mirror_hardwares: b4_4
         secrets:
           - HF_TOKEN
         env:
@@ -69,22 +72,22 @@ steps:
               tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py \
               --basetemp=test-results/function/agentbench/native-runtime --timeout=240
           - python3 -m tests.e2e.helpers.ci_artifacts --stage test-results/function/agentbench/native-runtime
-          - pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py --benchmark-run-as-user test-user
+          - pytest -s -v -m "B4 and cards_4 and ready" tests/e2e/function/agentbench/test_smoke_task.py --benchmark-run-as-user test-user
 
   - group: ":card_index_dividers: e2e accuracy"
-    depends_on: ci-image
+    depends_on: ci-image-b4
     steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
-        depends_on: ci-image
+        depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
-        mirror_hardwares: l20_2
+        mirror_hardwares: b4_4
         plugins:
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
               cli-version: 2
-              run: agentinfer-accuracy
+              run: agentinfer-b4-accuracy
               skip-pull: true
               require-prebuild: true
               mount-buildkite-agent: true
@@ -99,7 +102,7 @@ steps:
                 - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
         timeout_in_minutes: 30
         concurrency: 1
-        concurrency_group: agentinfer/nightly-accuracy-l20
+        concurrency_group: agentinfer/ascend-b4
         env:
           AGENTINFER_CI_ARTIFACT_PATHS: |-
             tests/run/acc/jiuwenswarm-*/pytest.log
@@ -115,7 +118,7 @@ steps:
             tests/run/acc/jiuwenswarm-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}
             tests/result/acc/jiuwenswarm-agentinfer-*/correctness.json
           PYTEST_ADDOPTS: >-
-            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and ready"
+            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "B4 and cards_4 and ready"
             --correctness-ci --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         commands:
           - . ./.buildkite/upload-test-artifacts.sh
@@ -123,13 +126,13 @@ steps:
 
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
-        depends_on: ci-image
+        depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
-        mirror_hardwares: l20_2
+        mirror_hardwares: b4_4
         timeout_in_minutes: 30
         concurrency: 1
-        concurrency_group: agentinfer/nightly-accuracy-l20
+        concurrency_group: agentinfer/ascend-b4
         env:
           HARBOR_EXECUTABLE: /opt/agentbench/harbor-venv/bin/harbor
           AGENTBENCH_JIUWENSWARM_RUNTIME: /opt/agentbench/terminalbench-runtime
@@ -145,7 +148,7 @@ steps:
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
               cli-version: 2
-              run: agentinfer-accuracy
+              run: agentinfer-b4-accuracy
               skip-pull: true
               require-prebuild: true
               mount-buildkite-agent: true
@@ -163,6 +166,6 @@ steps:
         commands:
           - . ./.buildkite/upload-test-artifacts.sh
           - >-
-            pytest -v --capture=tee-sys -m "L20 and cards_2 and ready" --correctness-ci
+            pytest -v --capture=tee-sys -m "B4 and cards_4 and ready" --correctness-ci
             tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py
-            --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json
+            --test-config-file tests/e2e/acc/terminalbench/cases/qwen3_coder_bf16_1x1_jiuwenswarm.json

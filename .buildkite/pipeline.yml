@@ -1,5 +1,5 @@
 # Bootstrap. Buildkite runs this file directly.
-# Ready GPU tests use test-ready.yml. Nightly GPU tests use test-nightly.yml.
+# Ready accelerator tests use test-ready.yml. Nightly accelerator tests use test-nightly.yml.
 # The Ready and Nightly triggers each upload the shared CPU pipeline.
 # A Buildkite schedule on main with NIGHTLY=1 selects the Nightly tests.
 # Example schedule: 0 2 * * * Asia/Shanghai. Schedule setup is in tests/e2e/acc/README.md.
@@ -15,23 +15,34 @@ env:
   GITHUB_GIT_BASE_URL: "https://gh-proxy.com/https://github.com/"
 
 steps:
-  # GPU queues share a Docker daemon. Build once for both uploaded pipelines.
   - label: ":docker: Build CI image"
     key: ci-image
-    if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
+    if: build.pull_request.labels includes "ready"
     agents:
       queue: L20-1-small
     commands:
       - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu" || true
+      - COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose -f docker/docker-compose.yml build --pull agentinfer-ci
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-ci-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
+
+  # Build once on the B4 host for both uploaded pipelines.
+  - label: ":docker: Build CI image (B4)"
+    key: ci-image-b4
+    if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
+    agents:
+      queue: Ascend-910B4
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-b4" || true
       - |
         export CI_PREPARE_TERMINALBENCH_RUNTIME=0
         case ",$${BUILDKITE_PULL_REQUEST_LABELS:-}," in
           *,ready,*) export CI_PREPARE_TERMINALBENCH_RUNTIME=1 ;;
         esac
         COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
-          docker compose -f docker/docker-compose.yml build --pull agentinfer-ci
-      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-ci-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
-      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-accuracy-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-gpu"
+          docker compose -f docker/docker-compose.yml build --pull agentinfer-b4
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-b4-serve-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-b4"
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-b4-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-b4"
+      - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-b4-accuracy-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-b4"
 
   # The CPU queue runs on a separate Docker daemon. Share its image across both lanes.
   - label: ":docker: Build CI image (cpu)"
@@ -68,16 +79,31 @@ steps:
       queue: L20-cpu-small
 
   # Upload dependencies include their dynamically uploaded jobs. Keep the shared
-  # GPU image until the Ready and Nightly GPU consumers finish.
-  - label: ":broom: Cleanup GPU image"
-    key: cleanup-gpu-image
+  # B4 image until the Ready and Nightly consumers finish.
+  - label: ":broom: Cleanup B4 image"
+    key: cleanup-b4-image
     checkout:
       skip: true
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     depends_on:
-      - ci-image
+      - ci-image-b4
       - upload-ready-pipeline
       - upload-nightly-pipeline
+    allow_dependency_failure: true
+    agents:
+      queue: Ascend-910B4
+    timeout_in_minutes: 5
+    commands:
+      - docker rmi -f "agentinfer-ci:$$BUILDKITE_BUILD_ID-b4" || true
+
+  - label: ":broom: Cleanup GPU image"
+    key: cleanup-gpu-image
+    checkout:
+      skip: true
+    if: build.pull_request.labels includes "ready"
+    depends_on:
+      - ci-image
+      - upload-ready-pipeline
     allow_dependency_failure: true
     agents:
       queue: L20-1-small

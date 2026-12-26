@@ -29,8 +29,8 @@ Unit tests for the `vllm serve MODEL --agentinfer` takeover in
 
 ### `tests/agentcache/entrypoints/test_serve_flag_e2e.py`
 
-GPU e2e tests for `vllm serve MODEL --agentinfer` through the installed
-`vllm` entrypoint (requires a vLLM environment; marked `L20`, `cards_1`, and `ready`).
+NPU e2e tests for `vllm serve MODEL --agentinfer` through the installed
+`vllm` entrypoint (requires a vLLM environment; marked `B4`, `cards_1`, and `ready`).
 
 | Test | What it verifies |
 | ---- | ---------------- |
@@ -91,8 +91,8 @@ Each dimension accepts at most one value:
 
 | Dimension | Values |
 | --- | --- |
-| Model | `cpu`, `L20`, `A3` |
-| Card count | `cards_1`, `cards_2`, `cards_16` |
+| Model | `cpu`, `L20`, `B4`, `A3` |
+| Card count | `cards_1`, `cards_2`, `cards_4`, `cards_16` |
 | CI lane | `ready`, `nightly` (reserved) |
 
 Card counts describe the number of accelerators, not device indices. CPU tests
@@ -169,14 +169,14 @@ metadata, not an extra pytest marker. No CUDA/NPU platform field is needed.
 
 ```bash
 pytest -q -m "cpu and ready" tests
-pytest -sv -m "L20 and cards_1 and ready" tests/agentcache/entrypoints/test_serve_flag_e2e.py
+pytest -sv -m "B4 and cards_1 and ready" tests/agentcache/entrypoints/test_serve_flag_e2e.py
 pytest --collect-only -q -m "A3 and cards_16" tests/e2e/function/tracereplay/
 pytest --collect-only -q -m "A3 and cards_16" tests/e2e/perf/run_benchmark.py
 ```
 
 The 12 replay and nine perf cases use `ci="local"`.
-The two DSH cases from PR #75 declare `L20`, `cards_2`, and `ready`; their
-GPU CI step selects `L20 and cards_2 and ready` from `tests/e2e/function/`. No nightly pipeline is introduced.
+AgentBench cases declare `B4`, `cards_4`, and `ready`; their
+B4 CI step selects `B4 and cards_4 and ready` from `tests/e2e/function/`.
 `inferrsi/tests/` remains outside this marker policy. A single-case override
 must name an existing JSON in a suite's cases tree and match a collected suite;
 invalid overrides fail instead of silently skipping an empty parameter set.
@@ -229,7 +229,7 @@ one flat `mark` object with `hardware`, `ci`, and `num_cards` for accelerators.
 The earlier nested `res` / `num_cards` schema is not supported.
 
 For example, select ready functional cases with
-`pytest -sv -m "L20 and cards_2 and ready" tests/e2e/function`.
+`pytest -sv -m "B4 and cards_4 and ready" tests/e2e/function`.
 Classification does not replace pytest mechanisms such as `timeout`, `skipif`,
 or `parametrize`. The optional manual mypy check is a separate developer tool;
 it is not part of marker validation or the default commit workflow.

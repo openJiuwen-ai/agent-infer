@@ -7,7 +7,7 @@ Run on Linux with AgentInfer, vLLM, the selected agent CLI, Verified/test data, 
 and `swebench==4.1.0` in the evaluation Python environment. Use a non-root benchmark account for `plan-subagent`.
 See the [benchmark guide](../../../docs/en/how-to/run-benchmark.md).
 
-The baseline and AgentInfer JSON examples use `Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8` on two L20 GPUs (TP=2),
+The baseline and AgentInfer JSON examples use `Qwen/Qwen3-Coder-30B-A3B-Instruct` in BF16 on four 910B4 NPUs (TP=4),
 a 65,536-token server context, and two tasks per agent with one concurrent agent. Agent executables are
 resolved from `PATH`; CI must install each selected CLI and expose it on the benchmark user's `PATH`.
 Adjust model paths, benchmark user, and hardware parameters for your host. Add `"evaluation-config":
@@ -17,19 +17,19 @@ Adjust model paths, benchmark user, and hardware parameters for your host. Add `
 
 ```bash
 python -m pytest -s -v tests/e2e/acc/test_correctness.py::test_run_with_correctness \
-  --test-config-file tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json \
+  --test-config-file tests/e2e/acc/cases/qwen3_coder_bf16_2x1_baseline_correctness.json \
   --benchmark-run-as-user test-user
 ```
 
-Use `qwen3_coder_fp8_2x1_agentinfer_correctness.json` for AgentInfer. Supports `--task-num`, `--max-concurrency`, and
+Use `qwen3_coder_bf16_2x1_agentinfer_correctness.json` for AgentInfer. Supports `--task-num`, `--max-concurrency`, and
 `--benchmark-run-as-user` overrides. No case hardcodes a benchmark username.
 When pytest runs as root, Claude `plan-subagent` requires `--benchmark-run-as-user USER`
 with an existing non-root account that can access Docker. When running as that account directly, omit the option.
 
 ## Grouped agent cases
 
-`cases/` contains two files, `qwen3_coder_fp8_2x1_baseline_correctness.json` and
-`qwen3_coder_fp8_2x1_agentinfer_correctness.json`. Each defines one `server_params` object and a `benchmark_params`
+`cases/` contains two files, `qwen3_coder_bf16_2x1_baseline_correctness.json` and
+`qwen3_coder_bf16_2x1_agentinfer_correctness.json`. Each defines one `server_params` object and a `benchmark_params`
 array for Claude Code, DSH, ZCode, and JiuwenSwarm. Pytest expands the array into four independent tests and
 reuses the same server across them. The server stops before switching files; running the full matrix in one
 pytest process starts serve twice. A failed agent test does not prevent later tests from running, unless pytest's
@@ -74,7 +74,7 @@ For example, run DSH with automatic scoring:
 
 ```bash
 python -m pytest -s -v tests/e2e/acc/test_correctness.py::test_run_with_correctness \
-  --test-config-file tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json \
+  --test-config-file tests/e2e/acc/cases/qwen3_coder_bf16_2x1_agentinfer_correctness.json \
   -k dsh --benchmark-run-as-user test-user
 ```
 
@@ -83,7 +83,7 @@ Compare baseline and AgentInfer results from the same agent and profile.
 ## Ready CI
 
 The `ready` pipeline runs only JiuwenSwarm's AgentInfer accuracy case with two tasks.
-Its `agentinfer-accuracy` Compose service reuses the ready functional image and the common `ci` target.
+Its `agentinfer-b4-accuracy` Compose service reuses the ready functional image and the common `ci` target.
 The image contains all four agent CLIs and an isolated SWE-bench scoring environment at
 `/opt/agentbench/swebench-venv`, configured through `/opt/agentbench/evaluation.yaml`.
 Functional and accuracy jobs use the same agent versions, including Claude Code `2.1.323` and
@@ -92,9 +92,8 @@ The preflight initializes a temporary Jiuwen home and verifies the model client 
 All Python installs use the `PIP_INDEX_URL` build argument, defaulting to Huawei Cloud's PyPI mirror.
 Ready and nightly builds forward the agent's `PIP_INDEX_URL` environment variable when it is set.
 Pytest and Jiuwen run as root; the `code.normal` profile does not require `--benchmark-run-as-user`.
-Accuracy services use `runc` with direct GPU device mappings and read-only driver-library mounts to avoid
-NVIDIA runtime `/proc` submounts. `AGENTINFER_CI_NVIDIA_LIB_DIR` selects the host library directory and defaults
-to `/usr/lib/x86_64-linux-gnu`; the entrypoint adds the mounted libraries to the CUDA driver search paths.
+The Ascend Docker runtime exposes devices 0,1,2,3 on the B4 host. See the
+[B4 agent setup](../../../.buildkite/b4.md) for image and scoring prerequisites.
 The accuracy image resolves the Python interpreter symlink so it remains accessible in Jiuwen's sandbox.
 Accuracy services set `systempaths=unconfined` so bubblewrap can mount a separate `/proc`.
 This relaxes Docker's protection of system paths, including kernel interfaces; use these services on trusted CI agents.
@@ -103,7 +102,7 @@ Inside that container, the job runs:
 
 ```bash
 pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwenswarm \
-  -m "L20 and cards_2 and ready" \
+  -m "B4 and cards_4 and ready" \
   --correctness-ci --correctness-evaluation-config /opt/agentbench/evaluation.yaml
 ```
 
@@ -146,11 +145,11 @@ also includes short excerpts from the latest vLLM, proxy and worker or scoring l
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
 both pipelines run in the same build; execution order follows their dependencies and agent availability.
-The bootstrap builds `agentinfer-ci:<build-id>-gpu` once and records the same image for the functional
-`agentinfer-ci` and scoring `agentinfer-accuracy` Compose services. Both lanes depend on that build;
+The bootstrap builds `agentinfer-ci:<build-id>-b4` once and records the same image for the functional
+`agentinfer-b4` and scoring `agentinfer-b4-accuracy` Compose services. Both lanes depend on that build;
 scheduled nightly builds use the same entry point even when ready is not selected.
 The accuracy service adds root execution and the Docker socket needed by the scorer.
-The GPU image is removed only after both selected GPU pipelines and their uploaded jobs finish,
+The B4 image is removed only after both selected B4 pipelines and their uploaded jobs finish,
 including after test failures. Docker dependency layers remain available for subsequent builds.
 The CPU agent builds the same `ci` target on its own Docker daemon with a separate `<build-id>-cpu` tag.
 CPU image cleanup depends on the image build and the CPU tests declared in `.buildkite/test-cpu.yml`.
@@ -176,11 +175,11 @@ builds reuse the prepared task metadata and cached repository commits on that ho
 locks serialize cache writes. Each run creates its own task workspaces from the specified base commits.
 Fetches retain a ref for each cached commit so Git maintenance can preserve it.
 See the [agent checkout policy](../../../.buildkite/agent-checkout/README.md) for configuring host checkouts.
-The shared GPU and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
+The shared B4 and CPU image builds do not set step-level timeouts. Ready accuracy allows 30
 minutes, Nightly baseline accuracy allows 120 minutes, and Nightly AgentInfer accuracy allows 90
 minutes.
 The nightly file retains the trigger condition on its outer group. Upload it through the bootstrap,
-which supplies the shared `ci-image` dependency and image metadata.
+which supplies the shared `ci-image-b4` dependency and image metadata.
 
 Keep the Buildkite pipeline's entry point at `.buildkite/pipeline.yml`. In its GitHub settings:
 
@@ -206,7 +205,7 @@ Use the schedule's **Run now** action to check the trigger before its next sched
 
 ### Accuracy jobs
 
-The nightly pipeline uses the `agentinfer-accuracy` Compose service and invokes pytest directly.
+The nightly pipeline uses the `agentinfer-b4-accuracy` Compose service and invokes pytest directly.
 Its baseline job runs Claude, DSH, ZCode, and JiuwenSwarm; its AgentInfer job runs Claude, DSH, and ZCode.
 Each job starts serve once. Nightly covers seven cases, with two tasks in each case;
 JiuwenSwarm's AgentInfer case runs only in ready CI. Nightly does not select the entire SWE-bench Verified dataset.
@@ -214,7 +213,7 @@ Inside that container, run one group with:
 
 ```bash
 pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k baseline \
-  -m "L20 and cards_2 and nightly" \
+  -m "B4 and cards_4 and nightly" \
   --correctness-ci --benchmark-run-as-user test-user \
   --correctness-evaluation-config /opt/agentbench/evaluation.yaml
 ```
@@ -228,8 +227,8 @@ The pipeline uploads score summaries and diagnostic evidence: pytest/worker logs
 run manifests and task indexes, task results/patches/transcripts, agent runtime/error logs, evaluation manifests,
 per-task scoring results, and raw harness reports/test logs. It excludes task workspaces, Git data,
 agent caches and bundled resources, repeated terminal snapshots, request traces, and copied evaluation datasets.
-Complete artifacts stay in the container until it is removed. Both jobs use the `l20_2` hardware preset
-and select `agentinfer-accuracy` in their Compose plugin configuration. They declare their accuracy
+Complete artifacts stay in the container until it is removed. Both jobs use the `b4_4` hardware preset
+and select `agentinfer-b4-accuracy` in their Compose plugin configuration. They declare their accuracy
 `PYTEST_ADDOPTS` and artifact globs in `test-nightly.yml`.
 The pytest command names its test target and group selector. Each job automatically saves `pytest.log` under
 `tests/run/acc/<scenario>-<timestamp>/`. Selecting just one agent uses that agent's name in place of the scenario.

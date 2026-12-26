@@ -1,8 +1,8 @@
 # Uploaded by pipeline.yml for the `nightly-test` PR label or NIGHTLY=1.
 # Buildkite Schedule setup: tests/e2e/acc/README.md (Nightly triggers).
 # The schedule sets NIGHTLY=1; this step YAML does not register a timer.
-# Accuracy coverage follows PR #64 / RFC #54. Use an x86_64 L20 agent.
-# pipeline.yml builds and cleans up the shared GPU image.
+# Accuracy coverage follows PR #64 / RFC #54. Use the shared B4 queue.
+# pipeline.yml builds and cleans up the shared B4 image.
 
 steps:
   - group: ":full_moon: Nightly accuracy"
@@ -11,15 +11,15 @@ steps:
     steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
-        depends_on: ci-image
+        depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
-        mirror_hardwares: l20_2
+        mirror_hardwares: b4_4
         plugins: &accuracy-plugins
           - docker-compose#v4.9.0:
               config: docker/docker-compose.yml
               cli-version: 2
-              run: agentinfer-accuracy
+              run: agentinfer-b4-accuracy
               skip-pull: true
               require-prebuild: true
               mount-buildkite-agent: true
@@ -47,11 +47,11 @@ steps:
             tests/run/acc/*-baseline-*/evaluations/*/raw/**/*.{json,log,txt}
             tests/result/acc/*-baseline-*/correctness.json
           PYTEST_ADDOPTS: >-
-            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and nightly"
+            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "B4 and cards_4 and nightly"
             --correctness-ci --benchmark-run-as-user test-user
             --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         concurrency: 1
-        concurrency_group: agentinfer/nightly-accuracy-l20
+        concurrency_group: agentinfer/ascend-b4
         timeout_in_minutes: 120
         commands:
           - . ./.buildkite/upload-test-artifacts.sh
@@ -59,10 +59,10 @@ steps:
 
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
-        depends_on: ci-image
+        depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
-        mirror_hardwares: l20_2
+        mirror_hardwares: b4_4
         plugins: *accuracy-plugins
         env:
           AGENTINFER_CI_ARTIFACT_PATHS: |-
@@ -79,11 +79,11 @@ steps:
             tests/run/acc/*-agentinfer-*/evaluations/*/raw/**/*.{json,log,txt}
             tests/result/acc/*-agentinfer-*/correctness.json
           PYTEST_ADDOPTS: >-
-            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "L20 and cards_2 and nightly"
+            -o cache_dir=/tmp/pytest-cache --capture=tee-sys -m "B4 and cards_4 and nightly"
             --correctness-ci --benchmark-run-as-user test-user
             --correctness-evaluation-config /opt/agentbench/evaluation.yaml
         concurrency: 1
-        concurrency_group: agentinfer/nightly-accuracy-l20
+        concurrency_group: agentinfer/ascend-b4
         timeout_in_minutes: 90
         commands:
           - . ./.buildkite/upload-test-artifacts.sh
