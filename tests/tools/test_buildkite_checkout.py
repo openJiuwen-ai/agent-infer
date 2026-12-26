@@ -178,3 +178,26 @@ test "$(cat "$first")" = 2
         env={**os.environ, "AGENTINFER_CHECKOUT_GIT": "git", "AGENTINFER_CHECKOUT_STATE": ""},
         check=True,
     )
+
+
+@pytest.mark.parametrize("step", ["upload-ready-pipeline", "upload-nightly-pipeline"])
+def test_checkout_fetches_base_with_pr_head(monkeypatch, step):
+    with_base = runpy.run_path(str(_CHECKOUT_SCRIPT))["_with_pr_base"]
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", step)
+    monkeypatch.setenv("BUILDKITE_PULL_REQUEST", "7")
+    monkeypatch.setenv("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "release/v1")
+    monkeypatch.setenv("BUILDKITE_SOURCE", "webhook")
+    monkeypatch.delenv("NIGHTLY", raising=False)
+    args = ["fetch", "-v", "--prune", "--", "origin", "refs/pull/7/head", "a" * 40]
+    expected = [*args, "refs/heads/release/v1"]
+    assert with_base("git", args) == expected
+    assert with_base("git", expected) == expected
+    assert with_base("git", ["clone", _REPO]) == ["clone", _REPO]
+    monkeypatch.setenv("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "bad:ref")
+    assert with_base("git", args) == args
+    monkeypatch.setenv("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "main")
+    monkeypatch.setenv("NIGHTLY", "1")
+    assert with_base("git", args) == args
+    monkeypatch.delenv("NIGHTLY")
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", "upload-cpu-pipeline")
+    assert with_base("git", args) == args
