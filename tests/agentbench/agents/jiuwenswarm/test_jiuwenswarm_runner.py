@@ -139,12 +139,14 @@ def test_startup_reason_survives_worker_cleanup_error(tmp_path, monkeypatch, cap
     assert "Failed to clean up a JiuwenSwarm startup" in caplog.text
 
 
-@pytest.mark.parametrize("patch_error", [False, True])
+@pytest.mark.parametrize(
+    "patch", ["diff --git a/a b/a\n+中文\n", "", None], ids=["changed", "no_changes", "export_error"]
+)
 @pytest.mark.parametrize("profile_name", ["agent.code.normal", "team.code.normal"])
 def test_runner_passes_prompt_on_stdin_and_exports_patch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    patch_error: bool,
+    patch: str | None,
     profile_name: str,
 ) -> None:
     from agentinfer.agentbench.agents.jiuwenswarm import runner
@@ -200,9 +202,9 @@ def test_runner_passes_prompt_on_stdin_and_exports_patch(
         assert (workspace / ".gitignore").exists()
         assert (workspace / ".agent_history").exists()
         assert (workspace / "prompt_attachment").exists()
-        if patch_error:
+        if patch is None:
             raise OSError("patch export failed")
-        return "diff --git a/a b/a\n"
+        return patch
 
     monkeypatch.setattr(runner, "export_patch", export_clean_patch)
 
@@ -212,21 +214,24 @@ def test_runner_passes_prompt_on_stdin_and_exports_patch(
     assert state["instance_kwargs"]["max_subagents"] == 8
     assert state["instance_kwargs"]["max_concurrent_subagents"] == 4
 
-    if patch_error:
+    patch_path = request.artifact_dir / "model.patch"
+    if patch is None:
         assert result.outcome is AgentRunOutcome.FAILED
         assert result.termination_reason is TerminationReason.HARNESS_ERROR
+        assert not patch_path.exists()
         assert "OSError: patch export failed" in (tmp_path / "artifacts/jiuwenswarm-patch-error.log").read_text()
     else:
         assert result.outcome is AgentRunOutcome.COMPLETED
         assert result.termination_reason is None
+        assert patch_path.read_bytes() == patch.encode("utf-8")
+        assert result.patch_bytes == len(patch.encode("utf-8"))
     assert result.tmux_session is None
-    assert result.has_patch is not patch_error
+    assert result.has_patch is bool(patch)
     assert state["started"] is state["stopped"] is True
     assert state["instance_kwargs"]["completion_timeout_seconds"] == 10
     assert state["prompt"].decode().startswith("You are an AI coding agent.")
     assert "--trusted-dir" not in state["command"]
     assert state["command"][-2:] == ("--timeout", "10")
-    assert (tmp_path / "artifacts" / "model.patch").exists() is not patch_error
 
 
 def test_runner_timeout_interrupts_before_instance_stop(

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ...benchkit.workspace import export_patch
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from ..patch import write_patch_artifact
 from .instance import JiuwenInstance
 from .profiles import get_profile
 
@@ -147,14 +148,7 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         if request.patch_flush_seconds:
             await asyncio.sleep(request.patch_flush_seconds)
         patch = await asyncio.to_thread(export_patch, request.workspace)
-        if patch:
-            await asyncio.to_thread(
-                (request.artifact_dir / "model.patch").write_text,
-                patch,
-                encoding="utf-8",
-            )
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode("utf-8"))
+        await write_patch_artifact(request.artifact_dir, patch, result)
     except Exception:
         await asyncio.to_thread(
             (request.artifact_dir / "jiuwenswarm-patch-error.log").write_text,

@@ -64,7 +64,7 @@ the comparison reports a warning and the run should not support a release-gate c
 | File | Content |
 | --- | --- |
 | `result.json` | Agent outcome, termination reason, topology, and patch status. |
-| `model.patch` | Agent-produced patch; it can be absent when no patch was generated. |
+| `model.patch` | Claude, ZCode, and JiuwenSwarm write this file on every successful export. With no changes, the file is empty (`has_patch=false`, `patch_bytes=0`). SWE-bench evaluation classifies this as `empty_patch` for completed tasks. DSH may omit the file and record `patch=no_changes` in `dsh-run-status.json`. |
 | `transcript.jsonl` | Normalized agent conversation events. |
 | `claude-settings.json` | Non-secret Claude Code settings used for the task. |
 | `claude-launch-command.txt` | Redacted launch command. |

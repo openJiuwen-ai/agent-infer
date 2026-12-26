@@ -83,16 +83,22 @@ def _patch_runtime(
     return cleanup
 
 
-def test_completed_transcript_returns_normal_completion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("patch", ["", "diff --git a/file b/file\n+中文\n"], ids=["no_changes", "changed"])
+def test_completed_transcript_exports_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patch: str) -> None:
     cleanup = _patch_runtime(
         monkeypatch,
         transcript=[{"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}}],
+        patch=patch,
     )
 
-    result = asyncio.run(runner.run_claude(_request(tmp_path)))
+    request = _request(tmp_path)
+    result = asyncio.run(runner.run_claude(request))
 
     assert result.outcome is AgentRunOutcome.COMPLETED
     assert result.termination_reason is None
+    assert (request.artifact_dir / "model.patch").read_bytes() == patch.encode("utf-8")
+    assert result.has_patch is bool(patch)
+    assert result.patch_bytes == len(patch.encode("utf-8"))
     assert len(cleanup) == 1
 
 
@@ -136,6 +142,7 @@ def test_patch_failure_keeps_diagnostics(tmp_path, monkeypatch):
 
     assert result.outcome is AgentRunOutcome.FAILED
     assert result.termination_reason is TerminationReason.HARNESS_ERROR
+    assert not (request.artifact_dir / "model.patch").exists()
     assert "OSError: patch export failed" in (request.artifact_dir / "claude-evidence-error.log").read_text()
     assert len(cleanup) == 1
 
