@@ -53,6 +53,7 @@ async def run(config: dict) -> None:
         model=config["model"],
         completion_timeout_seconds=config["timeout_seconds"],
         profile_name=config["profile"],
+        context_window=config.get("context_window"),
         max_subagents=config["max_subagents"],
         max_concurrent_subagents=config["max_concurrent_subagents"],
     )

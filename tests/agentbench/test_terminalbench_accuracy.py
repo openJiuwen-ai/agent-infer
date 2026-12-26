@@ -11,9 +11,15 @@ from unittest.mock import Mock
 
 import pytest
 
+from agentinfer.agentbench.agents.contracts import AgentPreflightReport
+from agentinfer.agentbench.benchkit import terminalbench
+from agentinfer.agentbench.benchkit.cli import _apply_cli_overrides, _parser
+from agentinfer.agentbench.benchkit.config import load_config
+from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.runner import RunContext
 from tests.e2e.acc.terminalbench import test_terminalbench_accuracy as accuracy
 from tests.e2e.helpers import benchmark
-from tests.e2e.helpers.case_loader import E2EConfig, load_case_file
+from tests.e2e.helpers.case_loader import E2EConfig, benchmark_params_to_run_args, load_case_file
 from tests.helpers.marks import test_marks
 
 from .request_proxy.test_request_trace import fact
@@ -116,3 +122,36 @@ def test_accuracy_accepts_scored_timeouts_and_rejects_incomplete_runs(tmp_path, 
     else:
         with pytest.raises(AssertionError):
             accuracy.test_terminalbench_with_correctness(CASE_PATH, case, tmp_path)
+
+
+def test_terminalbench_accuracy_case_forwards_served_context_window_to_harbor(tmp_path):
+    case = load_case_file(CASE_PATH)
+    repo = Path(__file__).resolve().parents[2]
+    config_path = repo / case.benchmark_params["config"]
+    original = config_path.read_bytes()
+    argv = benchmark_params_to_run_args(case.benchmark_params, tmp_path / "run", repo)
+    args = _parser().parse_args(argv[4:])
+    effective = _apply_cli_overrides(args, load_config(config_path))
+    served_limit = case.deploy.serve_args["max-model-len"]
+    assert served_limit == 65536
+    assert effective.agent.context_window == served_limit
+    assert config_path.read_bytes() == original
+
+    preflight = AgentPreflightReport(
+        runtime="jiuwenswarm",
+        executable="/usr/bin/jiuwenswarm",
+        versions={"harbor": "0.25.0", "workswarm": "0.2.8"},
+        capabilities={"docker_bridge_gateway": "127.0.0.1"},
+        installation={"harbor_executable": "/usr/bin/harbor", "runtime": str(tmp_path / "runtime")},
+    )
+    task = Task(accuracy.TASK_ID, "owner/repo", "abc", "solve", task_path=tmp_path / "task")
+    context = RunContext(
+        config=effective,
+        output_dir=tmp_path,
+        trace_path=tmp_path / "req.jsonl",
+        tasks=(task,),
+        preflight=preflight,
+    )
+    command = terminalbench._harbor_command(context, task, tmp_path / "trial", "http://127.0.0.1:9999", "sess-1")
+    kwargs = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "--agent-kwarg"]
+    assert f"context_window={served_limit}" in kwargs
