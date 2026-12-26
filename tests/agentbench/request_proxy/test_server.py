@@ -5,6 +5,7 @@ import asyncio
 import gzip
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -21,6 +22,7 @@ from agentinfer.agentbench.request_proxy.server import (
 )
 from agentinfer.scheduling.headers import CLAUDE_AGENT_HEADER, CLAUDE_SESSION_HEADER
 from agentinfer.scheduling.identity import AgentIdentity, encode_agent_identity
+from tests.agentbench.helpers.mock_benchmark import ThreadRequestProxyProcess
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -98,6 +100,26 @@ def test_upstream_client_disables_keepalive_reuse(tmp_path: Path):
     assert limits.max_connections == 100
     assert limits.max_keepalive_connections == 0
     asyncio.run(server.client.aclose())
+
+
+@pytest.mark.parametrize("threaded", [False, True], ids=["server", "thread"])
+def test_proxy_entrypoints_use_the_shared_builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threaded: bool):
+    async def run():
+        config, _ = _runner_fakes(tmp_path, monkeypatch, AsyncMock())
+        config = replace(config, record_routing_headers=True, upstream_api_key="configured-key")
+        with patch(
+            "agentinfer.agentbench.request_proxy.server.build_request_proxy", wraps=build_request_proxy
+        ) as build:
+            if threaded:
+                process = ThreadRequestProxyProcess(config.stdout_path, config.stderr_path)
+                await process.start(config)
+                assert (await process.wait(5)).return_code == 0
+            else:
+                await _serve_request_proxy(config)
+        build.assert_called_once()
+        assert build.call_args.args[0] == config
+
+    asyncio.run(run())
 
 
 def test_server_runner_closes_proxy_and_writer_when_uvicorn_fails(
@@ -236,12 +258,16 @@ def test_trace_records_only_requested_routing_headers(tmp_path: Path, enabled: b
                 return httpx.Response(200, headers=headers, stream=ChunkStream())
             return httpx.Response(200, headers=headers, json={})
 
+        await server.client.aclose()
         server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
         await writer.start()
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
-            for session in ("routed", "direct"):
-                response = await client.post("/v1/messages", json={}, headers={CLAUDE_SESSION_HEADER: session})
-                assert response.headers["set-cookie"] == "private"
+        with patch.object(writer, "submit", wraps=writer.submit) as submit:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app), base_url="http://proxy"
+            ) as client:
+                for session in ("routed", "direct"):
+                    response = await client.post("/v1/messages", json={}, headers={CLAUDE_SESSION_HEADER: session})
+                    assert response.headers["set-cookie"] == "private"
         await server.close()
         trace = path.read_text()
         assert "private" not in trace
@@ -249,6 +275,7 @@ def test_trace_records_only_requested_routing_headers(tmp_path: Path, enabled: b
         assert ("response_headers" in routed) is enabled
         assert "response_headers" not in direct
         first, second = load_request_facts(path)
+        assert [call.args[0] for call in submit.call_args_list] == [first, second]
         assert first.response_headers == (routing if enabled else None)
         assert second.response_headers is None
 
@@ -294,7 +321,12 @@ def test_build_request_proxy_forwards_launch_config(tmp_path: Path, enabled: boo
     asyncio.run(run())
 
 
-def test_buffered_failure_records_routing_headers(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [(httpx.ReadError("body exploded"), "ReadError: body exploded"), (asyncio.CancelledError(), "request cancelled")],
+    ids=["read-error", "cancelled"],
+)
+def test_buffered_failure_records_routing_headers(tmp_path: Path, error: BaseException, expected: str):
     async def run() -> None:
         path = tmp_path / "requests.jsonl"
         writer = RequestTraceWriter(path)
@@ -304,8 +336,8 @@ def test_buffered_failure_records_routing_headers(tmp_path: Path):
 
         class FailingStream(httpx.AsyncByteStream):
             async def __aiter__(self):
-                raise httpx.ReadError("body exploded")
-                yield b""  # pragma: no cover
+                yield b"partial body"
+                raise error
 
         def upstream(_request: httpx.Request):
             return httpx.Response(
@@ -314,15 +346,16 @@ def test_buffered_failure_records_routing_headers(tmp_path: Path):
                 stream=FailingStream(),
             )
 
+        await server.client.aclose()
         server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
         await writer.start()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
-            with pytest.raises(httpx.ReadError, match="body exploded"):
+            with pytest.raises(type(error)):
                 await client.post("/v1/messages", json={})
         await server.close()
         row = json.loads(path.read_text())
         assert row["response_headers"] == {"x-vsr-selected-model": "selected"}
-        assert row["error"] == "ReadError: body exploded"
+        assert row["error"] == expected
 
     asyncio.run(run())
 
