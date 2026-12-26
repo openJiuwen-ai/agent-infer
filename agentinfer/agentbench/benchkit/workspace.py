@@ -10,6 +10,7 @@ agent edits can be exported as a patch.
 
 import logging
 import os
+import random
 import re
 import shutil
 import signal
@@ -17,15 +18,36 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 from .dataset import Task
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 _OUTPUT_SNIPPET_CHARS = 1000
+_GIT_RATE_LIMIT = re.compile(
+    r"\b(?:HTTP(?:/[\d.]+)?[: ]+429|(?:returned error|status)[: ]+429|429\s+Too Many Requests"
+    r"|(?:secondary\s+)?rate\s+limit(?:ed|ing)?|abuse\s+detection)\b",
+    flags=re.IGNORECASE,
+)
+_TRANSIENT_GIT_HTTP_ERROR = re.compile(
+    r"\b(?:HTTP(?:/[\d.]+)?|(?:returned )?error|status)[: ]+(?:408|5\d\d)\b",
+    flags=re.IGNORECASE,
+)
+_PERMANENT_GIT_ERRORS = (
+    "authentication failed",
+    "permission denied",
+    "repository not found",
+    "detected dubious ownership",
+    "not our ref",
+    "couldn't find remote ref",
+)
 _TRANSIENT_GIT_ERRORS = (
     "http/2 stream",
     "curl 92",
+    "curl 16",
     "could not resolve host",
     "failed to connect",
     "connection reset",
@@ -53,6 +75,7 @@ class WorkspaceProcessOwner:
         input: bytes | None = None,
         env: dict[str, str] | None = None,
         text: bool = False,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         options = (
             {"start_new_session": True} if os.name != "nt" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -77,7 +100,9 @@ class WorkspaceProcessOwner:
             self._terminate(process)
             raise TimeoutError("Benchmark workspace setup was cancelled")
         try:
-            timeout = None if self.deadline is None else max(0, self.deadline - time.monotonic())
+            remaining = None if self.deadline is None else max(0, self.deadline - time.monotonic())
+            if remaining is not None:
+                timeout = remaining if timeout is None else min(timeout, remaining)
             stdout, stderr = process.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             self._terminate(process)
@@ -177,13 +202,15 @@ def _run_command(
     text: bool = False,
     check: bool = True,
     owner: WorkspaceProcessOwner | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a workspace command and raise a compact diagnostic on failure."""
 
-    if owner is None:
+    if owner is None and timeout is None:
         result = subprocess.run(args, cwd=cwd, capture_output=True, input=input, env=env, text=text)
     else:
-        result = owner.run(args, cwd=cwd, input=input, env=env, text=text)
+        process_owner = owner or WorkspaceProcessOwner()
+        result = process_owner.run(args, cwd=cwd, input=input, env=env, text=text, timeout=timeout)
     if check and result.returncode != 0:
         raise _command_failed(args, cwd, result)
     return result
@@ -198,10 +225,13 @@ def _run_git(
     text: bool = False,
     check: bool = True,
     owner: WorkspaceProcessOwner | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a git command in a repo or workspace directory."""
 
-    return _run_command(["git", *args], cwd=cwd, input=input, env=env, text=text, check=check, owner=owner)
+    return _run_command(
+        ["git", *args], cwd=cwd, input=input, env=env, text=text, check=check, owner=owner, timeout=timeout
+    )
 
 
 def validate_repo_name(repo: str) -> str:
@@ -212,6 +242,25 @@ def validate_repo_name(repo: str) -> str:
     return repo
 
 
+@contextmanager
+def _repo_cache_lock(path: Path, owner: WorkspaceProcessOwner | None):
+    lock = FileLock(path)
+    while True:
+        if owner is not None:
+            owner.check_active()
+            if owner.deadline is not None and time.monotonic() >= owner.deadline:
+                raise TimeoutError(f"Repo-cache lock deadline exceeded: {path}")
+        try:
+            lock.acquire(timeout=0.1)
+            break
+        except Timeout:
+            continue
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def ensure_repo_cache(task: Task, repo_cache: Path, owner: WorkspaceProcessOwner | None = None) -> Path:
     """Ensure the shared repo cache contains the task base commit."""
 
@@ -220,36 +269,97 @@ def ensure_repo_cache(task: Task, repo_cache: Path, owner: WorkspaceProcessOwner
     repo = validate_repo_name(task.repo)
     repo_name = repo.replace("/", "__")
     cache_dir = repo_cache / repo_name
+    repo_cache.mkdir(parents=True, exist_ok=True)
 
-    if not (cache_dir / ".git").exists():
+    with _repo_cache_lock(repo_cache / f".{repo_name}.lock", owner):
         cache_dir.mkdir(parents=True, exist_ok=True)
-        _run_git(["init"], cwd=cache_dir, owner=owner)
-        _run_git(["remote", "add", "origin", f"https://github.com/{repo}.git"], cwd=cache_dir, owner=owner)
-        _fetch_repo_cache(task, cache_dir, owner)
-
-    if not _commit_available(cache_dir, task.base_commit, owner):
-        _fetch_repo_cache(task, cache_dir, owner)
+        if (cache_dir / ".git" / "HEAD").is_file() and _commit_available(cache_dir, task.base_commit, owner):
+            logger.info("Repo-cache hit for %s@%s", repo, task.base_commit)
+        else:
+            logger.info("Repo-cache miss for %s@%s", repo, task.base_commit)
+            _run_git(["init"], cwd=cache_dir, owner=owner)
+            _fetch_repo_cache(task, cache_dir, owner)
+        # Keep each cached task commit reachable when Git runs maintenance later.
+        _run_git(
+            ["update-ref", f"refs/agentinfer/base/{task.base_commit}", task.base_commit], cwd=cache_dir, owner=owner
+        )
 
     return cache_dir
 
 
+def _wait_for_repo_cache_retry(delay: float, owner: WorkspaceProcessOwner | None) -> None:
+    """Keep retry backoff within the caller's deadline and responsive to cancellation."""
+    if owner is None:
+        time.sleep(delay)
+        return
+    owner.check_active()
+    retry_at = time.monotonic() + delay
+    if owner.deadline is not None and retry_at >= owner.deadline:
+        raise TimeoutError("Repo-cache fetch retry would exceed the workspace deadline")
+    while True:
+        owner.check_active()
+        now = time.monotonic()
+        if owner.deadline is not None and now >= owner.deadline:
+            raise TimeoutError("Repo-cache fetch retry reached the workspace deadline")
+        remaining = retry_at - now
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 1))
+
+
 def _fetch_repo_cache(task: Task, cache_dir: Path, owner: WorkspaceProcessOwner | None) -> None:
-    """Retry transient fetch failures under the caller's deadline and cancellation."""
-    for attempt in range(1, 4):
+    """Try GitHub twice, then an explicitly configured mirror, under the caller's deadline."""
+    repo = f"https://github.com/{validate_repo_name(task.repo)}.git"
+    mirror = os.environ.get("GITHUB_GIT_BASE_URL", "").rstrip("/")
+    remotes = [repo, repo]
+    if mirror:
+        remotes.extend([f"{mirror}/{task.repo}.git"] * 2)
+    rate_limit_failures = 0
+    for attempt, remote in enumerate(remotes, start=1):
         if owner is not None:
             owner.check_active()
+        config = ["-c", f"url.{remote}.insteadOf={repo}", "-c", "http.version=HTTP/1.1"]
+        if remote != repo:
+            config.extend(["-c", "credential.helper=", "-c", "http.extraHeader="])
         try:
-            _run_git(["fetch", "--depth", "1", "origin", task.base_commit], cwd=cache_dir, owner=owner)
+            _run_git(
+                [*config, "fetch", "--depth", "1", "--no-auto-gc", remote, task.base_commit],
+                cwd=cache_dir,
+                env={**os.environ, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"},
+                owner=owner,
+                timeout=60,
+            )
             return
-        except RuntimeError as exc:
-            if attempt == 3 or not any(error in str(exc).lower() for error in _TRANSIENT_GIT_ERRORS):
+        except (RuntimeError, TimeoutError) as exc:
+            message = str(exc).lower()
+            rate_limited = bool(_GIT_RATE_LIMIT.search(message))
+            if (
+                attempt == len(remotes)
+                or any(error in message for error in _PERMANENT_GIT_ERRORS)
+                or (
+                    not isinstance(exc, TimeoutError)
+                    and not rate_limited
+                    and not _TRANSIENT_GIT_HTTP_ERROR.search(message)
+                    and not any(error in message for error in _TRANSIENT_GIT_ERRORS)
+                )
+            ):
+                logger.warning(
+                    "Repo-cache fetch %s failed (attempt %s/%s), stopping: %s", remote, attempt, len(remotes), exc
+                )
                 raise
-            if owner is not None:
-                owner.check_active()
-                if owner.deadline is not None and time.monotonic() + 5 >= owner.deadline:
-                    raise TimeoutError(f"Repo-cache fetch retry would exceed the workspace deadline: {exc}") from exc
-            logger.warning("Repo-cache fetch failed (attempt %s/3), retrying in 5s: %s", attempt, exc)
-            time.sleep(5)
+            delay = 5.0
+            if rate_limited:
+                delay = min(20 * 2**rate_limit_failures, 80) + random.uniform(0, 5)
+                rate_limit_failures += 1
+            logger.warning(
+                "Repo-cache fetch %s failed (attempt %s/%s), retrying in %.1fs: %s",
+                remote,
+                attempt,
+                len(remotes),
+                delay,
+                exc,
+            )
+            _wait_for_repo_cache_retry(delay, owner)
 
 
 def _commit_available(repo: Path, commit: str, owner: WorkspaceProcessOwner | None = None) -> bool:

@@ -40,6 +40,10 @@ a versioned section.
 - MORI serving fills omitted options and reports conflicting settings at startup. Specify
   `MoriCPUOffloadConnector` with `kv_role=kv_both` in place of the former `SimpleCPUOffloadConnector` alias,
   or omit both fields to use profile defaults.
+- MORI defaults to the `safe` Program policy, which can free HBM when constrained capacity blocks ready work.
+  Aging reservations are opt-in. Set `policy` to `mori` to select the original policy.
+- MORI batch scheduling and Program context estimates no longer use request output-length limits. Generation
+  continues to honor the requested stopping limits.
 - Inferact replay counts complete conversations with the configured chat template and its parameters, using a
  validated local tokenizer when available. Current-turn calibration preserves historical messages and requires exact
  input lengths; clipping checks prefixes from longest to shortest to handle nonmonotone token counts.
