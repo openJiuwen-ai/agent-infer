@@ -60,7 +60,8 @@ def test_dockerfile_run_uses_exact_prepared_image_without_build(environment, mon
     assert called == [(expected, expected, False)]
 
 
-def test_compose_start_never_pulls_or_builds(environment, monkeypatch):
+def test_compose_start_never_pulls_or_builds(environment, monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENTBENCH_HARBOR_PROJECTS_DIR", str(tmp_path))
     commands = []
 
     async def run(self, command):
@@ -68,6 +69,7 @@ def test_compose_start_never_pulls_or_builds(environment, monkeypatch):
 
     monkeypatch.setattr(DockerEnvironment, "_run_docker_compose_command", run)
     asyncio.run(environment._run_docker_compose_command(["up", "--detach", "--wait"]))
+    assert (tmp_path / environment.session_id.lower()).is_file()
     asyncio.run(environment._run_docker_compose_command(["down", "--rmi", "all"]))
     assert commands == [["up", "--pull", "never", "--no-build", "--detach", "--wait"], ["down"]]
 

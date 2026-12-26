@@ -199,3 +199,12 @@ def test_load_task_results_backfills_legacy_fields(tmp_path: Path) -> None:
     assert loaded[0].task_position == -1
     assert loaded[0].started_at == ""
     assert loaded[0].finished_at == ""
+
+
+def test_result_without_admission_is_unmeasured():
+    from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
+
+    index = build_task_index("run", [(0, _result("a", "s0", "completed", None))])
+    (row,) = index.to_dict(TaskMeasurement(1))["tasks"]
+    assert row["measured"] is False
+    assert row["start_order"] is row["admitted_at"] is row["ended_at"] is None

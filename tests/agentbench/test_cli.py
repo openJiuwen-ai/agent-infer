@@ -68,8 +68,8 @@ def test_agent_budget_cli_overrides_reach_dsh_provider_without_changing_defaults
     assert _apply_cli_overrides(_parser().parse_args(["run"]), base) == base
 
 
-@pytest.mark.parametrize("flag", ["--context-window", "--max-tokens"])
-def test_agent_budget_cli_rejects_nonpositive_values(flag):
+@pytest.mark.parametrize("flag", ["--context-window", "--max-tokens", "--measure-first-tasks"])
+def test_run_cli_rejects_nonpositive_limits(flag):
     args = _parser().parse_args(["run", flag, "0"])
     with pytest.raises(ValueError, match="greater than or equal to 1"):
         _apply_cli_overrides(args, AgentBenchConfig())

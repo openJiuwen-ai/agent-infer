@@ -507,23 +507,74 @@ async def _run_harbor(
             (directory / "harbor.stdout.log").open("wb") as stdout,
             (directory / "harbor.stderr.log").open("wb") as stderr,
         ):
+            env = _harbor_env(agent_type)
+            projects_dir = directory / "harbor-projects"
+            if context.measurement is not None:
+                projects_dir.mkdir(exist_ok=True)
+                env["AGENTBENCH_HARBOR_PROJECTS_DIR"] = str(projects_dir.resolve())
             process = await asyncio.create_subprocess_exec(
-                *command, env=_harbor_env(agent_type), stdout=stdout, stderr=stderr, start_new_session=True
+                *command, env=env, stdout=stdout, stderr=stderr, start_new_session=True
             )
             try:
                 await process.wait()
             except asyncio.CancelledError:
                 with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
+                    # Harbor handles SIGTERM and runs Compose teardown. Signalling
+                    # its whole group can interrupt a teardown already in progress.
+                    if context.measurement is not None:
+                        process.terminate()
+                    else:
+                        os.killpg(process.pid, signal.SIGTERM)
                 try:
-                    await asyncio.wait_for(process.wait(), 20)
+                    reached_cutoff = context.measurement is not None and context.measurement.cutoff_at is not None
+                    await asyncio.wait_for(process.wait(), 60 if reached_cutoff else 20)
                 except asyncio.TimeoutError:
                     with suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
                     await process.wait()
+                if projects_dir.is_dir():
+                    await asyncio.to_thread(_cleanup_harbor_projects, projects_dir)
                 raise
     assert process.returncode is not None
     return process.returncode, _read_harbor_result(directory, task)
+
+
+def _cleanup_harbor_projects(projects_dir: Path) -> None:
+    """Reap only residual resources tagged with projects created by this trial."""
+    from .terminalbench_images import _docker_output
+
+    removed = {}
+    for marker in sorted(projects_dir.iterdir()):
+        project_filter = ["--filter", f"label=com.docker.compose.project={marker.name}"]
+        for kind in ("container", "network", "volume"):
+            listing = [kind, "ls", "--quiet", *project_filter]
+            if kind == "container":
+                listing.append("--all")
+            ids = _docker_output(listing).split()
+            if not ids:
+                continue
+            seen = set()
+            removal_options = ["--force", "--volumes"] if kind == "container" else []
+            deadline = time.monotonic() + 60
+            while ids:
+                seen.update(ids)
+                error = None
+                try:
+                    _docker_output([kind, "rm", *removal_options, *ids])
+                except RuntimeError as exc:
+                    # A resource remains visible until Compose finishes removing it.
+                    error = exc
+                ids = _docker_output(listing).split()
+                if not ids:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Timed out removing Harbor {kind} resources for {marker.name}: {ids}"
+                    ) from error
+                time.sleep(0.5)
+            removed.setdefault(marker.name, {})[kind] = sorted(seen)
+    if removed:
+        atomic_write_json(projects_dir.parent / "harbor-cleanup.json", removed)
 
 
 def _read_harbor_result(directory: Path, task: Task) -> dict[str, Any]:
@@ -630,6 +681,9 @@ async def run_terminalbench_tasks(context: "RunContext", proxy_url: str, results
                     progress.set_postfix(running=", ".join(running.values()) or "-", refresh=False)
                     progress.update(1)
 
+        if context.measurement is not None:
+            await context.measurement.run(context.tasks, context.config.experiment.max_concurrency, bounded)
+            return
         outcomes = await asyncio.gather(
             *(bounded(task, position) for position, task in enumerate(context.tasks)), return_exceptions=True
         )
@@ -641,6 +695,8 @@ async def run_terminalbench_tasks(context: "RunContext", proxy_url: str, results
 def write_terminalbench_correctness(context: "RunContext") -> None:
     trials = []
     for task in context.tasks:
+        if context.measurement is not None and not context.measurement.includes(task.instance_id):
+            continue
         verifier = context.output_dir / "tasks" / task.instance_id / "verifier.json"
         row = (
             json.loads(verifier.read_text(encoding="utf-8"))
@@ -653,16 +709,18 @@ def write_terminalbench_correctness(context: "RunContext") -> None:
         )
         trials.append({"instance_id": task.instance_id, **row})
     scored = sum(trial["available"] for trial in trials)
+    planned = context.measurement.limit if context.measurement is not None else len(trials)
     timeout = context.config.experiment.task_timeout_seconds
     atomic_write_json(
         context.output_dir / "correctness.json",
         {
             "dataset": DATASET_REF,
             "scope": "selected_tasks",
-            "task_ids": [task.instance_id for task in context.tasks],
-            "planned_trials": len(trials),
+            "task_ids": [trial["instance_id"] for trial in trials],
+            "planned_trials": planned,
+            **({"admitted_trials": len(trials)} if context.measurement is not None else {}),
             "scored_trials": scored,
-            "evaluation_coverage": scored / len(trials) if trials else None,
+            "evaluation_coverage": scored / planned if planned else None,
             "agent_timeout_seconds": timeout,
             "custom_timeout": timeout != 28800,
             "trials": trials,

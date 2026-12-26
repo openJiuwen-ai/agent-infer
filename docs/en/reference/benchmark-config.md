@@ -48,6 +48,7 @@ request_proxy:
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
 | `task_num` | `null` | First N selected tasks; an integer must be `>= 1`, and `null` means all tasks. |
+| `measure_first_tasks` | `null` | First K tasks to acquire execution slots (`admitted_at`). Continue filling free slots until all K finish. |
 | `result_dir` | `results` | Output directory for a new run; it must not already exist. |
 | `max_concurrency` | `1` | Concurrent agent sessions; must be `>= 1`. |
 | `task_timeout_seconds` | `3600` | Per-task timeout; must be `>= 1`; CLI flag is `--timeout`. |

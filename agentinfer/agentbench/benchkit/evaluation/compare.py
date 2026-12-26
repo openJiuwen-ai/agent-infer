@@ -101,6 +101,12 @@ def compare_correctness(baseline: Path, candidate: Path) -> dict:
     report.update(baseline=base.model_dump(), candidate=cand.model_dump())
     if set(bt) != set(ct):
         report["reasons"].append("completed task sets differ")
+    # Historical full-run manifests omit this optional generation setting.
+    for manifest in (bm, cm):
+        generation = manifest.get("generation")
+        experiment = generation.get("experiment") if isinstance(generation, dict) else None
+        if isinstance(experiment, dict) and experiment.get("measure_first_tasks") is None:
+            experiment.pop("measure_first_tasks", None)
     for key in ("dataset_sha256", "generation", "harness", "adapter_version"):
         if not bm.get(key) or not cm.get(key) or bm[key] != cm[key]:
             report["reasons"].append(f"incompatible or missing {key}")
