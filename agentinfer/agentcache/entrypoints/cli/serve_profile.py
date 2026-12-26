@@ -182,6 +182,23 @@ def inject_profile(
         if selected is not None and configured is not None and selected != configured:
             raise AgentInferServeError("Conflicting AgentInfer strategy settings")
         selected = selected or configured
+    if isinstance(agentcache, dict) and "flashstates" in agentcache:
+        from agentinfer.agentcache.flashstates import config as flashstates
+
+        try:
+            flash = flashstates.FlashSettings.from_agentcache(agentcache, selected)
+            if flash.mode != "off":
+                flashstates.require_supported_version()
+        except ValueError as exc:
+            raise AgentInferServeError(str(exc)) from exc
+        if flash.mode != "off":
+            if getattr(namespace, "worker_cls", "auto") not in (None, "auto", flashstates.WORKER_CLS):
+                raise AgentInferServeError("FlashStates requires its own GPU worker")
+            namespace.worker_cls = flashstates.WORKER_CLS
+            injected["worker_cls"] = namespace.worker_cls
+            resolved = ServeProfile(
+                flashstates.ASYNC_CLS, flashstates.SYNC_CLS, resolved.middlewares, resolved.agentcache_config
+            )
     if selected == "mori":
         from agentinfer.agentcache.mori.serving import profile as mori
 
@@ -238,6 +255,8 @@ def _print_transparency(
         parts.append("--async-scheduling")
     if SCHEDULER_CLS_DEST in injected:
         parts.append(f"--scheduler-cls {injected[SCHEDULER_CLS_DEST]}")
+    if "worker_cls" in injected:
+        parts.append(f"--worker-cls {injected['worker_cls']}")
     for middleware in injected.get(MIDDLEWARE_DEST, []):
         parts.append(f"--middleware {middleware}")
     if ADDITIONAL_CONFIG_DEST in injected:

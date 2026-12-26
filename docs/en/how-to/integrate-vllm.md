@@ -107,6 +107,54 @@ The policy rejects removed legacy keys instead of silently ignoring them. Replac
 `resume_fairness_weight`, `resume_resource_penalty_weight`, `capacity_safety_margin_tokens`,
 `ttl_impact_multiplier`, `uncached_ratio_default`, and configurable `decode_buffer_tokens`.
 
+### Try the experimental FlashStates cache
+
+> **For experiments only.** Frontier changes prefill segmentation. Some probes produced different greedy outputs
+> with cache reuse and cold recomputation. Compare the generated token IDs for the same input under a fresh `cache_salt`.
+
+This option targets upstream vLLM 0.31.0. AgentInfer injects a cache manager and GPU worker at startup through the
+Progress-TTL bridge. FlashStates overrides cache factories only in its own constructors and leaves vLLM module
+bindings intact. FlashStates and MORI are mutually exclusive on the same engine. Remove `agentcache.mori`
+settings when enabling FlashStates.
+
+Omit `agentcache.flashstates` or set its `mode` to `off` (the default) to keep native vLLM caching.
+The only supported policy, `frontier_gds`, enables Frontier and GreedyDual-Size (GDS) together.
+Frontier supplements native checkpoints with snapshots at decode block boundaries and the last processed token.
+GDS ranks a recurrent checkpoint together with its attention KV dependencies by prefill time saved per block.
+
+Reusing a partial tail needs extra space for copy-on-write. If even an idle pool cannot fit the reservation,
+the scheduler falls back to an aligned prefix or recomputes from the start. Temporary contention follows normal
+vLLM scheduling. Allocations use free pages without cache keys first. GDS prefers to retain pages needed by waiting
+requests and restores a checkpoint's benefit only once all its missing attention pages are present again.
+
+Set `prefill_cost_coefficients` when using `frontier_gds` and omit it when FlashStates is off.
+The first value is the positive base time in seconds per token. The second is the
+nonnegative increase in seconds per token for every 100,000 tokens of context. Calibrate these example values
+for your model and hardware before comparing policies.
+
+```bash
+VLLM_USE_V2_MODEL_RUNNER=1 vllm serve /path/to/Qwen3-Coder-Next-FP8 \
+  --agentinfer --agentinfer-strategy progress_ttl --tensor-parallel-size 2 \
+  --enable-prefix-caching --mamba-cache-mode align --prefix-cache-retention-interval 0 \
+  --enable-prompt-tokens-details --enforce-eager \
+  --additional-config '{
+    "agentcache": {
+      "progress_ttl": {"mode": "on"},
+      "flashstates": {"mode": "frontier_gds", "prefill_cost_coefficients": [0.00013, 0.00015]},
+      "observability": {"enabled": true}
+    }
+  }'
+```
+
+Set `progress_ttl.mode` to `off` to test the cache independently. Check for `FlashStates active` in the engine log
+and `FlashStates V2 block copy enabled` on each worker. With observability enabled, `FlashStates counters` reports
+`frontier_tokens` as additional hits beyond native block boundaries. The total prefix hits already include these
+tokens. `evicted_units` counts GDS victims chosen to satisfy allocations.
+
+Use Model Runner V2 and a single local pool shared by full attention and Mamba, with equal scheduling, hashing
+and group block sizes. Disable speculation, ReplaySSM, external KV connectors, KV events, pipeline
+parallelism and context parallelism.
+
 ## Understand CLI Delegation
 
 AgentInfer installs a delegating `vllm` console script:

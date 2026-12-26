@@ -101,6 +101,49 @@ deadline：用请求前方剩余轮数除以近期聚合请求吞吐，乘以 `f
 `resume_fairness_weight`、`resume_resource_penalty_weight`、`capacity_safety_margin_tokens`、
 `ttl_impact_multiplier`、`uncached_ratio_default` 和可配置的 `decode_buffer_tokens`。
 
+### 试用 FlashStates 混合缓存
+
+> **仅用于实验。** Frontier 会改变预填充分段，实测中曾出现复用缓存和冷重算的贪心输出不一致。
+> 请用相同的输入和新的 `cache_salt` 做冷重算对照，逐个核对生成的 token ID。
+
+此选项仅面向官方 vLLM 0.31.0。AgentInfer 在启动时注入缓存管理器和 GPU Worker，保留原有的
+Progress-TTL 调度入口。FlashStates 只在自己的构造函数中替换缓存组件，保留 vLLM 模块原有的绑定。
+同一引擎无法同时开启 FlashStates 和 MORI。启用 FlashStates 时，请移除 `agentcache.mori` 配置。
+
+省略 `agentcache.flashstates` 或将其 `mode` 设为 `off`（默认值）时，沿用 vLLM 原生缓存。
+唯一支持的策略是 `frontier_gds`，同时启用 Frontier 和 GreedyDual-Size（GDS）。
+Frontier 在原有整块检查点基础上，额外保存解码跨块时的快照和最后一个已计算 token 的状态。
+GDS 将循环状态与其依赖的注意力 KV 块一起管理，按每个块可节省的预填充时间选择淘汰对象。
+
+复用未填满的尾块需要额外的写时复制空间。如果整个块池也无法满足这次准入，调度器会回退到可用的
+整块前缀，必要时从头计算。其他请求临时占用空间时，仍按 vLLM 的调度规则等待。
+分配时优先使用没有缓存键的空闲块。GDS 尽量保留等待请求需要的块，所有缺失的注意力页补齐后才恢复检查点的收益评分。
+
+启用 `frontier_gds` 时必须填写 `prefill_cost_coefficients`，关闭时请省略该字段。
+数组中的两个值分别表示每个 token 的基础耗时（秒）和上下文每增加十万 token 后的每 token 额外耗时（秒）。
+前者为正，后者非负。下面的系数仅作示例，实际比较前请按模型和硬件标定。
+
+```bash
+VLLM_USE_V2_MODEL_RUNNER=1 vllm serve /path/to/Qwen3-Coder-Next-FP8 \
+  --agentinfer --agentinfer-strategy progress_ttl --tensor-parallel-size 2 \
+  --enable-prefix-caching --mamba-cache-mode align --prefix-cache-retention-interval 0 \
+  --enable-prompt-tokens-details --enforce-eager \
+  --additional-config '{
+    "agentcache": {
+      "progress_ttl": {"mode": "on"},
+      "flashstates": {"mode": "frontier_gds", "prefill_cost_coefficients": [0.00013, 0.00015]},
+      "observability": {"enabled": true}
+    }
+  }'
+```
+
+将 `progress_ttl.mode` 设为 `off` 可单独测试缓存策略。检查引擎的 `FlashStates active` 和每个 Worker 的
+`FlashStates V2 block copy enabled` 日志。启用观测后，`FlashStates counters` 中的 `frontier_tokens`
+表示超过整块命中的额外复用量，已包含在总命中数内。`evicted_units` 统计分配空间时 GDS 选中的淘汰单元。
+
+当前支持 Model Runner V2、本地单一块池、全注意力与 Mamba 混合模型，要求调度块、哈希块和各组块长相同。
+请关闭推测解码、ReplaySSM、外部 KV 连接器、KV 事件、流水线和上下文并行。
+
 ## 了解 CLI 委托行为
 
 AgentInfer 会安装一个委托型 `vllm` 控制台脚本：
