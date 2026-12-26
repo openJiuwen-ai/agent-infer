@@ -174,6 +174,8 @@ def is_transcript_complete(raw_events: Sequence[Mapping[str, object]]) -> bool:
     )
     if last_event is None or last_event.get("type") != "assistant":
         return False
+    if last_event.get("isApiErrorMessage") is True:
+        return False
     stop_reason = last_event.get("stop_reason")
     message = last_event.get("message")
     if not stop_reason and isinstance(message, Mapping):
