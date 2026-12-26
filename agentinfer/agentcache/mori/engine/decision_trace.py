@@ -42,7 +42,6 @@ class DecisionTrace:
                 "computed": request.num_computed_tokens,
                 "generated": request.num_output_tokens,
                 "output_sha256": sha256(array("i", request.output_token_ids)).hexdigest(),
-                "max_output": request.max_tokens,
                 "hbm_hit": len(device) * tree.page_size,
                 "dram_hit": len(host) * tree.page_size,
             }
@@ -55,7 +54,6 @@ class DecisionTrace:
             "hbm_reclaimable": len(tree.device.ready) * tree.page_size,
             "dram_free": tree.host.free_uncached() * tree.page_size,
             "h2d_pages": len(tree._loading),
-            "decode_ratio": round(scheduler.new_token_ratio, 9),
         }
 
     def emit(self, event, **fields):

@@ -62,7 +62,7 @@ RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; pri
 RUN pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' \
       datasets 'pyarrow>=14.0.1' matplotlib 'psutil>=6' zstandard \
-      pytest pytest-timeout pytest-html pytest-xdist \
+      pytest 'pytest-cov>=4.0' pytest-timeout pytest-html pytest-xdist \
       'setuptools>=68,<85' wheel \
  && pip install --no-cache-dir \
       'huggingface-hub>=1.5.0,<2.0' --force-reinstall
@@ -144,14 +144,27 @@ RUN if [ "${CI_INSTALL_HARBOR}" = "1" ]; then \
       && /opt/agentbench/harbor-venv/bin/python -m pip install --no-cache-dir 'harbor==0.25.0'; \
     fi
 
-# Apply to root preparation and sudo benchmarks without rebuilding agent dependencies.
+# Keep the optional task-source fallback available to root and sudo benchmarks.
 ARG GITHUB_GIT_BASE_URL
-RUN git config --system http.version HTTP/1.1 \
- && if [ -n "${GITHUB_GIT_BASE_URL}" ]; then \
-      git config --system "url.${GITHUB_GIT_BASE_URL%/}/.insteadOf" https://github.com/; \
-    fi
+ENV GITHUB_GIT_BASE_URL=${GITHUB_GIT_BASE_URL}
+RUN git config --system http.version HTTP/1.1
 
 WORKDIR /app
+
+# Cache the runtime layer against its source and keep downloads across source changes.
+ARG CI_PREPARE_TERMINALBENCH_RUNTIME=0
+RUN --mount=type=bind,source=agentinfer,target=/app/agentinfer \
+    --mount=type=cache,id=agentinfer-terminalbench-uv,target=/var/cache/agentinfer-terminalbench,sharing=locked \
+    if [ "${CI_PREPARE_TERMINALBENCH_RUNTIME}" = "1" ]; then \
+      UV_DEFAULT_INDEX=https://mirrors.huaweicloud.com/repository/pypi/simple/ \
+      UV_HTTP_TIMEOUT=60 UV_NO_PROGRESS=1 \
+      UV_CACHE_DIR=/var/cache/agentinfer-terminalbench/wheels \
+      UV_PYTHON_INSTALL_DIR=/var/cache/agentinfer-terminalbench/python \
+      PYTHONDONTWRITEBYTECODE=1 \
+      /opt/jiuwenswarm/bin/python -m agentinfer.agentbench.benchkit.jiuwenswarm_runtime \
+        --output-dir /opt/agentbench/terminalbench-runtime; \
+    fi
+
 COPY . .
 RUN pip install --no-cache-dir \
       -e . --no-deps

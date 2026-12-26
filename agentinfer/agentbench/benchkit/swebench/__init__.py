@@ -9,9 +9,12 @@ collection live in the sibling modules.
 """
 
 import json
+import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import cast
+
+from filelock import FileLock
 
 from ..dataset import PreparedDataset, _as_tuple
 
@@ -25,11 +28,17 @@ def prepare_swebench(output_dir: Path) -> PreparedDataset:
     tasks from that generated list.
     """
 
-    if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
+    if output_dir.exists() and not output_dir.is_dir():
         raise FileExistsError(f"Output path already exists and is not an empty directory: {output_dir}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with FileLock(output_dir / ".prepare.lock"):
+        return _prepare_swebench(output_dir)
 
-    dataset = _load_swebench_verified()
-    rows = [_normalize_swebench_row(row) for row in dataset]
+
+def _prepare_swebench(output_dir: Path) -> PreparedDataset:
+    allowed = {".prepare.lock", "repo-cache", "instances.jsonl", "task-lists", "manifest.json"}
+    if any(path.name not in allowed and not path.name.startswith(".prepare-") for path in output_dir.iterdir()):
+        raise FileExistsError(f"Output path already exists and is not an empty directory: {output_dir}")
 
     task_list_dir = output_dir / "task-lists"
     task_list_dir.mkdir(parents=True, exist_ok=True)
@@ -38,25 +47,40 @@ def prepare_swebench(output_dir: Path) -> PreparedDataset:
     selection_path = task_list_dir / "default.txt"
     manifest_path = output_dir / "manifest.json"
 
-    with index_path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if all(path.is_file() for path in (index_path, selection_path, manifest_path)):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("dataset") != "swebench" or manifest.get("variant") != "verified":
+            raise ValueError(f"Incompatible SWE-bench dataset manifest: {manifest_path}")
+        return PreparedDataset(index_path, selection_path, manifest_path, manifest["rows"])
 
-    selection_path.write_text("\n".join(cast(str, row["instance_id"]) for row in rows) + "\n", encoding="utf-8")
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "dataset": "swebench",
-                "variant": "verified",
-                "source": "princeton-nlp/SWE-bench_Verified",
-                "split": "test",
-                "rows": len(rows),
-            },
-            indent=2,
+    dataset = _load_swebench_verified()
+    rows = [_normalize_swebench_row(row) for row in dataset]
+    with tempfile.TemporaryDirectory(prefix=".prepare-", dir=output_dir) as directory:
+        staging = Path(directory)
+        index = staging / "instances.jsonl"
+        with index.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        selection = staging / "default.txt"
+        selection.write_text("\n".join(cast(str, row["instance_id"]) for row in rows) + "\n", encoding="utf-8")
+        manifest = staging / "manifest.json"
+        manifest.write_text(
+            json.dumps(
+                {
+                    "dataset": "swebench",
+                    "variant": "verified",
+                    "source": "princeton-nlp/SWE-bench_Verified",
+                    "split": "test",
+                    "rows": len(rows),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
         )
-        + "\n",
-        encoding="utf-8",
-    )
+        index.replace(index_path)
+        selection.replace(selection_path)
+        manifest.replace(manifest_path)
 
     return PreparedDataset(
         index_path=index_path,
