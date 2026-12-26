@@ -554,6 +554,7 @@ class JiuwenInstance:
                         "model_request_config": {"model": self.model},
                     },
                     "enable_subagent_runtime": True,
+                    "enable_read_image_multimodal": False,
                     "completion_timeout": self.completion_timeout_seconds,
                     "sys_operation": {
                         "id": f"agentbench-{self.session_id}",
