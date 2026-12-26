@@ -79,7 +79,7 @@ steps:
       queue: L20-cpu-small
 
   # Upload dependencies include their dynamically uploaded jobs. Keep the shared
-  # GPU image until the Ready and Nightly accelerator consumers finish.
+  # B4 image until the Ready and Nightly consumers finish.
   - label: ":broom: Cleanup B4 image"
     key: cleanup-b4-image
     checkout:

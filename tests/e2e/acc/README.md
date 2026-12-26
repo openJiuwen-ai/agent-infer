@@ -92,7 +92,7 @@ The preflight initializes a temporary Jiuwen home and verifies the model client 
 All Python installs use the `PIP_INDEX_URL` build argument, defaulting to Huawei Cloud's PyPI mirror.
 Ready and nightly builds forward the agent's `PIP_INDEX_URL` environment variable when it is set.
 Pytest and Jiuwen run as root; the `code.normal` profile does not require `--benchmark-run-as-user`.
-The Ascend Docker runtime exposes devices 0?3 on the B4 host. See the
+The Ascend Docker runtime exposes devices 0,1,2,3 on the B4 host. See the
 [B4 agent setup](../../../.buildkite/b4.md) for image and scoring prerequisites.
 The accuracy image resolves the Python interpreter symlink so it remains accessible in Jiuwen's sandbox.
 Accuracy services set `systempaths=unconfined` so bubblewrap can mount a separate `/proc`.
