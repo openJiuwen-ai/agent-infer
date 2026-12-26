@@ -78,6 +78,27 @@ def test_load_tasks_rejects_duplicate_selection(tmp_path: Path) -> None:
         dataset.load_tasks(index, selection)
 
 
+def test_strict_selection_requires_exactly_the_requested_prefix(tmp_path: Path) -> None:
+    index = tmp_path / "instances.jsonl"
+    selection = tmp_path / "tasks.txt"
+    index.write_text('{"instance_id":"a"}\n{"instance_id":"b"}\n{"instance_id":"b"}\n', encoding="utf-8")
+    selection.write_text("missing\na\nb\n", encoding="utf-8")
+
+    assert [task.instance_id for task in dataset.load_tasks(index, selection, 1)] == ["a"]
+    with pytest.raises(ValueError, match="missing from benchmark index: missing"):
+        dataset.load_tasks(index, selection, 1, strict_selection=True)
+
+    selection.write_text("a\nb\n", encoding="utf-8")
+    selected = dataset.load_tasks(index, selection, 1, strict_selection=True)
+    assert [task.instance_id for task in selected] == ["a"]
+    with pytest.raises(ValueError, match="Duplicate benchmark index entry: b"):
+        dataset.load_tasks(index, selection, strict_selection=True)
+
+    selection.write_text("# no tasks\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty benchmark task selection"):
+        dataset.load_tasks(index, selection, strict_selection=True)
+
+
 def test_prepare_swebench_writes_local_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         swebench,
