@@ -17,6 +17,7 @@ from ...request_proxy.observers import _OpenAISSEUsageObserver
 from ..contracts import AgentPreflightReport
 from ..preflight import check_executable_output
 from ..runtime import AgentProfile
+from .instance import dsh_command
 from .profiles import REQUIRED_ENDPOINT, get_profile
 from .runner import run_dsh
 
@@ -148,12 +149,17 @@ def _runtime_report(path: Path) -> AgentPreflightReport:
         (parent / "package-lock.json" for parent in path.parents if (parent / "package-lock.json").is_file()), None
     )
     capabilities = _probe_sandbox(path)
-    with tempfile.TemporaryDirectory() as workspace:
+    with tempfile.TemporaryDirectory() as probe_dir:
+        workspace = Path(probe_dir) / "workspaces/probe"
+        home = Path(probe_dir) / "tasks/probe/dsh-home"
+        workspace.mkdir(parents=True)
+        home.mkdir(parents=True)
+        launch = dsh_command(path, workspace, home)
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("DSH_", "DEEPSEEK_"))}
-        environment["DSH_HOME"] = str(Path(workspace) / "home")
+        environment["DSH_HOME"] = str(home)
         for flag in ("--help", "--dump-config"):
             probe = subprocess.run(
-                [str(path), "--profile", "headless", flag],
+                [*launch, "--profile", "headless", flag],
                 env=environment,
                 cwd=workspace,
                 capture_output=True,
@@ -163,7 +169,9 @@ def _runtime_report(path: Path) -> AgentPreflightReport:
             )
             if flag == "--help" and not all(token in probe.stdout for token in ("--json", "--session-id", "stdin")):
                 raise RuntimeError(f"DSH headless lacks stdin/JSON/session capabilities: {path}")
-    capabilities.update(headless=True, json_stdout=True, stdin=True, dump_config=True, patch=True)
+    capabilities.update(
+        workspace_isolation="bubblewrap", headless=True, json_stdout=True, stdin=True, dump_config=True, patch=True
+    )
     return AgentPreflightReport(
         runtime="dsh",
         executable=str(path),

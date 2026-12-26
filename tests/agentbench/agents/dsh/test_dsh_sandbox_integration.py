@@ -8,8 +8,8 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +18,7 @@ import pytest
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
 from agentinfer.agentbench.agents.dsh.runner import run_dsh
 from agentinfer.agentbench.benchkit.dataset import Task
+from tests.agentbench.helpers import check_task_patch, record_marker_command, workspace_pair
 from tests.agentbench.helpers.dsh_mock_server import write_chat_completion_stream
 from tests.helpers.marks import test_marks
 
@@ -28,7 +29,7 @@ pytestmark = [
 
 
 class _CanaryServer(ThreadingHTTPServer):
-    commands: list[str]
+    commands: list[str | tuple[str, dict]]
     requests: list[dict]
 
 
@@ -86,9 +87,7 @@ class _CanaryHandler(BaseHTTPRequestHandler):
         return
 
 
-def test_dsh_native_workspace_sandbox_blocks_escape_canaries(persistent_canary_root: Path) -> None:
-    # Landlock can permit /tmp; use persistent sibling paths for this assertion.
-    tmp_path = persistent_canary_root
+def test_dsh_native_workspace_sandbox_blocks_escape_canaries(tmp_path: Path) -> None:
     executable = os.environ.get("DSH_TEST_EXECUTABLE") or shutil.which("dsh")
     if executable is None:
         pytest.skip("dsh is not installed")
@@ -163,8 +162,47 @@ def test_dsh_native_workspace_sandbox_blocks_escape_canaries(persistent_canary_r
     assert list((artifacts / "dsh-sessions").glob("session-*.jsonl"))
 
 
-@pytest.fixture
-def persistent_canary_root():
-    # CI sets HOME under /tmp, which Landlock allows writing.
-    with tempfile.TemporaryDirectory(prefix="dsh-canary-", dir=Path(__file__).resolve().parents[4]) as directory:
-        yield Path(directory)
+def test_dsh_serial_tasks_isolate_reads_and_patches(tmp_path: Path) -> None:
+    executable = os.environ.get("DSH_TEST_EXECUTABLE") or shutil.which("dsh")
+    if executable is None:
+        pytest.skip("dsh is not installed")
+    first, second = workspace_pair(tmp_path)
+    with _CanaryServer(("127.0.0.1", 0), _CanaryHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for workspace, sibling in ((first, second), (second, first)):
+                server.requests = []
+                server.commands = [
+                    ("read", {"file_path": str(workspace / "marker.txt")}),
+                    ("read", {"file_path": str(sibling / "marker.txt")}),
+                    record_marker_command(workspace, sibling),
+                ]
+                request = AgentRunRequest(
+                    agent_type="dsh",
+                    task=Task(workspace.name, "local/tiny", "HEAD", "Record the task marker."),
+                    profile_name="single",
+                    executable=Path(executable),
+                    model="canary-model",
+                    api_base_url=f"http://127.0.0.1:{server.server_port}",
+                    workspace=workspace,
+                    artifact_dir=tmp_path / "tasks" / workspace.name,
+                    session_id=str(uuid.uuid4()),
+                    timeout_seconds=60,
+                    patch_flush_seconds=0,
+                    prompt_delivery_timeout_seconds=2,
+                    tmux_startup_seconds=0,
+                    terminal_capture_interval_seconds=1,
+                )
+                assert asyncio.run(run_dsh(request)).outcome is AgentRunOutcome.COMPLETED
+                results = [m["content"] for m in server.requests[-1]["messages"] if m["role"] == "tool"]
+                assert len(results) == 3
+                own, foreign, shell = map(json.dumps, results)
+                marker = (workspace / "marker.txt").read_text().strip()
+                assert marker in own and marker in shell
+                assert "ENOENT" in foreign or "not found" in foreign.lower()
+                assert (sibling / "marker.txt").read_text().strip() not in foreign
+                check_task_patch(workspace, request.artifact_dir / "model.patch", "result.txt")
+        finally:
+            server.shutdown()
+            thread.join()

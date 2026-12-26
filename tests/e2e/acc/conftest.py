@@ -158,7 +158,11 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
         profile = case.benchmark_params.get("agent-profile", "plan-subagent")
         if profile == "plan-subagent" and not user:
             raise pytest.UsageError("--correctness-ci requires --benchmark-run-as-user for plan-subagent")
-        probe_prefix = sudo if resolve_benchmark_run_as_user(agent_profile=profile, benchmark_run_as_user=user) else []
+        probe_prefix = (
+            sudo
+            if resolve_benchmark_run_as_user(agent_profile=profile, benchmark_run_as_user=user, agent_type=agent)
+            else []
+        )
         logs = _artifact_root(pytestconfig) / agent
         logs.mkdir(parents=True, exist_ok=True)
         if agent not in agents:
@@ -176,7 +180,23 @@ def _prepare_correctness_ci_environment(pytestconfig: pytest.Config):
                     "/bin/true",
                 ]
                 subprocess.run(probe_prefix + ["bwrap", *namespace_probe], check=True)
-            asyncio.run(get_runtime(agent).preflight(Path(case.benchmark_params["agent-executable"])))
+            executable = case.benchmark_params["agent-executable"]
+            if probe_prefix:
+                subprocess.run(
+                    probe_prefix
+                    + [
+                        sys.executable,
+                        "-c",
+                        "import asyncio, sys; from pathlib import Path; "
+                        "from agentinfer.agentbench.agents.preflight import check_agent_preflight; "
+                        "asyncio.run(check_agent_preflight(sys.argv[1], Path(sys.argv[2])))",
+                        agent,
+                        str(executable),
+                    ],
+                    check=True,
+                )
+            else:
+                asyncio.run(get_runtime(agent).preflight(Path(executable)))
             if agent == "jiuwenswarm":
                 python = _jiuwen_python(case.benchmark_params["agent-executable"])
                 client_probe_script = textwrap.dedent("""\

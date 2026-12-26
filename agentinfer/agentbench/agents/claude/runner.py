@@ -8,12 +8,16 @@ import json
 import os
 import shlex
 import subprocess
+import tempfile
 import time
 import traceback
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...benchkit.workspace import export_patch, workspace_has_changes
+from ...benchkit.patch import export_task_patch, prepare_baseline
+from ...benchkit.sandbox import task_cli_command
+from ...benchkit.workspace import WorkspaceProcessOwner
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from .interaction import InteractionContext, InteractionController, InteractionState, handler_types_for_profile
 from .profiles import get_profile
@@ -138,12 +142,12 @@ async def _file_signature_async(path: Path) -> tuple[int, int]:
     return stat.st_mtime_ns, stat.st_size
 
 
-async def _export_patch_async(workspace: Path) -> str:
-    return await asyncio.to_thread(export_patch, workspace)
-
-
-async def _workspace_has_changes_async(workspace: Path) -> bool:
-    return await asyncio.to_thread(workspace_has_changes, workspace)
+async def _export_patch_async(workspace: Path, baseline: Path, deadline: float) -> bytes:
+    owner = WorkspaceProcessOwner(deadline)
+    try:
+        return await asyncio.to_thread(export_task_patch, workspace, baseline, None, owner)
+    finally:
+        owner.terminate_all()
 
 
 async def _sleep_with_deadline(delay: float, deadline: float) -> bool:
@@ -191,6 +195,7 @@ async def _collect_final_evidence(
     loader: TranscriptLoader,
     claude_state_dir: Path,
     transcript_path: Path,
+    baseline: Path,
 ) -> None:
     finalization_deadline = time.monotonic() + _FINALIZATION_TIMEOUT_SECONDS
 
@@ -212,16 +217,23 @@ async def _collect_final_evidence(
         await _write_transcript_jsonl_async(transcript_path, transcript)
         result.transcript = str(transcript_path)
 
-    patch = await _export_patch_async(request.workspace)
+    patch = await _export_patch_async(request.workspace, baseline, finalization_deadline)
     if patch:
-        await _write_text_async(request.artifact_dir / "model.patch", patch)
+        await asyncio.to_thread((request.artifact_dir / "model.patch").write_bytes, patch)
         result.has_patch = True
-        result.patch_bytes = len(patch.encode("utf-8"))
+        result.patch_bytes = len(patch)
 
 
 async def run_claude(request: AgentRunRequest) -> AgentRunResult:
     """Run one task through Claude Code and return its benchmark result."""
 
+    request = replace(request, workspace=request.workspace.resolve(), artifact_dir=request.artifact_dir.resolve())
+    request.artifact_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=request.artifact_dir, prefix="claude-baseline-") as directory:
+        return await _run_claude(request, Path(directory))
+
+
+async def _run_claude(request: AgentRunRequest, baseline: Path) -> AgentRunResult:
     profile = get_profile(request.profile_name)
     artifact_dir = request.artifact_dir
     session_id = request.session_id
@@ -241,7 +253,6 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
     launch_task: asyncio.Task[None] | None = None
     cancellation: asyncio.CancelledError | None = None
 
-    await _mkdir_async(artifact_dir)
     prompt = profile.build_prompt(request.task)
     prompt_path = artifact_dir / "prompt.txt"
     await _write_text_async(prompt_path, prompt)
@@ -263,22 +274,6 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
         request.api_base_url,
         request.model,
     )
-    command = [
-        str(request.executable),
-        "--session-id",
-        session_id,
-        "--settings",
-        str(settings_path),
-        "--permission-mode",
-        profile.permission_mode,
-        "--model",
-        request.model,
-        "--disable-slash-commands",
-        "--disallowedTools",
-        ",".join(profile.tool_policy.disallowed_tools),
-    ]
-    await _write_text_async(artifact_dir / "claude-launch-command.txt", shlex.join(command) + "\n")
-
     state = InteractionState()
     controller = InteractionController(
         handler_types_for_profile(profile.interaction_profile),
@@ -289,7 +284,33 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
     stuck_detector = StuckDetector()
 
     try:
+        setup = WorkspaceProcessOwner(task_deadline)
+        try:
+            await asyncio.to_thread(prepare_baseline, request.workspace, baseline, setup)
+        finally:
+            setup.terminate_all()
         _remaining_seconds(task_deadline)
+        command = [
+            *task_cli_command(
+                request.executable,
+                request.workspace,
+                claude_state_dir,
+                runtime_paths=[Path(__file__).with_name("fence.py")],
+                readonly=(settings_path,),
+            ),
+            "--session-id",
+            session_id,
+            "--settings",
+            str(settings_path),
+            "--permission-mode",
+            profile.permission_mode,
+            "--model",
+            request.model,
+            "--disable-slash-commands",
+            "--disallowedTools",
+            ",".join(profile.tool_policy.disallowed_tools),
+        ]
+        await _write_text_async(artifact_dir / "claude-launch-command.txt", shlex.join(command) + "\n")
         tmux_owned = True
         launch_task = asyncio.create_task(
             asyncio.to_thread(
@@ -429,7 +450,7 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
                 if action.kind == "send_keys":
                     await _send_keys_async(target, task_deadline, action.keys)
                 elif action.kind == "check_workspace":
-                    if await _workspace_has_changes_async(request.workspace):
+                    if await _export_patch_async(request.workspace, baseline, task_deadline):
                         result.termination_reason = TerminationReason.IDLE_AFTER_PATCH
                         break
             else:
@@ -451,6 +472,7 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
                     loader,
                     claude_state_dir,
                     transcript_path,
+                    baseline,
                 ),
                 timeout=request.patch_flush_seconds + _FINALIZATION_TIMEOUT_SECONDS,
             )

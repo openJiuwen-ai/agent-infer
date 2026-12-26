@@ -12,6 +12,7 @@ import pytest
 
 from agentinfer.agentbench.agents.zcode import stream
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
+from tests.agentbench.agents.zcode.test_zcode_bridge import mock_cli_sandbox
 from tests.agentbench.agents.zcode.test_zcode_integration import ZCodeMockServer
 from tests.agentbench.helpers.dsh_mock_server import seed_tasks
 from tests.helpers.marks import test_marks
@@ -104,6 +105,7 @@ def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
     from agentinfer.agentbench.benchkit.dataset import Task
 
+    mock_cli_sandbox(monkeypatch)
     seed_tasks(tmp_path, 1)
     error = {"name": "TypeError", "cause": {"code": "UND_ERR_BODY_TIMEOUT"}}
     event = {"event": "model.sdk.stream.failed", "timestamp": "2026-11-10T00:00:00Z", "error": error}
