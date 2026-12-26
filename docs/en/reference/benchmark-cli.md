@@ -59,6 +59,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--agent-type {claude,jiuwenswarm,dsh}` | Enum | `agent.type` |
 | `--agent-profile PROFILE` | Enum | `agent.profile` |
 | `--agent-executable PATH` | Path or command name | `agent.executable` |
+| `--agent-plugin SPEC` | Repeatable plugin path, package, or install spec | `agent.plugins` |
 | `--context-window INT` | `>= 1` | `agent.context_window` |
 | `--max-tokens INT` | `>= 1` | `agent.max_tokens` |
 | `--base-url URL` | HTTP URL | `backend.base_url` |
@@ -72,6 +73,10 @@ for the transparent upstream and `--metrics-url` for vLLM metrics.
 DSH and ZCode use these agent token budgets. Set `--context-window` to the served model's context limit.
 Omitting these flags preserves the YAML values or built-in defaults. Claude Code uses its own environment
 variables for token budgets.
+
+`--agent-plugin SPEC` is DSH-only and repeatable. Passing one or more `--agent-plugin` flags overrides
+YAML `agent.plugins`, resolves local paths relative to the current directory, and stages each plugin into
+every task's isolated `DSH_HOME`. Use YAML `agent.plugins` when passing per-plugin `id` or `config` blocks.
 
 Terminal-Bench skips scoring by default. Add `--with-correctness` to run Harbor's verifier for each task.
 After a completed batch, the command exits with code 1 when scoring was requested and no task has a valid

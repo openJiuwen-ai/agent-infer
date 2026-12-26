@@ -17,7 +17,7 @@ from types import UnionType
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, load_config
+from .config import AgentBenchConfig, AgentPluginConfig, load_config, resolve_plugin_config_paths
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
@@ -182,15 +182,18 @@ def _schema_override_payload(
 def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> AgentBenchConfig:
     """Apply explicit CLI values and revalidate the complete configuration."""
 
-    return typing.cast(
-        AgentBenchConfig,
-        _apply_schema_overrides(
-            args,
-            config,
-            AgentBenchConfig,
-            _OVERRIDES,
-        ),
-    )
+    payload = config.model_dump(mode="python")
+    normalized = _schema_override_payload(args, _OVERRIDES)
+    for section, values in normalized.items():
+        payload[section].update(values)
+    cli_plugins = getattr(args, "agent_plugins", None)
+    if cli_plugins is not None:
+        cwd = Path.cwd()
+        payload["agent"]["plugins"] = [
+            resolve_plugin_config_paths(AgentPluginConfig.model_validate(item), cwd).model_dump(mode="python")
+            for item in cli_plugins
+        ]
+    return AgentBenchConfig.model_validate(payload)
 
 
 def _apply_replay_cli_overrides(
@@ -252,6 +255,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--config", type=Path, default=None)
     run.add_argument("--with-correctness", action="store_true", help="Run the dataset's official correctness checks")
     run.add_argument("--evaluation-config", type=Path, help="SWE-bench evaluation YAML; requires --with-correctness")
+    run.add_argument(
+        "--agent-plugin",
+        dest="agent_plugins",
+        action="append",
+        default=None,
+        metavar="SPEC",
+        help="DSH plugin path, package name, or install spec (repeatable; overrides YAML agent.plugins)",
+    )
     _register_run_args(run)
 
     replay = commands.add_parser(
@@ -312,6 +323,9 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
             args,
             _REPLAY_OVERRIDES if args.command == "replay" else _OVERRIDES,
         )
+        if args.command == "run" and getattr(args, "agent_plugins", None) is not None:
+            overrides = typing.cast(dict[str, object], metadata["overrides"])
+            overrides["agent_plugins"] = list(args.agent_plugins)
         if args.command == "replay":
             _replay(args, metadata)
         else:
