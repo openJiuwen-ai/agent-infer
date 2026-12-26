@@ -100,17 +100,21 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 
 ## `request_proxy`
 
-例如，可将 `request_proxy.forward_request_headers` 设为 `[X-Job-Label, Traceparent]`。
-只填写非敏感的元数据头名。客户端为每次请求单独提供值。代理去除值两端的空白后，只转发非空的可打印
-ASCII 文本。重复出现的字段和由 `Connection` 指定为逐跳的字段会被忽略。
-原有认证和身份处理保持不变，请求轨迹中不会新增这些头的值。
-头名可包含英文字母、数字和连字符。配置含通配符、重复头名或 `Host`、`Cookie`、`Authorization`
-等保留头时，启动校验会报错。
+将 `request_proxy.forward_request_headers` 设为 `[X-Job-Label, Traceparent]` 可按名称转发元数据。
+在可信评测环境中可设为 `["*"]`，新增业务头无需逐一修改配置。YAML 中的星号需要加引号且只能单独使用。
+混用星号和头名、重复名称、部分通配符或显式填写 `Host`、`Cookie`、`Authorization` 等保留头都会导致校验失败。
+
+额外头名可包含英文字母、数字和连字符。代理逐请求读取单个非空的可打印 ASCII 值，
+跳过重复字段和逐跳头，包括 `Connection` 指定的字段。通配模式还排除 Cookie、常见凭据头、
+代理来源信息和保留的 `Content-*` 字段。HTTP 客户端生成 `Host` 和 `Content-Length`。
+协议头、身份头和认证沿用原有逻辑。配置上游密钥后，由该密钥替代客户端凭据。额外头值不会写入请求轨迹。
+
+代理无法识别任意业务字段中的敏感数据。如果自定义头可能包含密钥，请按名称明确放行。
 
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `listen_url` | `http://127.0.0.1:0` | 必须是 HTTP loopback URL；端口 `0` 表示自动选择。 |
-| `forward_request_headers` | `[]` | 额外转发给模型端点的客户端请求头，按名称精确匹配，忽略大小写。 |
+| `forward_request_headers` | `[]` | 额外转发的客户端请求头，按名称精确匹配且忽略大小写，或单独使用 `"*"`。 |
 | `request_timeout_seconds` | `3600` | 转发请求超时，必须 `>= 1`。 |
 | `startup_timeout_seconds` | `120.0` | 代理启动超时，必须 `>= 0`。 |
 | `shutdown_timeout_seconds` | `30.0` | 等待在途请求结束的超时，必须 `> 0`。 |

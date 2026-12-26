@@ -32,7 +32,7 @@ from agentinfer.scheduling.identity import (
     parse_agent_identity as parse_canonical_identity,
 )
 
-from ..proxy_headers import HOP_BY_HOP_HEADERS, normalize_forward_headers
+from ..proxy_headers import HOP_BY_HOP_HEADERS, normalize_forward_headers, select_extra_headers
 from .observers import _normalize_usage
 from .request_trace import RequestFact, RequestTraceWriter, TraceHealth
 
@@ -144,6 +144,9 @@ class RequestProxyServer:
                     content=body,
                     headers=_upstream_headers(request.headers, self._upstream_api_key, self._forward_request_headers),
                 )
+                if self._forward_request_headers == ("*",):
+                    # HTTPX may add cookies from an earlier upstream response after header filtering.
+                    upstream_request.headers.pop("cookie", None)
                 response = await self.client.send(upstream_request, stream=True)
             except asyncio.CancelledError:
                 self._submit_safely(identity, request_id, started, started_clock, None, None, {}, "request cancelled")
@@ -489,16 +492,12 @@ def _upstream_headers(headers: Headers, api_key: str | None = None, extra: tuple
     forwarded = {key: value for key, value in headers.items() if key.lower() in _PROTOCOL_REQUEST_HEADERS}
     forwarded.update(select_router_headers(headers))
     if extra:
-        # Connection can nominate additional hop-by-hop fields. Never shadow
-        # the existing protocol and identity policies or pick an ambiguous value.
-        excluded = {key.lower() for key in forwarded}
-        excluded.update(part.strip().lower() for value in headers.getlist("connection") for part in value.split(","))
-        for name in extra:
-            if name in excluded:
-                continue
-            values = headers.getlist(name)
-            if len(values) == 1 and (value := values[0].strip()) and value.isascii() and value.isprintable():
-                forwarded[name] = value
+        # Connection can nominate protocol and identity fields as well as custom metadata.
+        connection = {part.strip().lower() for value in headers.getlist("connection") for part in value.split(",")}
+        if extra == ("*",):
+            forwarded = {key: value for key, value in forwarded.items() if key.lower() not in connection}
+        excluded = connection | {key.lower() for key in forwarded}
+        forwarded.update(select_extra_headers(headers.items(), extra, excluded))
     if api_key is not None:
         forwarded = {
             key: value for key, value in forwarded.items() if key.lower() not in {"authorization", "x-api-key"}

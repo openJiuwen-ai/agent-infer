@@ -241,6 +241,8 @@ def test_request_proxy_header_names_are_opt_in(tmp_path: Path) -> None:
     path.write_text("request_proxy:\n  forward_request_headers: [X-Job-Label, Traceparent]\n", encoding="utf-8")
     config = load_config(path)
     assert config.request_proxy.forward_request_headers == ("x-job-label", "traceparent")
+    path.write_text('request_proxy:\n  forward_request_headers: ["*"]\n', encoding="utf-8")
+    assert load_config(path).request_proxy.forward_request_headers == ("*",)
 
 
 @pytest.mark.parametrize(
@@ -250,6 +252,10 @@ def test_request_proxy_header_names_are_opt_in(tmp_path: Path) -> None:
         ["X-Job", "x-job"],
         [""],
         ["X-*"],
+        "*",
+        ["*", "X-Job"],
+        ["X-Job", "*"],
+        ["*", "*"],
         ["Bad Name"],
         ["X-Job\r\nHost"],
         ["Host"],
