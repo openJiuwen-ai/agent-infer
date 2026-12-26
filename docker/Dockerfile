@@ -58,12 +58,14 @@ ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple/
 
 # Keep AgentInfer settings in VllmConfig for the scheduler. The Ascend
 # plugin must exclude this extension from its strict backend-only schema.
+# Serve drops privileges, so its UID must be able to load the bundled custom ops.
 RUN if [ "$CI_ACCELERATOR" = ascend ]; then \
       python3 -c 'import sys; assert sys.version_info >= (3, 11)' \
       && config="$(python3 -c 'import importlib.util as u; print(next(iter(u.find_spec("vllm_ascend").submodule_search_locations)))')/ascend_config.py" \
       && test "$(grep -c '^    _NON_USER_INPUT_KEYS = {' "$config")" = 1 \
       && sed -i '/^    _NON_USER_INPUT_KEYS = {/a\        "agentcache",' "$config" \
-      && python3 -m py_compile "$config"; \
+      && python3 -m py_compile "$config" \
+      && chmod -R a+rX "$(dirname "$config")/_cann_ops_custom"; \
     else \
       nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
       && pip install --no-cache-dir --no-deps --force-reinstall "nvidia-nvjitlink==${nvjitlink_version}" \
