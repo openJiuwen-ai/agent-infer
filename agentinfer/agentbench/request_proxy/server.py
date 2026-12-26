@@ -19,6 +19,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
 
 from agentinfer.scheduling.headers import (
@@ -31,6 +32,7 @@ from agentinfer.scheduling.identity import (
     parse_agent_identity as parse_canonical_identity,
 )
 
+from ..proxy_headers import HOP_BY_HOP_HEADERS, normalize_forward_headers, select_extra_headers
 from .observers import _normalize_usage
 from .request_trace import RequestFact, RequestTraceWriter, TraceHealth
 
@@ -46,18 +48,6 @@ _PROTOCOL_REQUEST_HEADERS = frozenset(
         "x-api-key",
     }
 )
-_HOP_BY_HOP_HEADERS = frozenset(
-    {
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -69,6 +59,7 @@ class RequestProxyLaunchConfig:
     upstream_url: str
     run_id: str
     trace_path: Path
+    forward_request_headers: tuple[str, ...] = field(default=(), kw_only=True)
     request_timeout_seconds: float
     shutdown_timeout_seconds: float
     shutdown_token: str
@@ -92,12 +83,14 @@ class RequestProxyServer:
         shutdown_timeout_seconds: float = 30,
         shutdown_callback: Callable[[], None] | None = None,
         *,
+        forward_request_headers: tuple[str, ...] = (),
         upstream_api_key: str | None = None,
     ) -> None:
         self.upstream_url = upstream_url.rstrip("/")
         if endpoint not in _build_usage_observers():
             raise ValueError(f"unsupported request proxy endpoint: {endpoint!r}")
         self.endpoint = endpoint
+        self._forward_request_headers = normalize_forward_headers(forward_request_headers)
         self.run_id = run_id
         self.writer = writer
         self.shutdown_token = shutdown_token
@@ -149,8 +142,11 @@ class RequestProxyServer:
                     "POST",
                     f"{self.upstream_url}{self.endpoint}",
                     content=body,
-                    headers=_upstream_headers(request.headers, self._upstream_api_key),
+                    headers=_upstream_headers(request.headers, self._upstream_api_key, self._forward_request_headers),
                 )
+                if self._forward_request_headers == ("*",):
+                    # HTTPX may add cookies from an earlier upstream response after header filtering.
+                    upstream_request.headers.pop("cookie", None)
                 response = await self.client.send(upstream_request, stream=True)
             except asyncio.CancelledError:
                 self._submit_safely(identity, request_id, started, started_clock, None, None, {}, "request cancelled")
@@ -340,20 +336,31 @@ class RequestProxyServer:
             return self._close_health
 
 
-async def _serve_request_proxy(config: RequestProxyLaunchConfig) -> None:
-    writer = RequestTraceWriter(config.trace_path)
-    uvicorn_server: uvicorn.Server
-    proxy = RequestProxyServer(
+def build_request_proxy(
+    config: RequestProxyLaunchConfig,
+    writer: RequestTraceWriter,
+    shutdown_callback: Callable[[], None] | None = None,
+) -> RequestProxyServer:
+    """Build the proxy for one launch config so every spawn path shares the wiring."""
+
+    return RequestProxyServer(
         config.upstream_url,
         config.run_id,
         writer,
         config.request_timeout_seconds,
         config.shutdown_token,
+        forward_request_headers=config.forward_request_headers,
         shutdown_timeout_seconds=config.shutdown_timeout_seconds,
-        shutdown_callback=lambda: setattr(uvicorn_server, "should_exit", True),
+        shutdown_callback=shutdown_callback,
         endpoint=config.endpoint,
         upstream_api_key=config.upstream_api_key,
     )
+
+
+async def _serve_request_proxy(config: RequestProxyLaunchConfig) -> None:
+    writer = RequestTraceWriter(config.trace_path)
+    uvicorn_server: uvicorn.Server
+    proxy = build_request_proxy(config, writer, lambda: setattr(uvicorn_server, "should_exit", True))
     uvicorn_server = uvicorn.Server(
         uvicorn.Config(proxy.app, host=config.host, port=config.port, log_level="warning", access_log=False)
     )
@@ -481,9 +488,16 @@ def _request_fact_identity(headers: Mapping[str, str], body: bytes) -> AgentRequ
     )
 
 
-def _upstream_headers(headers: Mapping[str, str], api_key: str | None = None) -> dict[str, str]:
+def _upstream_headers(headers: Headers, api_key: str | None = None, extra: tuple[str, ...] = ()) -> dict[str, str]:
     forwarded = {key: value for key, value in headers.items() if key.lower() in _PROTOCOL_REQUEST_HEADERS}
     forwarded.update(select_router_headers(headers))
+    if extra:
+        # Connection can nominate protocol and identity fields as well as custom metadata.
+        connection = {part.strip().lower() for value in headers.getlist("connection") for part in value.split(",")}
+        if extra == ("*",):
+            forwarded = {key: value for key, value in forwarded.items() if key.lower() not in connection}
+        excluded = connection | {key.lower() for key in forwarded}
+        forwarded.update(select_extra_headers(headers.items(), extra, excluded))
     if api_key is not None:
         forwarded = {
             key: value for key, value in forwarded.items() if key.lower() not in {"authorization", "x-api-key"}
@@ -493,7 +507,7 @@ def _upstream_headers(headers: Mapping[str, str], api_key: str | None = None) ->
 
 
 def _response_headers(headers: httpx.Headers) -> dict[str, str]:
-    return {key: value for key, value in headers.items() if key.lower() not in _HOP_BY_HOP_HEADERS | {"content-length"}}
+    return {key: value for key, value in headers.items() if key.lower() not in HOP_BY_HOP_HEADERS | {"content-length"}}
 
 
 def _int_or_none(value: object) -> int | None:

@@ -41,6 +41,7 @@ request_proxy:
   request_timeout_seconds: 3600
   startup_timeout_seconds: 120.0
   shutdown_timeout_seconds: 30.0
+  forward_request_headers: []
 ```
 
 ## `experiment`
@@ -103,9 +104,25 @@ the run before any task starts. The field is unsupported for DSH and ZCode.
 
 ## `request_proxy`
 
+Set `request_proxy.forward_request_headers` to `[X-Job-Label, Traceparent]` to forward specific
+metadata, or to `["*"]` to include newly introduced headers in a trusted evaluation environment.
+Quote the wildcard in YAML and use it alone. Mixed lists, duplicate names, partial wildcards and
+reserved names such as `Host`, `Cookie` and `Authorization` fail validation.
+
+Extra names use letters, digits and hyphens. The proxy accepts a single nonempty, printable ASCII
+value per request and skips hop-by-hop fields, including fields named by `Connection`.
+Wildcard mode also excludes cookies, common credential names, forwarding headers and reserved
+`Content-*` fields. The HTTP client generates `Host` and `Content-Length`. Existing protocol,
+identity and authentication rules still apply. A configured upstream key replaces client credentials.
+Extra header values are not added to the request trace.
+
+Use an explicit list if custom headers might contain secrets. The proxy cannot identify sensitive
+data hidden in arbitrary business fields.
+
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
 | `listen_url` | `http://127.0.0.1:0` | Must be an HTTP loopback URL; port `0` selects a free port. |
+| `forward_request_headers` | `[]` | Extra client headers to forward, matched by case-insensitive name or a single `"*"`. |
 | `request_timeout_seconds` | `3600` | Forwarded request timeout; must be `>= 1`. |
 | `startup_timeout_seconds` | `120.0` | Proxy startup timeout; must be `>= 0`. |
 | `shutdown_timeout_seconds` | `30.0` | Bounded in-flight shutdown wait; must be `> 0`. |
