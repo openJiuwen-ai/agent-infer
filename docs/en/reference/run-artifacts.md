@@ -81,6 +81,10 @@ These error logs are created only when the corresponding operation fails. A Clau
 `timeout` when the task deadline has expired; an individual terminal operation timeout remains `harness_error` before
 that deadline. Patch export failure changes a completed task to failed while preserving an existing task failure reason.
 
+A Claude assistant event marked `isApiErrorMessage: true` does not complete the task, even when its stop reason is
+`end_turn` or `stop_sequence`. A later successful assistant turn can still complete the task. If the run ends without
+recovering, check `transcript.jsonl` for the API error alongside the runner's termination reason.
+
 Credentials enter through the launch environment and must not appear in settings, command, or log artifacts. If a
 secret appears, do not share the result directory and rotate the credential immediately.
 
