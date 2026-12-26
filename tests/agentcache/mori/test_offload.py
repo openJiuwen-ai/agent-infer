@@ -211,7 +211,6 @@ def test_h2d_visible_for_lpm_without_publishing_early(cache, native_load, valid_
     scheduler = make_scheduler()
     scheduler.kv_cache_manager = manager
     scheduler.tree_cache.cache_controller = offload
-    scheduler.new_token_ratio = 0.7
     scheduler.failed_decodes = set()
     scheduler.dense_kv = True
     assert scheduler._order_waiting([unrelated, follows])[0] is follows

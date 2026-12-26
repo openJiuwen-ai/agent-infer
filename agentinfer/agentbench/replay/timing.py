@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Deterministic same-agent interval models for Trace Replay."""
+"""Deterministic interval models for Trace Replay."""
 
 from __future__ import annotations
 
@@ -128,6 +128,12 @@ def backend_sampling_seed(
     return int.from_bytes(digest[:4], "big") & 0x7FFFFFFF
 
 
+def _cap_interval(interval: float, max_idle_seconds: float | None) -> float:
+    if max_idle_seconds is None:
+        return interval
+    return min(interval, max_idle_seconds)
+
+
 def effective_interval_seconds(
     config: ReplayConfig,
     request: ReplayRequest,
@@ -138,18 +144,21 @@ def effective_interval_seconds(
 
     if request.send_after is None and request.delay_seconds == 0:
         return 0.0
+    gap_scale = 1.0 if config.trace_gap_scale is None else config.trace_gap_scale
     if request.dependency_kind != "same_agent":
-        return request.delay_seconds
+        interval = max(0.0, request.delay_seconds * gap_scale)
+        return _cap_interval(interval, config.max_replay_idle_seconds)
     if config.interval_mode == "trace":
         if request.same_agent_gap_seconds is None:
             raise ValueError(f"trace interval is unavailable for request {request.key}")
-        return max(
+        interval = max(
             0.0,
-            request.same_agent_gap_seconds * config.trace_same_agent_gap_scale
+            request.same_agent_gap_seconds * config.trace_same_agent_gap_scale * gap_scale
             + config.trace_same_agent_gap_offset_seconds,
         )
+        return _cap_interval(interval, config.max_replay_idle_seconds)
     if model is None or model.mode != "lognormal" or runtime_session_id is None:
         raise ValueError("lognormal interval sampling requires a model and runtime_session_id")
     assert model.mu is not None and model.sigma is not None
     uniform = deterministic_uniform(config.sample_seed, runtime_session_id, request.key)
-    return _lognormal_quantile(uniform, model.mu, model.sigma)
+    return _cap_interval(_lognormal_quantile(uniform, model.mu, model.sigma), config.max_replay_idle_seconds)

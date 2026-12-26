@@ -58,6 +58,16 @@ Host checkout fallback uses the same proxy; install the
 
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
 
+Preparing the same directory again reuses a complete SWE-bench Verified export. Preparation
+uses a file lock and publishes the manifest after the index and selection, allowing interrupted
+exports to be retried. Repository caches reuse each task's `base_commit`, and each run exports
+a separate workspace for agent edits. Cache writes are locked and fetched commits retain Git refs.
+
+The CI accuracy service persists the dataset directory on the Docker host at
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`. Set this variable before
+running Compose to choose another location. Subsequent builds on that host reuse task inputs
+and source commits while producing fresh workspaces and evaluation results.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0
@@ -357,6 +367,8 @@ The `single` profile runs without plan mode and omits `exit_plan_mode` from the 
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
+After implementation and verification, the lead reports the changes and test results (including any required tests
+that failed or were not run) in a text-only final response without calling tools.
 
 The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
 A fourth identical read within the last eight tool calls
@@ -512,6 +524,12 @@ Run JiuwenSwarm on Linux with `bwrap`. Install `workswarm==0.2.8` (`openjiuwen==
 and AgentInfer in the agent environment.
 The executable remains `jiuwenswarm`. The aliases `code.normal` and `code.team` normalize to
 `agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
+
+Both profiles run unattended in normal code mode. AgentBench hides `switch_mode`, `enter_plan_mode` and
+`exit_plan_mode` from the model. If the leader, a teammate or a subagent still requests one of these tools,
+it receives a tool error and can continue in the original mode. No approval is granted automatically.
+A real `chat.ask_user_question` or `plan.approval_required` event still fails the task with
+`confirmation_hang`, even if the agent has already produced a patch.
 
 Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
 N counts cumulative successful child launches across the entire task, including teammates and descendants,

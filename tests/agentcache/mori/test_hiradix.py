@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 try:
@@ -13,6 +15,10 @@ except ImportError:
 from vllm.v1.core.kv_cache_utils import BlockHash, make_block_hash_with_group_id
 
 from agentinfer.agentcache.mori.engine.kv.offload import MoriHiCacheController
+from agentinfer.agentcache.mori.runtime.controller import ProgramOperation
+from agentinfer.agentcache.mori.runtime.program_cache import HiRadixProgramCache
+from agentinfer.scheduling.domain import ProgramRef
+from agentinfer.scheduling.transitions import ProgramPlacement
 from tests.agentcache.mori.helpers import _request, _test_controller, backup, insert, key
 from tests.helpers.marks import test_marks
 
@@ -285,3 +291,76 @@ def test_stamp_visits_ancestors_when_endpoint_already_has_same_owner(cache):
     page.shared = False
     cache.stamp(endpoint, "waiting")
     assert page.shared
+
+
+def test_atomic_placement_undoes_earlier_warm_mark(cache, monkeypatch):
+    warm, victim = ProgramRef("warm", 2), ProgramRef("victim", 4)
+    cache.placement.current_ref = {ref.program_id: ref for ref in (warm, victim)}.get
+    cache.placement.mark(warm, "async")
+    cache.placement.mark(victim, "interactive")
+    before = cache.placement.placements()
+    mark = cache.placement.mark
+
+    def reject(ref, placement):
+        if ref == victim:
+            raise ValueError("injected victim rejection")
+        mark(ref, placement)
+
+    monkeypatch.setattr(cache.placement, "mark", reject)
+    with pytest.raises(ValueError, match="injected victim"):
+        HiRadixProgramCache(cache).apply_program_ops_atomic(
+            (
+                ProgramOperation(warm, ProgramPlacement.INACTIVE, True),
+                ProgramOperation(victim, ProgramPlacement.ASYNC),
+            )
+        )
+    assert cache.placement.placements() == before
+    assert not cache.forced_cold_programs
+
+
+def test_atomic_placement_rejects_mixed_release_before_marking(cache):
+    victim, other = ProgramRef("victim", 0), ProgramRef("other", 0)
+    cache.placement.current_ref = {ref.program_id: ref for ref in (victim, other)}.get
+    cache.placement.mark(victim, "interactive")
+    cache.placement.mark(other, "async")
+    before = cache.placement.placements()
+
+    with pytest.raises(ValueError, match="cannot include a release"):
+        HiRadixProgramCache(cache).apply_program_ops_atomic(
+            (ProgramOperation(victim, ProgramPlacement.INACTIVE, True), ProgramOperation(other, None))
+        )
+
+    assert cache.placement.placements() == before
+    assert not cache.forced_cold_programs
+
+
+def test_relief_first_step_credits_only_pinned_hbm_hits(cache):
+    first, second = insert(cache, (1, 2))
+    cache.device.pool.touch([first])
+    request = _request("queued", (1, 2), 49)
+    assert second.ref_cnt == 0
+    assert HiRadixProgramCache(cache).first_step_tokens(request) == 48
+    assert first.ref_cnt == 1 and second.ref_cnt == 0
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_pressure_eviction_checks_host_suffix_pins(cache, pinned):
+    prefix, suffix = insert(cache, (1, 2), program="displaced")
+    (copy,) = backup(cache, [suffix])
+    ref = cache.placement.register("displaced")
+    assert ref is not None
+    for page_id in (1, 2):
+        cache.pages[key(page_id)].program = ref
+    cache.placement.current_ref = lambda name: ref if name == ref.program_id else None
+    cache.device.pool.evict_blocks({suffix.block_id})
+    if pinned:
+        cache.host.pool.touch([copy])
+    HiRadixProgramCache(cache).apply_program_ops_atomic(
+        (ProgramOperation(ref, ProgramPlacement.INACTIVE, force_cold=True),)
+    )
+    cache.cache_controller = SimpleNamespace()
+
+    staged, skipped = cache._demote_device_edge([prefix.block_id], frozenset())
+    assert staged == []
+    assert skipped == ({prefix.block_id} if pinned else set())
+    assert bool(cache.pages) == pinned

@@ -100,12 +100,33 @@ class ReplayConfig(ReplayStrictModel):
     trace_same_agent_gap_scale: float = Field(
         1.0,
         ge=0,
-        description="Scale historical completion-to-next-start gaps between requests from the same Agent.",
+        description=(
+            "Scale historical completion-to-next-start gaps between requests from the same Agent "
+            "(does not scale cross-agent gaps)."
+        ),
         json_schema_extra={"cli": True},
     )
     trace_same_agent_gap_offset_seconds: float = Field(
         0.0,
         description="Signed offset applied after scaling a same-Agent Trace request gap.",
+        json_schema_extra={"cli": True},
+    )
+    trace_gap_scale: float | None = Field(
+        None,
+        ge=0,
+        description=(
+            "Optional scale factor applied to all historical Trace gaps regardless of dependency_kind "
+            "(multiplies trace_same_agent_gap_scale for same-agent trace gaps)."
+        ),
+        json_schema_extra={"cli": True},
+    )
+    max_replay_idle_seconds: float | None = Field(
+        None,
+        ge=0,
+        description=(
+            "Optional upper bound in seconds for any single planned pre-request idle wait "
+            "(does not cap timing_dependency simulated durations)."
+        ),
         json_schema_extra={"cli": True},
     )
     interval_mode: Literal["trace", "lognormal"] = Field("trace", json_schema_extra={"cli": True})

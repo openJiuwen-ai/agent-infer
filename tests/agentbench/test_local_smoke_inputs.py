@@ -17,6 +17,7 @@ from agentinfer.agentbench.benchkit.dataset import load_tasks
 from agentinfer.agentbench.benchkit.workspace import ensure_repo_cache, prepare_workspace
 from tests.e2e.function.agentbench import test_smoke_task as smoke_suite
 from tests.e2e.function.agentbench.create_smoke_task import TASK_ID, create_smoke_task
+from tests.e2e.helpers.benchmark import ensure_dataset_prepared
 from tests.e2e.helpers.case_loader import (
     E2EConfig,
     build_benchmark_argv,
@@ -66,6 +67,15 @@ def test_local_task_needs_no_remote_repository_or_dependencies(tmp_path: Path) -
     addition.write_text(addition.read_text().replace("return a - b", "return a + b"))
     fixed = subprocess.run(check, cwd=workspace, capture_output=True, text=True)
     assert fixed.returncode == 0, fixed.stderr
+
+
+def test_smoke_inputs_are_ready_without_manifest(tmp_path: Path) -> None:
+    case = load_case_file(SMOKE_CASE, benchmark_index=0)
+    config = create_smoke_task(replace(E2EConfig.from_case(case), result_root=tmp_path))
+
+    assert not (config.dataset_output_dir / "manifest.json").exists()
+    assert ensure_dataset_prepared(config) == config.dataset_output_dir.resolve()
+    assert not (config.dataset_output_dir / "manifest.json").exists()
 
 
 def test_agent_matrix_shares_deployment_and_preserves_each_benchmark() -> None:
