@@ -52,6 +52,10 @@ def write_run(
         0.5 if cache_creation is not None and cached_input is not None else None,
         LatencyStats(1.0, 1.0, 1.0, 1.0),
         LatencyStats(0.2, 0.2, 0.2, 0.2),
+        ttft_seconds=LatencyStats(0.1, 0.1, 0.1, 0.1),
+        tpot_seconds=LatencyStats(0.3, 0.3, 0.3, 0.3),
+        ttft_valid_requests=requests,
+        tpot_valid_requests=requests,
     )
     vllm = VllmMetrics(
         vllm_available,
@@ -107,7 +111,8 @@ def test_compare_finalized_artifacts_and_router_schema(tmp_path: Path) -> None:
     assert result["metrics"]["p99_task_duration_seconds"]["delta_absolute"] == -4
     assert result["metrics"]["cache_creation_input_tokens"]["baseline"] == 0
     assert result["metrics"]["latency_p99_seconds"]["baseline"] == 1.0
-    assert result["metrics"]["ttft_p99_seconds"]["baseline"] == 0.2
+    assert result["metrics"]["ttft_content_p99_seconds"]["baseline"] == 0.2
+    assert result["metrics"]["ttft_p99_seconds"]["baseline"] == 0.1
     assert result["metadata"]["baseline_router"] == {
         "applicable": False,
         "events": {},
@@ -118,6 +123,18 @@ def test_compare_finalized_artifacts_and_router_schema(tmp_path: Path) -> None:
         "events": {"admit": 2},
         "prediction": {},
     }
+
+
+def test_compare_rejects_ambiguous_content_timing(tmp_path: Path) -> None:
+    run = tmp_path / "baseline"
+    write_run(run)
+    path = run / "summary.json"
+    summary = json.loads(path.read_bytes())
+    del summary["requests"]["ttft_content_seconds"]
+    path.write_text(json.dumps(summary))
+
+    with pytest.raises(ValueError, match="finalized schemas"):
+        load_summary(run)
 
 
 @pytest.mark.parametrize(
@@ -154,7 +171,7 @@ def test_terminalbench_compare_marks_scoring_sensitive_metrics(
         metric = result["metrics"][name]
         assert metric.get("diagnostic_only", False) == diagnostic
         assert (metric["delta_ci"] is None) == diagnostic
-    assert result["metrics"]["ttft_p95_seconds"]["delta_ci"] is not None
+    assert result["metrics"]["ttft_content_p95_seconds"]["delta_ci"] is not None
 
 
 def test_compare_accepts_cli_metadata_in_finalized_summary(tmp_path: Path) -> None:

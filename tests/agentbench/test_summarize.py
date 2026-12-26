@@ -6,9 +6,11 @@
 import csv
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from agentinfer.agentbench.benchkit import distribution_plot
 from agentinfer.agentbench.benchkit.distribution_plot import _task_request_buckets
 from agentinfer.agentbench.benchkit.summarize import combine_summaries
 from tests.helpers.marks import test_marks
@@ -70,6 +72,43 @@ def test_combine_summaries_validates_all_inputs_before_writing(tmp_path: Path) -
     assert not output.exists()
 
 
+def test_summary_export_keeps_v1_timing_fields(tmp_path: Path) -> None:
+    run = _run(
+        tmp_path,
+        "new",
+        {
+            "run_id": "new",
+            "schema_version": "1",
+            "requests": {
+                "ttft_content_seconds": {"mean": 0.4},
+                "ttft_seconds": {"mean": 0.15},
+            },
+        },
+    )
+    output = tmp_path / "combined.csv"
+    combine_summaries([run], output=output)
+    with output.open() as f:
+        values = {row["metric"]: row for row in csv.DictReader(f)}
+    assert values["schema_version"]["new"] == "1"
+    assert values["requests.ttft_content_seconds.mean"]["new"] == "0.4"
+    assert values["requests.ttft_seconds.mean"]["new"] == "0.15"
+
+
+@pytest.mark.parametrize(
+    ("version", "requests", "error"),
+    [
+        ("1", {"ttft_seconds": {"mean": 0.5}}, "missing requests.ttft_content_seconds"),
+        ("2", {"ttft_seconds": {}, "ttft_content_seconds": {}}, "unsupported summary schema_version"),
+    ],
+)
+def test_summary_export_rejects_unsupported_timing_records(tmp_path, version, requests, error):
+    run = _run(tmp_path, "run", {"run_id": "run", "schema_version": version, "requests": requests})
+    output = tmp_path / "combined.csv"
+    with pytest.raises(ValueError, match=error):
+        combine_summaries([run], output=output)
+    assert not output.exists()
+
+
 def test_combine_summaries_rejects_duplicate_run_ids(tmp_path: Path) -> None:
     run1 = _run(tmp_path, "run1", {"run_id": "duplicate"})
     run2 = _run(tmp_path, "run2", {"run_id": "duplicate"})
@@ -93,9 +132,12 @@ def _distribution_run(tmp_path: Path, name: str, value: float) -> Path:
         ("task", "task_duration_seconds", value, "task-1", "N/A"),
         ("request", "latency_seconds", value, "task-1", "request-1"),
         ("request", "latency_seconds", value * 40, "task-2", "request-2"),
+        ("request", "ttft_seconds", value / 10, "task-1", "request-1"),
+        ("request", "ttft_content_seconds", value / 5, "task-1", "request-1"),
     ):
         rows.append(
             {
+                "schema_version": "1",
                 "run_id": name,
                 "level": level,
                 "metric": metric,
@@ -126,11 +168,13 @@ def test_combine_summaries_writes_multi_run_distribution_plots(tmp_path: Path) -
     run3 = _distribution_run(tmp_path, "run3", 3.0)
     figures_dir = tmp_path / "figures"
 
-    combine_summaries(
-        [run1, run2, run3],
-        output=tmp_path / "combined.csv",
-        figures_dir=figures_dir,
-    )
+    with patch.object(
+        distribution_plot, "_plot_probability_histogram", wraps=distribution_plot._plot_probability_histogram
+    ) as plot:
+        combine_summaries([run1, run2, run3], output=tmp_path / "combined.csv", figures_dir=figures_dir)
+    values_by_title = {call.args[2]: call.args[1] for call in plot.call_args_list}
+    assert values_by_title["Request first-output TTFT"] == {"run1": [0.1], "run2": [0.2], "run3": [0.3]}
+    assert values_by_title["Request legacy content TTFT"] == {"run1": [0.2], "run2": [0.4], "run3": [0.6]}
 
     plots = {path.name for path in figures_dir.glob("*.png")}
     assert plots == {"distribution_summary.png", "task_request_breakdown.png"}

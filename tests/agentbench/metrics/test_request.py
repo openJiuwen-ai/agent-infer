@@ -28,6 +28,7 @@ def _fact(**changes: object) -> RequestFact:
         status="success",
         status_code=200,
         latency_seconds=1.0,
+        ttft_content_seconds=0.2,
         ttft_seconds=0.2,
         input_tokens=10,
         output_tokens=4,
@@ -46,7 +47,7 @@ def test_aggregate_request_metrics_counts_status_tokens_and_percentiles() -> Non
             _fact(
                 request_id="r2",
                 latency_seconds=3.0,
-                ttft_seconds=None,
+                ttft_content_seconds=None,
                 input_tokens=5,
                 output_tokens=2,
                 cache_creation_tokens=1,
@@ -57,6 +58,7 @@ def test_aggregate_request_metrics_counts_status_tokens_and_percentiles() -> Non
                 status="error",
                 status_code=500,
                 latency_seconds=2.0,
+                ttft_content_seconds=1.8,
                 input_tokens=100,
                 output_tokens=100,
                 cache_creation_tokens=100,
@@ -74,7 +76,7 @@ def test_aggregate_request_metrics_counts_status_tokens_and_percentiles() -> Non
     assert metrics.cached_input_tokens == 7
     assert metrics.prefix_cache_hit_rate == 7 / 25
     assert metrics.latency_seconds == LatencyStats(2.0, 2.0, 2.9, 2.98)
-    assert metrics.ttft_seconds == LatencyStats(0.2, 0.2, 0.2, 0.2)
+    assert metrics.ttft_content_seconds == LatencyStats(0.2, 0.2, 0.2, 0.2)
 
 
 def test_aggregate_request_metrics_handles_empty_and_zero_input() -> None:
