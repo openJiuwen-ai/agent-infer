@@ -61,7 +61,7 @@ changes do not invalidate the JiuwenSwarm and pytest dependency installation.
 dependency layers change, without filtering the installed component files.
 Generated `test-results/` artifacts are excluded from the Docker build context.
 
-The default case uses Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8 on two L20s.
+The default case uses Qwen/Qwen3-Coder-30B-A3B-Instruct in BF16 on four 910B4 NPUs.
 Adjust model paths, executables, serving options, and hardware marks for your machine.
 The 1x1 in a case name means one task and one concurrent task, not GPU count.
 The local suite requires task-num=1 and max-concurrency=1.
@@ -80,7 +80,7 @@ Pytest already running as an ordinary user can run plan-subagent directly.
 Run all eight cases in one pytest process to reuse the model service:
 
 ```bash
-pytest -s -v -m "L20 and cards_2 and ready" tests/e2e/function/agentbench/test_smoke_task.py \
+pytest -s -v -m "B4 and cards_4 and ready" tests/e2e/function/agentbench/test_smoke_task.py \
   --benchmark-run-as-user test-user
 ```
 
@@ -118,7 +118,7 @@ pytest exits. Separate pytest invocations do not share a service; do not
 use pytest-xdist for this suite if only one model instance is desired.
 
 The ready CI pipeline runs all profiles in one functional job and one pytest
-invocation. It uses the existing l20_2 preset and the shared CI runtime image.
+invocation. It uses the existing b4_4 preset and the shared CI runtime image.
 Before loading vLLM, the same job runs all ready-marked native WorkSwarm checks
 with a simulated HTTP model in the isolated agent environment:
 

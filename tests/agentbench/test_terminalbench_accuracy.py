@@ -20,7 +20,7 @@ from .request_proxy.test_request_trace import fact
 from .test_compare import write_run
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
-CASE_PATH = Path(__file__).resolve().parents[1] / "e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json"
+CASE_PATH = Path(__file__).resolve().parents[1] / "e2e/acc/terminalbench/cases/qwen3_coder_bf16_1x1_jiuwenswarm.json"
 
 
 @pytest.fixture

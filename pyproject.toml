@@ -24,6 +24,8 @@ pythonpath = ["."]
 markers = [
     "cpu: [hardware] CPU only, no GPU or NPU",
     "L20: [hardware] NVIDIA L20 GPU",
+    "B4: [hardware] Ascend 910B4 NPU",
+    "cards_4: four accelerator cards",
     "A3: [hardware] Ascend A3 NPU",
     "cards_1: one accelerator card",
     "cards_2: two accelerator cards",

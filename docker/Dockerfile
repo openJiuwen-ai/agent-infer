@@ -1,3 +1,5 @@
+ARG CI_BASE_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/vllm/vllm-openai:v0.31.0
+
 # Build the exact ZCode CLI supported by the adapter, with its pinned toolchain.
 FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/node:24.14.0-bookworm AS zcode-build
 ARG ZCODE_COMMIT=a9fe401eede6e6e5e01be9048679c206fe6f02d9
@@ -18,7 +20,8 @@ RUN git init . \
  && pnpm --filter @zcode/cli... build \
  && test "$(node apps/zcode-cli/packages/cli/dist/zcode.cjs --version)" = "0.17.1"
 
-FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/vllm/vllm-openai:v0.31.0 AS ci-deps
+FROM ${CI_BASE_IMAGE} AS ci-deps
+ARG CI_ACCELERATOR=cuda
 
 # Unit tests create throwaway repos with `git init` / `git commit`.
 # curl/xz unpack the Node tarball used by the DSH functional E2E.
@@ -34,10 +37,11 @@ RUN apt-get update \
 ARG NODE_VERSION=24.22.1
 # Keep the pinned Node distribution intact and verify it against upstream hashes.
 # npm stays upstream so newly published transitive dependencies remain available.
-RUN curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+RUN case "$(uname -m)" in aarch64) node_arch=arm64 ;; x86_64) node_arch=x64 ;; *) exit 1 ;; esac \
+ && curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
       -o /tmp/node.tar.xz \
  && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o /tmp/node-shasums.txt \
- && expected_node_sha="$(awk -v name="node-v${NODE_VERSION}-linux-x64.tar.xz" '$2 == name {print $1}' /tmp/node-shasums.txt)" \
+ && expected_node_sha="$(awk -v name="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" '$2 == name {print $1}' /tmp/node-shasums.txt)" \
  && test -n "$expected_node_sha" \
  && printf '%s  /tmp/node.tar.xz\n' "$expected_node_sha" | sha256sum -c - \
  && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
@@ -52,11 +56,19 @@ RUN curl -fsSL "https://mirrors.huaweicloud.com/nodejs/v${NODE_VERSION}/node-v${
 # Accept the CI agent's Python index without invalidating the Node layers.
 ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple/
 
-# Restore nvJitLink from its versioned wheel and check imports during the build.
-RUN nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
- && pip install --no-cache-dir --no-deps --force-reinstall \
-      "nvidia-nvjitlink==${nvjitlink_version}" \
- && python3 -c "import torch; import vllm"
+# Keep AgentInfer settings in VllmConfig for the scheduler. The Ascend
+# plugin must exclude this extension from its strict backend-only schema.
+RUN if [ "$CI_ACCELERATOR" = ascend ]; then \
+      python3 -c 'import sys; assert sys.version_info >= (3, 11)' \
+      && config="$(python3 -c 'import importlib.util as u; print(next(iter(u.find_spec("vllm_ascend").submodule_search_locations)))')/ascend_config.py" \
+      && test "$(grep -c '^    _NON_USER_INPUT_KEYS = {' "$config")" = 1 \
+      && sed -i '/^    _NON_USER_INPUT_KEYS = {/a\        "agentcache",' "$config" \
+      && python3 -m py_compile "$config"; \
+    else \
+      nvjitlink_version="$(python3 -c 'from importlib.metadata import version; print(version("nvidia-nvjitlink"))')" \
+      && pip install --no-cache-dir --no-deps --force-reinstall "nvidia-nvjitlink==${nvjitlink_version}" \
+      && python3 -c "import torch; import vllm"; \
+    fi
 
 # Install deps before COPY so unchanged deps hit layer cache across PRs (vllm-omni deps-cache pattern).
 RUN pip install --no-cache-dir \
