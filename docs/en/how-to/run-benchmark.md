@@ -109,6 +109,9 @@ Notes:
   Each worker shares `task_timeout_seconds` across its image check, launch lock, startup, baseline
   verification, Node/DSH setup and execution. A shorter startup timeout is a setup failure.
   Evidence collection and container removal each have a separate `cleanup_timeout_seconds` budget.
+  If the host times out waiting for Docker, the runner signals the process group started by GNU
+  `timeout` before collecting the patch. If the group is unavailable, it falls back to matching
+  the headless DSH command inside the task container.
 - Check `evidence/swebench-cleanup.json` after the workers exit. It records removal errors in
   `errors` and missing or inconsistent task results in `worker_errors` by instance ID. An incomplete
   batch exits with an error and retains the results of other workers.

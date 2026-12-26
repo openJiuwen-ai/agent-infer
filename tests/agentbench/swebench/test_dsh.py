@@ -6,6 +6,11 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -96,28 +101,67 @@ def test_run_uses_only_the_outer_deadline_marker(tmp_path):
     assert result.deadline_triggered is True
 
 
-def test_stop_dsh_signals_the_recorded_process_group_without_matching_itself(monkeypatch):
-    class RecordingRuntime(FakeRuntime):
-        def __init__(self) -> None:
-            super().__init__()
-            self.commands: list[str] = []
+def test_host_timeout_sweeps_the_launched_command_without_matching_itself(tmp_path, monkeypatch):
+    commands = []
 
-        def exec(self, command, *, timeout, environment=None, workdir=None, user="root"):
-            self.commands.append(command)
-            return ExecResult(0, "", "")
+    def exec_command(command, **kwargs):
+        commands.append(command)
+        if len(commands) == 1:
+            raise ContainerTimeout("host deadline")
+        return ExecResult(0, "", "")
 
+    runtime = FakeRuntime()
+    monkeypatch.setattr(runtime, "exec", exec_command)
     monkeypatch.setattr(dsh.time, "sleep", lambda _seconds: None)
-    runtime = RecordingRuntime()
+    with pytest.raises(ContainerTimeout, match="host deadline"):
+        dsh.run(
+            runtime, artifact_dir=tmp_path, profile=SimpleNamespace(), session_id="s", timeout=10, workdir="/testbed"
+        )
 
-    dsh._stop_dsh(runtime)
+    launch, term, kill = commands
+    argv = shlex.split(launch)
+    supervised = argv[argv.index("-c") + 1]
+    for signal, sweep in (("TERM", term), ("KILL", kill)):
+        assert "/tmp/agentbench-dsh.pgid" in sweep
+        assert re.search(rf'\bkill -{signal}\s+"-\$pgid"', sweep)
+        match = re.search(rf"pkill -{signal} -f '([^']+)'", sweep)
+        assert match
+        pattern = match.group(1)
+        assert re.search(pattern, supervised), pattern
+        assert not re.search(pattern, sweep), pattern
 
-    assert len(runtime.commands) == 2
-    term, kill = runtime.commands
-    assert "/tmp/agentbench-dsh.pgid" in term
-    assert "kill -TERM -- " in term
-    assert "kill -KILL -- " in kill
-    assert "pkill -TERM -f '[d]sh -- profile headless'" in term
-    assert "pkill -KILL -f '[d]sh -- profile headless'" in kill
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the container command reads Linux procfs")
+def test_run_records_the_group_seen_by_dsh(tmp_path, monkeypatch):
+    timeout = shutil.which("gnutimeout") or shutil.which("timeout")
+    if (
+        not timeout
+        or "GNU coreutils" not in subprocess.run([timeout, "--version"], capture_output=True, text=True).stdout
+    ):
+        pytest.skip("requires GNU timeout")
+
+    # Run the generated shell command with a short-lived stand-in. Never signal host processes.
+    (tmp_path / "timeout").symlink_to(timeout)
+    stub = tmp_path / "dsh"
+    stub.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c 'import os; print(os.getpgrp())'\n")
+    stub.chmod(0o700)
+    (tmp_path / "agentbench-dsh-home").mkdir()
+    (tmp_path / "agentbench-dsh-home" / "prompt.txt").touch()
+    monkeypatch.setattr(dsh, "REMOTE_NODE_DIR", ".")
+    runtime = FakeRuntime()
+    dsh.run(runtime, artifact_dir=tmp_path, profile=SimpleNamespace(), session_id="s", timeout=10, workdir="/testbed")
+    command = runtime.command.replace("/tmp/agentbench-dsh", "./agentbench-dsh")
+    command = command.replace("dsh --profile", "./dsh --profile")
+    result = subprocess.run(
+        ["sh", "-c", command],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+        start_new_session=True,
+    )
+    assert int((tmp_path / "agentbench-dsh.pgid").read_text()) == int(result.stdout)
 
 
 def test_container_dsh_runs_unconfined_and_reads_the_prompt_from_stdin(tmp_path):
@@ -141,7 +185,4 @@ def test_container_dsh_runs_unconfined_and_reads_the_prompt_from_stdin(tmp_path)
     assert ("envs/testbed" in prompt, snapshot["permission_mode"]) == (True, dsh.CONTAINER_PERMISSION_MODE)
     assert runtime.environment["DSH_PERMISSION_MODE"] == "danger-full-access"
     assert "--json" in runtime.command and "prompt.txt" in runtime.command
-    # The recorded process group and the injected Node binary must both come
-    # before any conda toolchain inside the image.
-    assert "/proc/$$/stat" in runtime.command and "/tmp/agentbench-dsh.pgid" in runtime.command
     assert runtime.command.index(f"{dsh.REMOTE_NODE_DIR}:") < runtime.command.index("/opt/miniconda3/envs/testbed/bin")

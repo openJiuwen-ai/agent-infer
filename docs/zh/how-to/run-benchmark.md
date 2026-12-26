@@ -102,6 +102,8 @@ PYTHONPATH=. vllm bench serve --agentinfer run \
 - 批量准备镜像发生在单任务启动之前，受已配置的 `run_timeout_seconds` 约束。每个 worker 的镜像
   复查、等待启动锁、启动容器、基线核验、Node/DSH 注入和执行共享 `task_timeout_seconds`。
   若更短的启动时限先到，则记为启动失败。收集证据和删除容器各自使用一份 `cleanup_timeout_seconds` 预算。
+  如果宿主机等待 Docker 执行超时，AgentBench 会在收集补丁前向 GNU `timeout` 创建的进程组发送终止信号。
+  若进程组不可用，则在任务容器内按 `dsh --profile headless` 查找并终止进程。
 - 所有 worker 退出后，查看 `evidence/swebench-cleanup.json`。其中 `errors` 记录清理错误，
   `worker_errors` 按实例列出缺失或不一致的任务结果。批次结果不完整时命令返回非零，其他任务的结果仍保留。
 - 两个评分入口均核验 `container.json` 中的实例及已验证基线与数据集是否一致，并将 `model.patch`
