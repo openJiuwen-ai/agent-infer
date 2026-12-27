@@ -1,5 +1,5 @@
 # Bootstrap. Buildkite runs this file directly.
-# Ready accelerator tests use test-ready.yml. Nightly accelerator tests use test-nightly.yml.
+# Each accelerator has its own Ready and Nightly definitions. CUDA currently runs only Ready.
 # The Ready and Nightly triggers each upload the shared CPU pipeline.
 # A Buildkite schedule on main with NIGHTLY=1 selects the Nightly tests.
 # Example schedule: 0 2 * * * Asia/Shanghai. Schedule setup is in tests/e2e/acc/README.md.
@@ -57,17 +57,24 @@ steps:
           docker compose -f docker/docker-compose.yml build --pull agentinfer-cpu
       - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-cpu-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu"
 
-  - label: ":pipeline: Upload ready pipeline"
-    key: upload-ready-pipeline
+  - label: ":pipeline: Upload CUDA ready pipeline"
+    key: upload-cuda-ready-pipeline
     if: build.pull_request.labels includes "ready"
-    command: python3 .buildkite/upload_pipeline.py .buildkite/test-ready.yml
+    command: python3 .buildkite/upload_pipeline.py .buildkite/cuda/test-ready.yml
     agents:
       queue: L20-cpu-small
 
-  - label: ":pipeline: Upload nightly pipeline"
-    key: upload-nightly-pipeline
+  - label: ":pipeline: Upload NPU ready pipeline"
+    key: upload-npu-ready-pipeline
+    if: build.pull_request.labels includes "ready"
+    command: python3 .buildkite/upload_pipeline.py .buildkite/npu/test-ready.yml
+    agents:
+      queue: L20-cpu-small
+
+  - label: ":pipeline: Upload NPU nightly pipeline"
+    key: upload-npu-nightly-pipeline
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
-    command: python3 .buildkite/upload_pipeline.py .buildkite/test-nightly.yml
+    command: python3 .buildkite/upload_pipeline.py .buildkite/npu/test-nightly.yml
     agents:
       queue: L20-cpu-small
 
@@ -87,8 +94,8 @@ steps:
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     depends_on:
       - ci-image-b4
-      - upload-ready-pipeline
-      - upload-nightly-pipeline
+      - upload-npu-ready-pipeline
+      - upload-npu-nightly-pipeline
     allow_dependency_failure: true
     agents:
       queue: Ascend-910B4
@@ -103,7 +110,7 @@ steps:
     if: build.pull_request.labels includes "ready"
     depends_on:
       - ci-image
-      - upload-ready-pipeline
+      - upload-cuda-ready-pipeline
     allow_dependency_failure: true
     agents:
       queue: L20-1-small

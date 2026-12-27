@@ -306,8 +306,8 @@ def test_python_timeout_omitted():
 @pytest.fixture
 def mark_check_tree(tmp_path):
     shutil.copyfile(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
-    (tmp_path / ".buildkite").mkdir()
-    (tmp_path / ".buildkite/test-ready.yml").write_text(
+    (tmp_path / ".buildkite/cuda").mkdir(parents=True)
+    (tmp_path / ".buildkite/cuda/test-ready.yml").write_text(
         "steps:\n"
         '  - command: pytest tests -m "cpu and ready"\n'
         "  - group: Accuracy\n"
@@ -407,7 +407,7 @@ def test_precommit_checks_changed_files_and_rechecks_all_on_policy_updates(tmp_p
     paths = [selected, unrelated]
 
     assert check(tmp_path, paths, changed={selected}) == []
-    for rule in (".buildkite/test-ready.yml", "pyproject.toml", "tests/e2e/conftest.py"):
+    for rule in (".buildkite/cuda/test-ready.yml", "pyproject.toml", "tests/e2e/conftest.py"):
         errors = check(tmp_path, paths, changed={Path(rule)})
         assert len(errors) == 1 and errors[0].startswith("tests/test_unrelated.py:")
 
@@ -419,7 +419,7 @@ def test_precommit_requires_a_separate_selection_for_excluded_tests(tmp_path, ma
     code = "import pytest\npytestmark = [pytest.mark.cpu, pytest.mark.ready]\ndef test_sample(): pass\n"
     general = mark_check_tree("tests/test_sample.py", code + "def test_feature(): pass\n")
     feature = mark_check_tree("tests/feature/test_sample.py", code)
-    pipeline = ".buildkite/test-ready.yml"
+    pipeline = ".buildkite/cuda/test-ready.yml"
     feature_node = f"{general.as_posix()}::test_feature"
     general_step = (
         'steps:\n  - command: pytest tests -m "cpu and ready"'

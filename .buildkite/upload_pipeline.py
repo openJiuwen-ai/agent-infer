@@ -109,11 +109,7 @@ def render(pipeline_path: Path, hardware_path: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "pipeline",
-        nargs="?",
-        default=str(ROOT / "test-ready.yml"),
-    )
+    parser.add_argument("pipeline", help="pipeline YAML, e.g. .buildkite/npu/test-ready.yml")
     parser.add_argument(
         "--hardware",
         default=str(ROOT / "hardware.yml"),

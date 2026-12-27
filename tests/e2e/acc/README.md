@@ -198,7 +198,7 @@ After merging the bootstrap changes into `main`, create and enable a schedule in
 | Commit | `HEAD` |
 | Environment variables | `NIGHTLY=1` |
 
-Buildkite manages schedules outside the step YAML; committing `test-nightly.yml` alone does not create a timer.
+Buildkite manages schedules outside the step YAML; committing `.buildkite/npu/test-nightly.yml` alone does not create a timer.
 See [Buildkite scheduled builds](https://buildkite.com/docs/pipelines/configure/workflows/scheduled-builds).
 Use the schedule's **Run now** action to check the trigger before its next scheduled run. The schedule targets
 `main`; manual builds can select another branch with `NIGHTLY=1`.
@@ -229,7 +229,7 @@ per-task scoring results, and raw harness reports/test logs. It excludes task wo
 agent caches and bundled resources, repeated terminal snapshots, request traces, and copied evaluation datasets.
 Complete artifacts stay in the container until it is removed. Both jobs use the `b4_4` hardware preset
 and select `agentinfer-b4-accuracy` in their Compose plugin configuration. They declare their accuracy
-`PYTEST_ADDOPTS` and artifact globs in `test-nightly.yml`.
+`PYTEST_ADDOPTS` and artifact globs in `.buildkite/npu/test-nightly.yml`.
 The pytest command names its test target and group selector. Each job automatically saves `pytest.log` under
 `tests/run/acc/<scenario>-<timestamp>/`. Selecting just one agent uses that agent's name in place of the scenario.
 Explicit log paths take precedence. JUnit output is generated only when requested with `--junitxml`.

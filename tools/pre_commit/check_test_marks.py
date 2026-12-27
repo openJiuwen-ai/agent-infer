@@ -71,7 +71,7 @@ def selections(root: Path) -> list[Selection]:
                 yield from walk(step.get("steps", []), env)
 
     result = []
-    for file in sorted((root / ".buildkite").glob("test-*.yml")):
+    for file in sorted((root / ".buildkite").rglob("test-*.yml")):
         pipeline = yaml.safe_load(file.read_text(encoding="utf-8"))
         for step, env in walk(pipeline["steps"], pipeline.get("env", {})):
             commands = step.get("commands", step.get("command", []))

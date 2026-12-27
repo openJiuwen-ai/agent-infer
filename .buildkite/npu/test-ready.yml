@@ -14,17 +14,6 @@ steps:
     concurrency: 1
     concurrency_group: agentinfer/ascend-b4
 
-  - label: "MORI"
-    key: mori-tests
-    depends_on: ci-image
-    commands:
-      - >-
-        pytest -sv -m "L20 and cards_1 and ready"
-        tests/agentcache/test_mori_transfer_layout.py::test_registered_layers_select_v2_graph_dispatch
-        tests/agentcache/test_mori_vllm_components.py::test_mori_serve_preserves_native_async_scheduler_dispatch
-    timeout_in_minutes: 10
-    mirror_hardwares: l20_1
-
   # Functional E2E shares the B4 image with accuracy.
   - group: ":card_index_dividers: e2e function"
     depends_on: ci-image-b4

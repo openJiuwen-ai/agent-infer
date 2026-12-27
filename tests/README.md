@@ -213,7 +213,7 @@ pytest tests/agentcache/core -sv -m "cpu and ready"
 MORI tests marked `cpu and ready` run in the standard Ready `ut` job.
 The dedicated `MORI` job runs the two CUDA-dependent test functions on one L20 using the shared GPU image
 and the existing `L20 and cards_1 and ready` markers. It selects the functions by their pytest node IDs.
-The full command is in [test-ready.yml](../.buildkite/test-ready.yml). To run the CPU directory locally:
+The full command is in [CUDA Ready](../.buildkite/cuda/test-ready.yml). To run the CPU directory locally:
 
 ```bash
 pytest tests/agentcache/mori -sv -m "cpu and ready"
