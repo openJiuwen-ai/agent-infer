@@ -186,3 +186,41 @@ def test_container_dsh_runs_unconfined_and_reads_the_prompt_from_stdin(tmp_path)
     assert runtime.environment["DSH_PERMISSION_MODE"] == "danger-full-access"
     assert "--json" in runtime.command and "prompt.txt" in runtime.command
     assert runtime.command.index(f"{dsh.REMOTE_NODE_DIR}:") < runtime.command.index("/opt/miniconda3/envs/testbed/bin")
+
+
+def test_paced_setup_copies_only_runtime(monkeypatch, tmp_path):
+    root = tmp_path / "npm"
+    nested = root / "node_modules" / "@deepseek-ai" / "dsh"
+    (nested / "lib").mkdir(parents=True)
+    (nested / "lib" / "bin.js").touch()
+    (root / ".npmrc").write_text("token=secret")
+    node = tmp_path / "node"
+    node.touch()
+    runtime = FakeRuntime()
+    received = []
+    monkeypatch.setattr(dsh, "stream_runtime", lambda name, sources, **opts: received.append((name, sources, opts)))
+    dsh.setup(runtime, node_executable=node, dsh_package=root, copy_mib_per_second=12)
+    assert received == [
+        (
+            runtime.name,
+            [(node, dsh.REMOTE_NODE), (root / "node_modules", dsh.REMOTE_PACKAGE + "/node_modules")],
+            {"mib_per_second": 12, "deadline": None},
+        )
+    ]
+    assert not runtime.copied
+
+
+def test_transfer_rate_and_deadline(monkeypatch):
+    from io import BytesIO
+
+    from agentinfer.agentbench.benchkit.swebench.transfer import _PacedWriter
+
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    writer = _PacedWriter(BytesIO(), 1, 1.5)
+    writer.write(bytes(1024**2))
+    writer.write(bytes(1024**2))
+    assert now[0] == 1
+    with pytest.raises(ContainerTimeout):
+        writer.write(b"x")

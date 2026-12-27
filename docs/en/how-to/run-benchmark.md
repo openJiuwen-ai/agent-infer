@@ -127,6 +127,54 @@ Notes:
   mode has no approval channel. The image's `testbed` conda environment is prepended to `PATH`, so
   `python` and `pytest` use the preinstalled environment.
 
+### Limit SWE-bench containers on shared hosts
+
+Merge this fragment into the run YAML. Omitting the policy preserves existing behavior.
+
+```yaml
+experiment:
+  max_concurrency: 4
+agent:
+  type: dsh
+  sandbox: container
+  container:
+    resources:
+      cpus: 1
+      memory_mib: 4096
+      pids_limit: 192
+    runtime_copy_mib_per_second: 16
+```
+
+`cpus` limits CPU time per container and accepts fractions. `memory_mib` sets the memory
+and combined memory-plus-swap limits to the same value. `pids_limit` includes threads.
+Optional string fields `cpuset_cpus`, `cpuset_mems` (for example, `"2-3"`) and
+`cgroup_parent` must match the host allocation. AgentBench verifies the limits returned by Docker
+before handing off work. On shared hosts, also check the effective kernel settings.
+
+Setting `runtime_copy_mib_per_second` paces each transfer in MiB/s and runs extraction inside the
+container. This requires tar in the image and consumes task time. Omit the setting to use Docker copy.
+Stagger concurrent launches to avoid multiplying the transfer rate. Container quotas exclude image pulls,
+the Docker daemon and host processes. For a batch ceiling, provision a dedicated parent cgroup,
+set `cgroup_parent` and run the coordinator and evaluator inside that group.
+
+Use this fragment in the evaluation YAML. Only enable `network_disabled` for pre-provisioned
+offline tests. It applies to grading containers only.
+
+```yaml
+max_workers: 4
+network_disabled: true
+resources:
+  cpus: 1
+  memory_mib: 4096
+  pids_limit: 192
+```
+
+`run --with-correctness` inherits work limits, with per-field overrides from `--evaluation-config`.
+For standalone `evaluate --config`, explicitly configure each previously limited resource.
+This allows a new allocation without trusting CPU placement or cgroup paths from past results.
+Worker counts are per process. Four independent one-task processes need just one worker each.
+Results with different resource policies are marked as incompatible for direct comparison.
+
 ## Run Terminal-Bench 4.1.0
 
 Use a Linux host with Docker Compose, a reachable local Docker bridge, and Harbor 0.25.0

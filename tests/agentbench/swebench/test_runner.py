@@ -49,6 +49,8 @@ def context(arch: str, output_dir: Path, tasks: tuple[Task, ...] = ()) -> Simple
                     network="host",
                     workdir="/testbed",
                     startup_timeout_seconds=30,
+                    resources=None,
+                    runtime_copy_mib_per_second=None,
                     node_executable=Path("/opt/node"),
                     dsh_package=Path("/opt/dsh"),
                     registry=SimpleNamespace(mirrors=[], username_env=None, password_env=None),

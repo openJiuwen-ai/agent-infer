@@ -389,6 +389,10 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
     evaluation = (
         _evaluation_config(args.evaluation_config, parser) if args.with_correctness and not terminalbench else None
     )
+    if evaluation is not None and (limits := config.agent.container.resources) is not None:
+        # Overriding one grading field must not silently drop the other work limits.
+        overrides = evaluation.resources.model_dump(exclude_none=True) if evaluation.resources else {}
+        evaluation.resources = limits.model_copy(update=overrides)
     options = {"with_correctness": args.with_correctness} if terminalbench else {}
     run_dir = asyncio.run(run_benchmark(config, cli_metadata=cli_metadata, **options))
     logger.info("Results: %s", run_dir)

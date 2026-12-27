@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..container_resources import ContainerResources
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,6 +54,7 @@ class ContainerSpec:
     workdir: str = "/testbed"
     labels: dict[str, str] = field(default_factory=dict)
     environment: dict[str, str] = field(default_factory=dict)
+    resources: ContainerResources | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,7 @@ class ContainerRuntime:
         run_id: str,
         timeout: float = 120.0,
     ) -> ContainerRuntime:
+        deadline = time.monotonic() + timeout
         arguments = [
             "docker",
             "run",
@@ -113,8 +117,10 @@ class ContainerRuntime:
         ]
         for key, value in spec.labels.items():
             arguments += ["--label", f"{key}={value}"]
-        if spec.network == "host":
-            arguments += ["--network", "host"]
+        if spec.network in ("host", "none"):
+            arguments += ["--network", spec.network]
+        if spec.resources is not None:
+            arguments += spec.resources.docker_args()
         for key, value in spec.environment.items():
             arguments += ["-e", f"{key}={value}"]
         arguments += ["--entrypoint", "sleep", spec.image, "infinity"]
@@ -122,6 +128,18 @@ class ContainerRuntime:
         if result.returncode != 0:
             raise ContainerError((result.stderr or result.stdout).decode(errors="replace").strip()[-500:])
         container_id = result.stdout.decode(errors="replace").strip()
+        if spec.resources is not None:
+            # Only sleep runs before verification. Clean up by ID on a missing or ignored limit.
+            created = cls(container_id)
+            try:
+                info = created.inspect(timeout=remaining_timeout(deadline, 10))
+                expected = spec.resources.host_config()
+                mismatches = [key for key, value in expected.items() if info.get("HostConfig", {}).get(key) != value]
+                if mismatches:
+                    raise ContainerError(f"work container limits not applied: {', '.join(mismatches)}")
+            except Exception:
+                created.stop()
+                raise
         logger.info("started container %s (%s)", name, container_id[:12])
         return cls(name)
 

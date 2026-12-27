@@ -52,6 +52,36 @@ def _resolve_arch(config: EvaluationConfig) -> str:
     return "arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
 
 
+def _harness_prefix(config: EvaluationConfig) -> list[str]:
+    arch = _resolve_arch(config)
+    options = config.resources.docker_kwargs() if config.resources is not None else {}
+    if config.network_disabled:
+        options["network_mode"] = "none"
+    python = str(config.harness_python)
+    if arch == "x86_64" and not options:
+        return [python, "-m", "swebench.harness.run_evaluation"]
+    prefix = [python, str(_HARNESS_ARCH_SHIM), arch]
+    if options:
+        prefix.extend(["--agentbench-docker-policy", json.dumps(options, sort_keys=True)])
+    return prefix
+
+
+def _check_grading_limits(config: EvaluationConfig, prepared: dict) -> None:
+    """Fail closed on a standalone grade without importing placement from an artifact."""
+    agent = (prepared.get("generation") or {}).get("agent") or {}
+    if agent.get("sandbox") != "container":
+        return
+    recorded = (agent.get("container") or {}).get("resources")
+    if recorded is None:
+        return
+    if not isinstance(recorded, dict):
+        raise ValueError("invalid recorded container resources")
+    provided = config.resources.model_dump(exclude_none=True) if config.resources else {}
+    missing = sorted(key for key, value in recorded.items() if value is not None and key not in provided)
+    if missing:
+        raise ValueError(f"set evaluation resources for the recorded limits: {', '.join(missing)}")
+
+
 def _recorded_arch(run: Path, prepared: dict) -> str | None:
     """Return the architecture recorded for the exact instances being graded."""
 
@@ -216,6 +246,7 @@ def cleanup_containers(run_id: str, timeout: int) -> list[str]:
 def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None) -> tuple[Path, int]:
     run = run.resolve()
     prepared = prepare_inputs(run)
+    _check_grading_limits(config, prepared)
     # A standalone evaluate must grade with the architecture the run was
     # generated on; only an explicit evaluation config overrides it.
     config = config.model_copy(update={"arch": _effective_arch(run, config, prepared)})
@@ -253,12 +284,9 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
     has_patches = any(p["model_patch"] for p in prepared["predictions"])
     try:
         manifest["harness"] = harness_identity(config, output / "inputs/dataset.json", config.overall_timeout_seconds)
-        arch = _resolve_arch(config)
         if has_patches:
             command = [
-                str(config.harness_python),
-                "-m",
-                "swebench.harness.run_evaluation",
+                *_harness_prefix(config),
                 "--dataset_name",
                 str(output / "inputs/dataset.json"),
                 "--split",
@@ -276,8 +304,6 @@ def evaluate(run: Path, config: EvaluationConfig, output_dir: Path | None = None
                 "--run_id",
                 evaluation_id,
             ]
-            if arch != "x86_64":
-                command = [str(config.harness_python), str(_HARNESS_ARCH_SHIM), arch, *command[3:]]
             manifest.update(command=command, status="running")
             atomic_write_json(manifest_path, manifest)
             launched = True

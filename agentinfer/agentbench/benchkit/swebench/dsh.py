@@ -25,6 +25,7 @@ from ...agents.dsh.profiles import DshProfile, get_profile
 from ...agents.dsh.runtime import DSH_VERSION
 from ..dataset import Task
 from .container import ContainerRuntime, ContainerTimeout, ExecResult, remaining_timeout
+from .transfer import stream_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,7 @@ def setup(
     *,
     node_executable: Path,
     dsh_package: Path,
+    copy_mib_per_second: int | None = None,
     deadline: float | None = None,
 ) -> DshSetup:
     """Copy Node and DSH into the container and verify both versions."""
@@ -122,17 +124,19 @@ def setup(
     if prepared.returncode != 0:
         raise RuntimeError(f"DSH setup failed: {prepared.stderr or prepared.stdout}")
     bin_path = f"{REMOTE_PACKAGE}/{layout.bin_relative}"
-    runtime.copy_in(node, REMOTE_NODE, timeout=remaining_timeout(deadline, 600))
-    if npm_root:
-        # An npm install root can also be a project checkout. Upload only the
-        # dependency tree that DSH needs, never .npmrc, .git, or other files.
-        runtime.copy_dir_contents(
-            layout.source / "node_modules",
-            f"{REMOTE_PACKAGE}/node_modules",
-            timeout=remaining_timeout(deadline, 600),
+    # Never transfer the enclosing npm project's credentials or checkout.
+    package = layout.source / "node_modules" if npm_root else layout.source
+    destination = f"{REMOTE_PACKAGE}/node_modules" if npm_root else REMOTE_PACKAGE
+    if copy_mib_per_second is not None:
+        stream_runtime(
+            runtime.name,
+            [(node, REMOTE_NODE), (package, destination)],
+            mib_per_second=copy_mib_per_second,
+            deadline=deadline,
         )
     else:
-        runtime.copy_dir_contents(layout.source, REMOTE_PACKAGE, timeout=remaining_timeout(deadline, 600))
+        runtime.copy_in(node, REMOTE_NODE, timeout=remaining_timeout(deadline, 600))
+        runtime.copy_dir_contents(package, destination, timeout=remaining_timeout(deadline, 600))
     linked = runtime.exec(
         f"chmod 755 {REMOTE_NODE} {bin_path} && "
         f"ln -sfn {REMOTE_NODE} /usr/local/bin/node && "

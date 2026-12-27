@@ -115,6 +115,49 @@ PYTHONPATH=. vllm bench serve --agentinfer run \
   bubblewrap/Landlock 后端，headless 也没有审批通道。镜像的 `testbed` conda 环境会被加入 `PATH`
   前部，`python`/`pytest` 直接使用预装环境。
 
+### 共享机器上的 SWE-bench 容器限额
+
+下面的片段合入已有的运行 YAML。省略资源配置时保持原有行为。
+
+```yaml
+experiment:
+  max_concurrency: 4
+agent:
+  type: dsh
+  sandbox: container
+  container:
+    resources:
+      cpus: 1
+      memory_mib: 4096
+      pids_limit: 192
+    runtime_copy_mib_per_second: 16
+```
+
+`cpus` 限制每个容器可用的 CPU 时间，允许小数。`memory_mib` 同时设置内存与内存加交换分区总上限为同一值。
+`pids_limit` 包含线程。可按宿主机实际分配补充 `cpuset_cpus`、`cpuset_mems`（字符串，如 `"2-3"`）
+和 `cgroup_parent`。AgentBench 在交付任务前核对 Docker 返回的限制。共享机器还应检查内核实际生效值。
+
+启用 `runtime_copy_mib_per_second` 时，每次传输按指定 MiB/s 限速，镜像内需要有 tar。
+解包在容器内执行，耗时计入任务时限。省略时沿用 Docker 复制。多个进程并行传输会叠加带宽，
+建议错开启动。镜像拉取、Docker 守护进程和宿主上的调度进程不受单容器限额约束。
+要设置整批上限，请先由运维人员配置专用父控制组，填入 `cgroup_parent`，并将调度与评测进程也置于该组。
+
+以下片段用于判卷 YAML。仅在依赖已就绪且无需联网时启用 `network_disabled`，它只隔离判卷容器的网络。
+
+```yaml
+max_workers: 4
+network_disabled: true
+resources:
+  cpus: 1
+  memory_mib: 4096
+  pids_limit: 192
+```
+
+`run --with-correctness` 默认继承工作容器的资源限额，`--evaluation-config` 可逐项覆盖。
+独立 `evaluate --config` 需显式提供原运行已限制的各项，允许使用新机器的资源分配。
+判卷不会从旧结果自动套用 CPU 或控制组路径。并发度按进程计算，外部已并发启动四个单题进程时，
+每个进程选择一个 worker 即可。资源配置不同的两次评测会标记为不可直接比较。
+
 ## 运行 Terminal-Bench 4.1.0
 
 使用 Linux 宿主机，准备 Docker Compose、本机可达的 Docker 网桥和安装在 Python 3.12 环境中的

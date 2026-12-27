@@ -88,10 +88,16 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | `container.dsh_package` | 未设置 | `sandbox: container` 时 preflight 前必填；DSH 的 npm 安装根（或包目录）。可由命令行提供。 |
 | `container.workdir` | `/testbed` | 官方 instance 镜像内的仓库路径。 |
 | `container.startup_timeout_seconds` | `120` | 容器启动超时，必须 `> 0`。 |
+| `container.resources` | `null` | 每个容器的资源限制。启用时至少设置 `cpus`、`memory_mib`、`pids_limit`、`cpuset_cpus`、`cpuset_mems`、`cgroup_parent` 中的一项。 |
+| `container.runtime_copy_mib_per_second` | `null` | 单次运行时依赖传输的速率上限，单位 MiB/s。必须是正整数，工作镜像需要提供 tar。 |
 | `container.registry.mirrors` | `[]` | 在官方镜像名前优先尝试的 registry mirror。 |
 | `container.registry.username_env` / `password_env` | `null` | 保存 Docker 凭据的环境变量名；必须同时设置或同时留空。 |
 
 Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户或经过批准的 Claude Code 权限环境中启用。
+
+SWE-bench 的 `run --with-correctness` 继承 `agent.container.resources`。判卷 YAML 可用顶层 `resources`
+逐项覆盖，并用 `network_disabled`（默认 `false`）关闭判卷容器网络。
+独立判卷的用法见[共享机器上的容器限额](../how-to/run-benchmark.md#共享机器上的-swe-bench-容器限额)。
 
 ## `backend`
 

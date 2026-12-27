@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ..proxy_headers import normalize_forward_headers
 
+from .container_resources import ContainerResources
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -84,6 +86,8 @@ class ContainerConfig(StrictModel):
         120.0, gt=0, allow_inf_nan=False, json_schema_extra={"cli": {"flag": "--container-startup-timeout-seconds"}}
     )
     registry: ContainerRegistryConfig = Field(default_factory=ContainerRegistryConfig)
+    resources: ContainerResources | None = None
+    runtime_copy_mib_per_second: int | None = Field(None, ge=1, strict=True)
 
 
 class AgentConfig(StrictModel):
@@ -138,9 +142,13 @@ class AgentConfig(StrictModel):
             raise ValueError(
                 f"agent.profile {self.profile!r} for agent.type {self.type!r} does not support subagent limits"
             )
+        if self.sandbox != "container" and self.container.resources is not None:
+            raise ValueError("agent.container.resources requires agent.sandbox=container")
         if self.sandbox == "container":
             if self.type != "dsh":
                 raise ValueError("agent.sandbox=container is only supported for agent.type=dsh")
+        if self.sandbox != "container" and self.container.runtime_copy_mib_per_second is not None:
+            raise ValueError("runtime_copy_mib_per_second requires agent.sandbox=container")
         return self
 
 
