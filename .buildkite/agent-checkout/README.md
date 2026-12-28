@@ -22,6 +22,15 @@ Git clone and fetch keep the canonical GitHub URL in the checkout config.
 The route override applies during checkout. If Git reports a non-network error, such as a missing ref,
 the wrapper passes it back to the agent without switching routes.
 
+## PR target branch
+
+For the Ready and Nightly upload steps, the Git wrapper appends the PR target
+branch to the agent's fetch. The checkout retry policy covers both refs together.
+The upload script reads the resulting `FETCH_HEAD` locally. Agents without this
+wrapper update keep all eligible tests when the target is missing. Update the
+host-managed wrapper when deploying this change. Scheduled runs, CPU uploads
+and test jobs keep the original checkout arguments.
+
 ## Install on a self-hosted agent
 
 Copy this directory to a host-managed location, for example
