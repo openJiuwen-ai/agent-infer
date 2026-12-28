@@ -69,7 +69,7 @@ class ThreadRequestProxyProcess:
 
     async def start(self, config: RequestProxyLaunchConfig) -> None:
         from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
-        from agentinfer.agentbench.request_proxy.server import RequestProxyServer
+        from agentinfer.agentbench.request_proxy.server import build_request_proxy
 
         if self._thread is not None:
             raise RuntimeError("process has already started")
@@ -80,16 +80,7 @@ class ThreadRequestProxyProcess:
         def serve() -> None:
             async def run() -> None:
                 writer = RequestTraceWriter(config.trace_path)
-                proxy = RequestProxyServer(
-                    config.upstream_url,
-                    config.run_id,
-                    writer,
-                    config.request_timeout_seconds,
-                    config.shutdown_token,
-                    config.endpoint,
-                    config.shutdown_timeout_seconds,
-                    lambda: setattr(self._server, "should_exit", True),
-                )
+                proxy = build_request_proxy(config, writer, lambda: setattr(self._server, "should_exit", True))
                 self._server = uvicorn.Server(
                     uvicorn.Config(proxy.app, host=config.host, port=config.port, log_level="error", access_log=False)
                 )
