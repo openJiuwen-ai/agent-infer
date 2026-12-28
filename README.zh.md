@@ -68,8 +68,10 @@ vllm serve meta-llama/Llama-3.1-8B-Instruct --agentinfer
 仓库中的等效示例位于 [`examples/serve-progress-ttl.sh`](examples/serve-progress-ttl.sh)。
 
 安装后的 `vllm` 命令会将普通命令委托给上游 vLLM。显式的 `vllm bench serve --agentinfer` 命令进入
-AgentBench；`vllm serve MODEL --agentinfer` 激活 AgentInfer 服务路径；其他命令原样委托给上游。标准服务参数见
-[vLLM Quickstart](https://docs.vllm.ai/en/latest/getting_started/quickstart/)。
+AgentBench；`vllm serve MODEL --agentinfer` 激活 AgentInfer 服务路径；其他命令原样委托给上游。
+安装的 `agentinfer-bench` 命令是同一组 AgentBench 子命令的补充入口，适用于重装上游 vLLM 覆盖了 `vllm` 脚本的情形：
+把 `vllm bench serve --agentinfer` 前缀替换为 `agentinfer-bench` 即可。入口规则见[基准命令行参考](docs/zh/reference/benchmark-cli.md)。
+标准服务参数见 [vLLM Quickstart](https://docs.vllm.ai/en/latest/getting_started/quickstart/)。
 
 ## Router 会话亲和
 
