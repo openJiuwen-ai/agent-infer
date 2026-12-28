@@ -3,7 +3,7 @@
 
 import asyncio
 import pickle
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import httpx
@@ -16,7 +16,8 @@ from agentinfer.agentbench.request_proxy.lifecycle import (
     _available_port,
 )
 from agentinfer.agentbench.request_proxy.process import ProcessExit, RequestProxyProcess
-from agentinfer.agentbench.request_proxy.server import RequestProxyLaunchConfig, run_request_proxy
+from agentinfer.agentbench.request_proxy.request_trace import RequestTraceWriter
+from agentinfer.agentbench.request_proxy.server import RequestProxyLaunchConfig, build_request_proxy, run_request_proxy
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -156,6 +157,127 @@ class FakeProcess:
     async def terminate(self, _timeout):
         self.terminated = True
         return self.exit
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+@pytest.mark.parametrize("wildcard", [False, True])
+def test_extra_headers_are_per_request_and_absent_from_traces(tmp_path: Path, endpoint: str, wildcard: bool) -> None:
+    async def run():
+        seen = []
+
+        def upstream(request: httpx.Request):
+            seen.append(request)
+            return httpx.Response(200, json={"usage": {}})
+
+        path = tmp_path / "requests.jsonl"
+        writer = RequestTraceWriter(path)
+        names = ("*",) if wildcard else ("X-Job-Label", "Traceparent")
+        config = RequestProxyConfig(forward_request_headers=names)
+        lifecycle = RequestProxyLifecycle(
+            config, "http://backend", "run", tmp_path, endpoint, upstream_api_key="backend-key"
+        )
+        process = FakeProcess(tmp_path, [])
+        lifecycle.process = process
+        await lifecycle.start()
+        launch = pickle.loads(pickle.dumps(process.started_with))
+        server = build_request_proxy(launch, writer)
+        await server.client.aclose()
+        server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        body = b'{"model":"m", "messages":[]}'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
+            for headers in (
+                {"X-JOB-LABEL": "case-sensitive-A", "traceparent": "opaque", "x-job-label-other": "unlisted"},
+                {},
+                {"x-job-label": "local", "connection": "keep-alive, X-Job-Label"},
+                [("x-job-label", "one"), ("X-Job-Label", "two")],
+                {"x-job-label": "   "},
+                [(b"x-job-label", b"\xff")],
+            ):
+                response = await client.post(endpoint, content=body, headers=headers)
+                assert response.status_code == 200
+        await server.close()
+
+        first = seen[0].headers
+        assert first["x-job-label"] == "case-sensitive-A"
+        assert first["traceparent"] == "opaque"
+        assert first.get("x-job-label-other") == ("unlisted" if wildcard else None)
+        for request in seen[1:]:
+            assert "x-job-label" not in request.headers and "traceparent" not in request.headers
+        assert all(r.content == body and r.headers["authorization"] == "Bearer backend-key" for r in seen)
+        trace = path.read_text(encoding="utf-8")
+        assert len(trace.splitlines()) == len(seen)
+        assert "case-sensitive-A" not in trace and "opaque" not in trace
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api_key", [None, "upstream-key"])
+def test_wildcard_preserves_auth_and_filters_connection_and_sensitive_headers(tmp_path: Path, api_key: str | None):
+    async def run():
+        seen = []
+
+        def upstream(request: httpx.Request):
+            seen.append(request)
+            return httpx.Response(200, json={}, headers={"Set-Cookie": "private=upstream; Path=/"})
+
+        writer = RequestTraceWriter(tmp_path / "requests.jsonl")
+        config = replace(launch_config(tmp_path), forward_request_headers=("*",), upstream_api_key=api_key)
+        server = build_request_proxy(config, writer)
+        await server.client.aclose()
+        server.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await writer.start()
+        body = b'{"messages":[]}'
+        blocked = {
+            "x-local": "private",
+            "x-second": "private",
+            "anthropic-beta": "local-beta",
+            "keep-alive": "timeout=1",
+            "transfer-encoding": "chunked",
+            "te": "trailers",
+            "trailer": "X-Late",
+            "upgrade": "h2c",
+            "cookie": "private=client",
+            "x-auth-token": "private",
+            "api-key": "private",
+            "x-client-secret": "private",
+            "token": "private",
+            "x-forwarded-for": "private",
+            "proxy-authorization": "private",
+        }
+        headers = [
+            ("X-New-Route", "only-this-request"),
+            ("X-Claude-Code-Session-Id", "session"),
+            ("Authorization", "Bearer client"),
+            ("X-API-Key", "client-key"),
+            ("Host", "client.example"),
+            ("Content-Length", "999"),
+            ("Connection", "keep-alive, X-Local"),
+            ("Connection", "X-Second, Anthropic-Beta"),
+            *blocked.items(),
+        ]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://proxy") as client:
+            for fields in (headers, []):
+                response = await client.post(config.endpoint, content=body, headers=fields)
+                assert response.status_code == 200
+        await server.close()
+
+        first, second = (request.headers for request in seen)
+        assert first["x-new-route"] == "only-this-request"
+        assert first["x-claude-code-session-id"] == "session"
+        assert first["host"] == "upstream"
+        assert first["content-length"] == str(len(body))
+        assert first["authorization"] == ("Bearer upstream-key" if api_key else "Bearer client")
+        assert first.get("x-api-key") == (None if api_key else "client-key")
+        assert "x-new-route" not in second
+        assert "cookie" not in first and "cookie" not in second
+        assert all(request.content == body for request in seen)
+        assert "x-local" not in first.get("connection", "").lower()
+        assert set(first).isdisjoint(blocked)
+        trace = (tmp_path / "requests.jsonl").read_text(encoding="utf-8")
+        assert "only-this-request" not in trace and "private" not in trace
+
+    asyncio.run(run())
 
 
 class FakeClient:
