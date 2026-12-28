@@ -131,6 +131,7 @@ def test_team_uses_same_model_workspace_policy_and_inprocess_runtime(tmp_path):
         member = team["agents"][role]
         assert member["model"]["model_client_config"] == config["models"]["defaults"][0]["model_client_config"]
         assert member["enable_subagent_runtime"] is True
+        assert member["enable_read_image_multimodal"] is False
         assert member["sys_operation"]["mode"] == "sandbox"
         assert member["sys_operation"]["gateway_config"]["launcher_config"]["base_url"] == instance.jiuwenbox_url
 

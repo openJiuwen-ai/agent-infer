@@ -16,6 +16,7 @@ from ..config import StrictModel
 class EvaluationConfig(StrictModel):
     harness_python: Path = Field(default_factory=lambda: Path(sys.executable))
     expected_harness_version: Literal["4.1.0"] = "4.1.0"
+    arch: Literal["x86_64", "arm64"] | None = None
     max_workers: int = Field(2, ge=1)
     timeout_seconds: int = Field(1800, ge=1)
     overall_timeout_seconds: int = Field(7200, ge=1)

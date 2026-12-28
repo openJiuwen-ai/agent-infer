@@ -235,6 +235,45 @@ def test_unknown_fields_are_rejected(raw: dict[str, object]) -> None:
         AgentBenchConfig.model_validate(raw)
 
 
+def test_request_proxy_header_names_are_opt_in(tmp_path: Path) -> None:
+    assert RequestProxyConfig().forward_request_headers == ()
+    path = tmp_path / "bench.yaml"
+    path.write_text("request_proxy:\n  forward_request_headers: [X-Job-Label, Traceparent]\n", encoding="utf-8")
+    config = load_config(path)
+    assert config.request_proxy.forward_request_headers == ("x-job-label", "traceparent")
+    path.write_text('request_proxy:\n  forward_request_headers: ["*"]\n', encoding="utf-8")
+    assert load_config(path).request_proxy.forward_request_headers == ("*",)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        "X-Job",
+        ["X-Job", "x-job"],
+        [""],
+        ["X-*"],
+        "*",
+        ["*", "X-Job"],
+        ["X-Job", "*"],
+        ["*", "*"],
+        ["Bad Name"],
+        ["X-Job\r\nHost"],
+        ["Host"],
+        ["Content-Length"],
+        ["Transfer-Encoding"],
+        ["Connection"],
+        ["Authorization"],
+        ["X-API-Key"],
+        ["Cookie"],
+        ["Proxy-Authorization"],
+        ["X-Forwarded-For"],
+    ],
+)
+def test_invalid_proxy_header_configuration_fails_before_startup(names) -> None:
+    with pytest.raises(ValidationError, match="forward_request_headers"):
+        RequestProxyConfig.model_validate({"forward_request_headers": names})
+
+
 @pytest.mark.parametrize(
     "listen_url",
     [
