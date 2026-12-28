@@ -717,12 +717,84 @@ def test_prepare_defaults_output_dir_to_dataset(
 
 def test_unsupported_cli_override_type_fails_during_discovery() -> None:
     with pytest.raises(ValueError, match="unsupported CLI override type"):
-        _resolve_type(list[str])
+        _resolve_type(dict[str, object])
 
 
 def test_prepare_rejects_unsupported_dataset() -> None:
     with pytest.raises(ValueError, match="unsupported benchmark dataset: other"):
         _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused"), with_images=False, task_nums=None))
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "flags", "field"),
+    [
+        ("agent: dsh", [], "agent"),
+        ("agent: {container: false}", ["--container-arch", "arm64"], "agent.container"),
+        ("agent: {container: {registry: []}}", [], "agent.container.registry"),
+        ("[]", [], "AgentBenchConfig"),
+    ],
+)
+def test_run_rejects_malformed_yaml_sections_before_generation(tmp_path, mock_benchmark, yaml_text, flags, field):
+    config = tmp_path / "bench.yaml"
+    config.write_text(yaml_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=field):
+        main(["run", "--config", str(config), *flags])
+    mock_benchmark.assert_not_awaited()
+
+
+def test_run_merges_cli_overrides_before_validation_and_keeps_each_path_base(tmp_path, monkeypatch, mock_benchmark):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = config_dir / "bench.yaml"
+    # The YAML alone fails cross-field validation: sandbox=container needs agent.type=dsh.
+    config_path.write_text(
+        "agent:\n  sandbox: container\nexperiment:\n  result_dir: yaml-results\n"
+        "backend:\n  endpoint: /v1/chat/completions\n",
+        encoding="utf-8",
+    )
+    invocation = tmp_path / "invocation"
+    invocation.mkdir()
+    monkeypatch.chdir(invocation)
+    node, package = tmp_path / "node", tmp_path / "pkg"
+    node.touch()
+    package.mkdir()
+
+    assert (
+        main(
+            [
+                "run",
+                "--config",
+                str(config_path),
+                "--agent-type",
+                "dsh",
+                "--container-arch",
+                "arm64",
+                "--container-node-executable",
+                str(node),
+                "--container-dsh-package",
+                str(package),
+                "--container-mirror",
+                "mirror",
+                "--result-dir",
+                "cli-results",
+            ]
+        )
+        == 0
+    )
+
+    config = mock_benchmark.await_args.args[0]
+    assert (config.agent.type, config.agent.sandbox, config.agent.container.arch) == ("dsh", "container", "arm64")
+    assert (config.agent.container.node_executable, config.agent.container.dsh_package) == (node, package)
+    assert config.agent.container.registry.mirrors == ["mirror"]
+    assert mock_benchmark.await_args.kwargs["cli_metadata"]["overrides"]["container_arch"] == "arm64"
+    # CLI paths resolve against the invocation directory.
+    assert config.experiment.result_dir == (invocation / "cli-results").resolve()
+    # YAML paths resolve against the configuration file.
+    yaml_only = config_dir / "paths.yaml"
+    yaml_only.write_text("experiment:\n  result_dir: yaml-results\n", encoding="utf-8")
+    assert main(["run", "--config", str(yaml_only)]) == 0
+    assert mock_benchmark.await_args.args[0].experiment.result_dir == (config_dir / "yaml-results").resolve()
 
 
 def test_terminalbench_example_config_matches_prepare_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

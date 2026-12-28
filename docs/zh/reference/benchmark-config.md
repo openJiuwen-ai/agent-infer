@@ -72,6 +72,7 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `type` | `claude` | `claude`、`jiuwenswarm`、`dsh` 或 `zcode`。 |
+| `sandbox` | `local` | `local` 或 `container`。`container` 目前仅支持 `dataset.name: swebench_verified` 且 `type: dsh`。 |
 | `profile` | `single` | Claude/DSH/ZCode：`single` 或 `plan-subagent`；JiuwenSwarm：`agent.code.normal` 或 `team.code.normal`（兼容 `code.normal`、`code.team`）。 |
 | `executable` | `claude` | Agent CLI 命令名或路径。 |
 | `tmux_startup_seconds` | `2.0` | tmux 会话启动等待时间，必须 `>= 0`。 |
@@ -80,6 +81,14 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | `max_tokens` | `8192` | DSH/ZCode 输出容量；须与实际后端一致，仅支持 YAML 配置。 |
 | `max_subagents` | `1` | ZCode plan-subagent 统计每任务接受的子 Agent 启动次数，失败也计入。JiuwenSwarm 统计每任务成功启动的子 Agent 次数，包含队员和后代。 |
 | `max_concurrent_subagents` | `1` | ZCode plan-subagent 和 JiuwenSwarm 每任务子 Agent 并发上限。JiuwenSwarm 只统计正在执行模型或工具工作的子 Agent。不得超过 `max_subagents`。 |
+| `container.arch` | 宿主架构 | `arm64` 或 `x86_64`；须与 `container.node_executable` 架构一致。不做自动回退，arm64 镜像不可用时需同时显式切换两者。 |
+| `container.network` | `host` | 必须为 `host`，容器才能访问宿主的 loopback Request Proxy。 |
+| `container.node_executable` | 未设置 | `sandbox: container` 时 preflight 前必填；复制到容器内的 Node 二进制。可由命令行提供。 |
+| `container.dsh_package` | 未设置 | `sandbox: container` 时 preflight 前必填；DSH 的 npm 安装根（或包目录）。可由命令行提供。 |
+| `container.workdir` | `/testbed` | 官方 instance 镜像内的仓库路径。 |
+| `container.startup_timeout_seconds` | `120` | 容器启动超时，必须 `> 0`。 |
+| `container.registry.mirrors` | `[]` | 在官方镜像名前优先尝试的 registry mirror。 |
+| `container.registry.username_env` / `password_env` | `null` | 保存 Docker 凭据的环境变量名；必须同时设置或同时留空。 |
 
 Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户或经过批准的 Claude Code 权限环境中启用。
 
