@@ -238,19 +238,20 @@ def test_fail_fast_check_is_opt_in_and_cpu_only():
     assert sibling["cancel_on_build_failing"] is True
 
 
-def test_build_failure_cancels_work_but_exempts_image_cleanup(upload):
+def test_build_failure_cancels_only_tests_and_probe_sibling(upload):
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     gpu = upload("ready,nightly-test", [])
     cpu = upload("ready,nightly-test", [], expect_diff=False, cpu=True)
     for pipeline in (bootstrap, gpu, cpu):
         for step in leaf_steps(pipeline["steps"]):
-            if job_id(step) in {"upload-cpu-pipeline", "fail-fast-trigger"}:
-                assert not step.get("cancel_on_build_failing")
-            elif job_id(step) in {"cleanup-cpu-image", "cleanup-gpu-image"}:
-                assert not step.get("cancel_on_build_failing")
+            key = job_id(step)
+            if key in {"cleanup-cpu-image", "cleanup-gpu-image"}:
+                assert not step.get("cancel_on_build_failing"), key
                 assert step["allow_dependency_failure"] is True
+            elif pipeline is bootstrap:
+                assert step.get("cancel_on_build_failing", False) is (key == "fail-fast-sibling"), key
             else:
-                assert step["cancel_on_build_failing"] is True, job_id(step)
+                assert step["cancel_on_build_failing"] is True, key
 
 
 def test_separate_uploads_share_the_original_image_cleanup():
