@@ -755,7 +755,9 @@ def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkey
     real_run_tasks = runner._run_tasks
     _patch_successful_run(monkeypatch)
     monkeypatch.setattr(runner, "_run_tasks", real_run_tasks)
-    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: [replace(_task(), instance_id=name) for name in "ABCDE"])
+    monkeypatch.setattr(
+        runner, "load_tasks", lambda *_args, **_kwargs: [replace(_task(), instance_id=name) for name in "ABCDE"]
+    )
     monkeypatch.setattr(runner, "ensure_repo_cache", lambda *_: None)
     monkeypatch.setattr(runner, "prepare_workspace", lambda *_: None)
     monkeypatch.setattr(terminalbench_images, "prepare_task_images", lambda *_, **__: None)
