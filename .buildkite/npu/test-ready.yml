@@ -21,6 +21,34 @@ steps:
       # One pytest process shares vLLM across all agent/profile cases.
       - label: "agentbench local smoke"
         key: function-agentbench
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/cuda/"
+          - "!.buildkite/npu/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/function/*
+          - tests/e2e/function/agentbench/
         concurrency: 1
         concurrency_group: agentinfer/ascend-b4
         mirror_hardwares: b4_4
@@ -68,6 +96,34 @@ steps:
     steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/core/
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - agentinfer/scheduling/progress_ttl/
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/cuda/"
+          - "!.buildkite/npu/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
@@ -115,6 +171,33 @@ steps:
 
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/evaluation/"
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/cuda/"
+          - "!.buildkite/npu/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/terminalbench/
         depends_on: ci-image-b4
         secrets:
           - HF_TOKEN

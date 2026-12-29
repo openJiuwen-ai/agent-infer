@@ -22,6 +22,15 @@ Git clone and fetch keep the canonical GitHub URL in the checkout config.
 The route override applies during checkout. If Git reports a non-network error, such as a missing ref,
 the wrapper passes it back to the agent without switching routes.
 
+## PR target branch
+
+For the NPU Ready and Nightly upload steps, the Git wrapper appends the PR target
+branch to the agent's fetch. The checkout retry policy covers both refs together.
+The upload script reads the resulting `FETCH_HEAD` locally. Agents without this
+wrapper update keep all eligible tests when the target is missing. Update the
+host-managed wrapper when deploying this change. Scheduled runs, CPU and CUDA uploads
+and test jobs keep the original checkout arguments.
+
 ## Install on a self-hosted agent
 
 Copy this directory to a host-managed location, for example
@@ -44,7 +53,7 @@ For example, the `pre-checkout` hook contains
 `. /opt/agentinfer/agent-checkout/pre-checkout`. The launcher enables the
 policy for `openjiuwenai/agent-infer-gate` and the canonical HTTPS
 repository. Other jobs use the standard bootstrap. Apply the configuration
-to the agent instances that serve the pipeline's CPU and GPU queues.
+to the agent instances that serve the pipeline's CPU, GPU and NPU queues.
 
 To disable proxy fallback, set `AGENTINFER_CHECKOUT_PROXY_FALLBACK=0` in the
 host's bootstrap environment. The job then makes two direct attempts. For

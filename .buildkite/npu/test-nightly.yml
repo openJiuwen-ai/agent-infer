@@ -11,6 +11,35 @@ steps:
     steps:
       - label: "accuracy: baseline"
         key: nightly-accuracy-baseline
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/cuda/"
+          - "!.buildkite/npu/test-ready.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
@@ -59,6 +88,36 @@ steps:
 
       - label: "accuracy: AgentInfer"
         key: nightly-accuracy-agentinfer
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/core/
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - agentinfer/scheduling/progress_ttl/
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/cuda/"
+          - "!.buildkite/npu/test-ready.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image-b4
         secrets:
           - HF_TOKEN
