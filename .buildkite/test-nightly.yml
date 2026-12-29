@@ -13,6 +13,7 @@ steps:
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
     steps:
       - label: "accuracy: baseline"
+        cancel_on_build_failing: true
         key: nightly-accuracy-baseline
         source_file_dependencies:
           - agentinfer/*
@@ -89,6 +90,7 @@ steps:
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k baseline
 
       - label: "accuracy: AgentInfer"
+        cancel_on_build_failing: true
         key: nightly-accuracy-agentinfer
         source_file_dependencies:
           - agentinfer/*

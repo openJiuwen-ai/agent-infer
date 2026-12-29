@@ -224,6 +224,19 @@ def test_cpu_upload_remains_unfiltered(upload, uploader):
     assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "test-cpu.yml", BUILDKITE / "hardware.yml"))
 
 
+def test_build_failure_cancels_work_but_exempts_image_cleanup(upload):
+    bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
+    gpu = upload("ready,nightly-test", [])
+    cpu = upload("ready,nightly-test", [], expect_diff=False, cpu=True)
+    for pipeline in (bootstrap, gpu, cpu):
+        for step in leaf_steps(pipeline["steps"]):
+            if job_id(step) in {"cleanup-cpu-image", "cleanup-gpu-image"}:
+                assert not step.get("cancel_on_build_failing")
+                assert step["allow_dependency_failure"] is True
+            else:
+                assert step["cancel_on_build_failing"] is True, job_id(step)
+
+
 def test_separate_uploads_share_the_original_image_cleanup():
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     steps = {step["key"]: step for step in bootstrap["steps"]}

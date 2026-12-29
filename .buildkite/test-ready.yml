@@ -7,6 +7,7 @@ steps:
   # pipeline.yml builds and cleans up the shared GPU image.
   # GPU smoke for the AgentInfer serve flag. Not the tests/e2e suite.
   - label: "smoke: agentinfer serve"
+    cancel_on_build_failing: true
     depends_on: ci-image
     secrets:
       - HF_TOKEN
@@ -16,6 +17,7 @@ steps:
     mirror_hardwares: l20_1
 
   - label: "MORI"
+    cancel_on_build_failing: true
     key: mori-tests
     depends_on: ci-image
     commands:
@@ -32,6 +34,7 @@ steps:
     steps:
       # One pytest process shares vLLM across all agent/profile cases.
       - label: "agentbench local smoke"
+        cancel_on_build_failing: true
         key: function-agentbench
         source_file_dependencies:
           - agentinfer/*
@@ -104,6 +107,7 @@ steps:
     depends_on: ci-image
     steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
+        cancel_on_build_failing: true
         key: ready-accuracy-jiuwenswarm
         source_file_dependencies:
           - agentinfer/*
@@ -178,6 +182,7 @@ steps:
           - pytest -v tests/e2e/acc/test_correctness.py::test_run_with_correctness -k jiuwenswarm
 
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
+        cancel_on_build_failing: true
         key: ready-accuracy-terminalbench-jiuwenswarm
         source_file_dependencies:
           - agentinfer/*

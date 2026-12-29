@@ -6,6 +6,7 @@ steps:
     depends_on: ci-image-cpu
     steps:
       - label: "ut"
+        cancel_on_build_failing: true
         key: unit-tests
         if: build.pull_request.labels includes "ready"
         commands:
@@ -13,6 +14,7 @@ steps:
         timeout_in_minutes: 20
         mirror_hardwares: cpu_small
       - label: "Terminal-Bench adapters"
+        cancel_on_build_failing: true
         key: terminalbench-adapters
         if: build.pull_request.labels includes "ready"
         commands:
@@ -23,6 +25,7 @@ steps:
         mirror_hardwares: cpu_small
 
   - label: ":card_index_dividers: Nightly UT coverage"
+    cancel_on_build_failing: true
     key: nightly-unit-tests
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
     depends_on: ci-image-cpu

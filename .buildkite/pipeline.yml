@@ -17,6 +17,7 @@ env:
 steps:
   # GPU queues share a Docker daemon. Build once for both uploaded pipelines.
   - label: ":docker: Build CI image"
+    cancel_on_build_failing: true
     key: ci-image
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     agents:
@@ -35,6 +36,7 @@ steps:
 
   # The CPU queue runs on a separate Docker daemon. Share its image across both lanes.
   - label: ":docker: Build CI image (cpu)"
+    cancel_on_build_failing: true
     key: ci-image-cpu
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     agents:
@@ -47,6 +49,7 @@ steps:
       - buildkite-agent meta-data set "docker-compose-plugin-built-image-tag-agentinfer-cpu-docker/docker-compose.yml" "agentinfer-ci:$$BUILDKITE_BUILD_ID-cpu"
 
   - label: ":pipeline: Upload ready pipeline"
+    cancel_on_build_failing: true
     key: upload-ready-pipeline
     if: build.pull_request.labels includes "ready"
     command: python3 .buildkite/upload_pipeline.py .buildkite/test-ready.yml
@@ -54,6 +57,7 @@ steps:
       queue: L20-cpu-small
 
   - label: ":pipeline: Upload nightly pipeline"
+    cancel_on_build_failing: true
     key: upload-nightly-pipeline
     if: build.env("NIGHTLY") == "1" || build.pull_request.labels includes "nightly-test"
     command: python3 .buildkite/upload_pipeline.py .buildkite/test-nightly.yml
@@ -61,6 +65,7 @@ steps:
       queue: L20-cpu-small
 
   - label: ":pipeline: Upload CPU tests"
+    cancel_on_build_failing: true
     key: upload-cpu-pipeline
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"
     command: python3 .buildkite/upload_pipeline.py .buildkite/test-cpu.yml
