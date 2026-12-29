@@ -198,7 +198,7 @@ After merging the bootstrap changes into `main`, create and enable a schedule in
 | Commit | `HEAD` |
 | Environment variables | `NIGHTLY=1` |
 
-Buildkite manages schedules outside the step YAML; committing `.buildkite/npu/test-nightly.yml` alone does not create a timer.
+Configure the schedule in Buildkite. Committing `.buildkite/npu/test-nightly.yml` alone does not create a timer.
 See [Buildkite scheduled builds](https://buildkite.com/docs/pipelines/configure/workflows/scheduled-builds).
 Use the schedule's **Run now** action to check the trigger before its next scheduled run. The schedule targets
 `main`; manual builds can select another branch with `NIGHTLY=1`.
