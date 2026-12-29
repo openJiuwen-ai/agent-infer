@@ -289,7 +289,9 @@ class RequestProxyServer:
         routing_headers: dict[str, str] | None = None,
     ) -> None:
         try:
-            self._submit(identity, request_id, started, started_clock, status_code, timing, usage, error, routing_headers)
+            self._submit(
+                identity, request_id, started, started_clock, status_code, timing, usage, error, routing_headers
+            )
         except RuntimeError:
             pass
 
