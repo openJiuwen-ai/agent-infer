@@ -151,7 +151,14 @@ async def run_benchmark(
             atomic_write_json(path, asdict(report))
             captures.append(EvidenceCapture(f"{report.runtime}_runtime", path, True, None, asdict(report)))
         preflight_succeeded = True
-        tasks = tuple(load_tasks(config.dataset.index_path, config.dataset.selection_path, config.experiment.task_num))
+        tasks = tuple(
+            load_tasks(
+                config.dataset.index_path,
+                config.dataset.selection_path,
+                config.experiment.task_num,
+                strict_selection=config.agent.sandbox == "container",
+            )
+        )
         if limit is not None and limit > len(tasks):
             raise ValueError(f"measure_first_tasks={limit} exceeds the {len(tasks)} selected tasks")
         context = replace(context, tasks=tasks, preflight=report, with_correctness=with_correctness)
@@ -345,6 +352,11 @@ async def _run_tasks(
         from .terminalbench import run_terminalbench_tasks
 
         await run_terminalbench_tasks(context, api_base_url, results)
+        return
+    if config.agent.sandbox == "container":
+        from .swebench.runner import run_swebench_container_tasks
+
+        await run_swebench_container_tasks(context, api_base_url, results)
         return
     cache = config.dataset.cache_dir.resolve()
     for task in context.tasks:
@@ -562,6 +574,10 @@ async def check_preflight(
         from .terminalbench import check_terminalbench_preflight
 
         report = await asyncio.to_thread(check_terminalbench_preflight, config)
+    elif config.agent.sandbox == "container":
+        from .swebench.images import check_container_preflight
+
+        report = await asyncio.to_thread(check_container_preflight, config)
     else:
         report = await check_agent_preflight(config.agent.type, config.agent.executable)
     url = f"{config.backend.base_url.rstrip('/')}/v1/models"

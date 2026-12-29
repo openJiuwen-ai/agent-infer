@@ -103,7 +103,7 @@ def _patch_successful_run(monkeypatch: pytest.MonkeyPatch, *, flush_trace=None) 
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.check_preflight", lambda _config, **_kwargs: asyncio.sleep(0)
     )
-    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args: [])
+    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args, **_kwargs: [])
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.capture_vllm_metrics", vllm)
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.create_request_proxy_lifecycle",
@@ -146,7 +146,7 @@ def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeo
     config.dataset.name = "terminalbench"
     config.experiment.run_timeout_seconds = 10
     selected = (_task(),)
-    monkeypatch.setattr(runner, "load_tasks", lambda *_: selected)
+    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: selected)
     clock = [1000.0]
     events = []
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
@@ -561,7 +561,7 @@ def test_run_timeout_includes_cancelled_task_in_summary(tmp_path: Path, monkeypa
     run_tasks = runner._run_tasks
     _patch_successful_run(monkeypatch)
     monkeypatch.setattr(runner, "_run_tasks", run_tasks)
-    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args: [_task()])
+    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args, **_kwargs: [_task()])
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.ensure_repo_cache", lambda *_args: None)
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.prepare_workspace", lambda *_args: None)
 
@@ -755,7 +755,7 @@ def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkey
     real_run_tasks = runner._run_tasks
     _patch_successful_run(monkeypatch)
     monkeypatch.setattr(runner, "_run_tasks", real_run_tasks)
-    monkeypatch.setattr(runner, "load_tasks", lambda *_: [replace(_task(), instance_id=name) for name in "ABCDE"])
+    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: [replace(_task(), instance_id=name) for name in "ABCDE"])
     monkeypatch.setattr(runner, "ensure_repo_cache", lambda *_: None)
     monkeypatch.setattr(runner, "prepare_workspace", lambda *_: None)
     monkeypatch.setattr(terminalbench_images, "prepare_task_images", lambda *_, **__: None)
@@ -900,7 +900,7 @@ def test_cutoff_without_refills_and_trace_flush_failure(tmp_path, monkeypatch, f
     _patch_successful_run(monkeypatch, flush_trace=flush)
     config = _run_config(tmp_path)
     config.experiment.measure_first_tasks = 1
-    monkeypatch.setattr(runner, "load_tasks", lambda *_: [_task()])
+    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: [_task()])
     snapshots = AsyncMock(return_value=EvidenceCapture("vllm", None, False, "test_end_capture", {}))
     monkeypatch.setattr(runner, "capture_vllm_metrics", snapshots)
 
@@ -1062,7 +1062,7 @@ def test_measured_exception_leaves_throughput_unavailable(tmp_path, monkeypatch)
     _patch_successful_run(monkeypatch)
     config = _run_config(tmp_path)
     config.experiment.measure_first_tasks = 1
-    monkeypatch.setattr(runner, "load_tasks", lambda *_: [_task()])
+    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: [_task()])
 
     async def run_tasks(context, *_args):
         context.trace_path.touch()

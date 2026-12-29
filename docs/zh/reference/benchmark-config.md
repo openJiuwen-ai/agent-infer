@@ -41,6 +41,7 @@ request_proxy:
   request_timeout_seconds: 3600
   startup_timeout_seconds: 120.0
   shutdown_timeout_seconds: 30.0
+  forward_request_headers: []
 ```
 
 ## `experiment`
@@ -73,6 +74,7 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `type` | `claude` | `claude`、`jiuwenswarm`、`dsh` 或 `zcode`。 |
+| `sandbox` | `local` | `local` 或 `container`。`container` 目前仅支持 `dataset.name: swebench_verified` 且 `type: dsh`。 |
 | `profile` | `single` | Claude/DSH/ZCode：`single` 或 `plan-subagent`；JiuwenSwarm：`agent.code.normal` 或 `team.code.normal`（兼容 `code.normal`、`code.team`）。 |
 | `executable` | `claude` | Agent CLI 命令名或路径。 |
 | `tmux_startup_seconds` | `2.0` | tmux 会话启动等待时间，必须 `>= 0`。 |
@@ -81,6 +83,14 @@ DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超�
 | `max_tokens` | `8192` | DSH/ZCode 输出容量；须与实际后端一致，仅支持 YAML 配置。 |
 | `max_subagents` | `1` | ZCode plan-subagent 统计每任务接受的子 Agent 启动次数，失败也计入。JiuwenSwarm 统计每任务成功启动的子 Agent 次数，包含队员和后代。 |
 | `max_concurrent_subagents` | `1` | ZCode plan-subagent 和 JiuwenSwarm 每任务子 Agent 并发上限。JiuwenSwarm 只统计正在执行模型或工具工作的子 Agent。不得超过 `max_subagents`。 |
+| `container.arch` | 宿主架构 | `arm64` 或 `x86_64`；须与 `container.node_executable` 架构一致。不做自动回退，arm64 镜像不可用时需同时显式切换两者。 |
+| `container.network` | `host` | 必须为 `host`，容器才能访问宿主的 loopback Request Proxy。 |
+| `container.node_executable` | 未设置 | `sandbox: container` 时 preflight 前必填；复制到容器内的 Node 二进制。可由命令行提供。 |
+| `container.dsh_package` | 未设置 | `sandbox: container` 时 preflight 前必填；DSH 的 npm 安装根（或包目录）。可由命令行提供。 |
+| `container.workdir` | `/testbed` | 官方 instance 镜像内的仓库路径。 |
+| `container.startup_timeout_seconds` | `120` | 容器启动超时，必须 `> 0`。 |
+| `container.registry.mirrors` | `[]` | 在官方镜像名前优先尝试的 registry mirror。 |
+| `container.registry.username_env` / `password_env` | `null` | 保存 Docker 凭据的环境变量名；必须同时设置或同时留空。 |
 
 Claude 的 `plan-subagent` 使用 `bypassPermissions`。仅应在非 root 用户或经过批准的 Claude Code 权限环境中启用。
 
@@ -100,12 +110,30 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 
 ## `request_proxy`
 
+将 `request_proxy.forward_request_headers` 设为 `[X-Job-Label, Traceparent]` 可按名称转发元数据。
+在可信评测环境中可设为 `["*"]`，新增业务头无需逐一修改配置。YAML 中的星号需要加引号且只能单独使用。
+混用星号和头名、重复名称、部分通配符或显式填写 `Host`、`Cookie`、`Authorization` 等保留头都会导致校验失败。
+
+额外头名可包含英文字母、数字和连字符。代理逐请求读取单个非空的可打印 ASCII 值，
+跳过重复字段和逐跳头，包括 `Connection` 指定的字段。通配模式还排除 Cookie、常见凭据头、
+代理来源信息和保留的 `Content-*` 字段。HTTP 客户端生成 `Host` 和 `Content-Length`。
+协议头、身份头和认证沿用原有逻辑。配置上游密钥后，由该密钥替代客户端凭据。额外头值不会写入请求轨迹。
+
+代理无法识别任意业务字段中的敏感数据。如果自定义头可能包含密钥，请按名称明确放行。
+
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `listen_url` | `http://127.0.0.1:0` | 必须是 HTTP loopback URL；端口 `0` 表示自动选择。 |
+| `forward_request_headers` | `[]` | 额外转发的客户端请求头，按名称精确匹配且忽略大小写，或单独使用 `"*"`。 |
 | `request_timeout_seconds` | `3600` | 转发请求超时，必须 `>= 1`。 |
 | `startup_timeout_seconds` | `120.0` | 代理启动超时，必须 `>= 0`。 |
 | `shutdown_timeout_seconds` | `30.0` | 等待在途请求结束的超时，必须 `> 0`。 |
+| `record_routing_headers` | `false` | 将上游响应中的路由归因信息写入 `requests.jsonl`。 |
+
+启用 `request_proxy.record_routing_headers` 后，可将请求关联到 vLLM Semantic Router 的回放记录。
+可选的 `response_headers` 对象仅保存上游实际返回的 `x-vsr-replay-id`、`x-vsr-config-version` 和
+`x-vsr-selected-model`；其中 `x-vsr-config-version` 由 Semantic Router v0.5.0 及以上版本返回。
+关闭采集或响应中缺少全部字段时，代理省略该对象。此设置同时适用于流式和非流式响应。
 
 ## 路径解析
 
