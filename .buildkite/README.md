@@ -11,10 +11,18 @@ GPU image build and cleanup still run even if a documentation-only PR with
 `nightly-test` selects no tests. Cleanup waits for both uploads and their tests.
 With `ready`, the two single-L20 tests still run.
 
-A hard job failure cancels pending and running image builds, pipeline uploads
+A hard job failure cancels pending and running image builds, GPU pipeline uploads
 and tests across the same build, including both lanes when both labels are set.
-Each pytest invocation retains its usual failure reporting. Image cleanup steps
-opt out of fast-fail cancellation, but canceled dependencies can prevent cleanup.
+Each pytest invocation retains its usual failure reporting. The CPU upload stays
+eligible because it registers CPU cleanup. Both image cleanup steps opt out of
+fast-fail cancellation, but canceled dependencies can still prevent cleanup.
+
+To verify cancellation, start a manual build on this revision with
+`AGENTINFER_TEST_FAIL_FAST=1`, without PR labels or `NIGHTLY=1`. The two CPU
+jobs require no images. After ten seconds `fail-fast-trigger` exits with status 1.
+Expect a failed build and a canceled `fail-fast-sibling` (queued or running).
+Omit the variable on normal builds. Setting it alongside a test lane will
+intentionally fail that build too.
 
 Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
 declares its own `source_file_dependencies`. List source and test directories so new
