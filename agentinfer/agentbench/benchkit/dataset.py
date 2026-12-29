@@ -95,11 +95,14 @@ def load_tasks(
     dataset_path: Path,
     task_ids_path: Path,
     total: int | None = None,
+    *,
+    strict_selection: bool = False,
 ) -> list[Task]:
     """Load selected tasks from a local JSONL index and task-list file.
 
     `task_ids_path` controls task order. Blank lines and comments are ignored.
-    When `total` is positive, the returned list is truncated after filtering.
+    Normally the limit applies after filtering. A strict selection fixes the
+    requested prefix first and requires exactly one index row for each task.
     """
 
     instance_ids: list[str] = []
@@ -113,6 +116,11 @@ def load_tasks(
     if len(instance_ids) != len(set(instance_ids)):
         raise ValueError("Duplicate selected benchmark instance_id")
 
+    if strict_selection:
+        if total is not None and total > 0:
+            instance_ids = instance_ids[:total]
+        if not instance_ids:
+            raise ValueError("Empty benchmark task selection")
     instance_ids_set = set(instance_ids)
     tasks_by_id: dict[str, Task] = {}
     with open(dataset_path, encoding="utf-8") as f:
@@ -125,6 +133,8 @@ def load_tasks(
             if not iid or iid not in instance_ids_set:
                 continue
 
+            if strict_selection and iid in tasks_by_id:
+                raise ValueError(f"Duplicate benchmark index entry: {iid}")
             tasks_by_id[iid] = Task(
                 instance_id=iid,
                 repo=row.get("repo", ""),
@@ -136,6 +146,11 @@ def load_tasks(
                 task_path=dataset_path.parent / row["task_path"] if row.get("task_path") else None,
             )
 
+    if strict_selection:
+        missing = [iid for iid in instance_ids if iid not in tasks_by_id]
+        if missing:
+            raise ValueError(f"Selected tasks missing from benchmark index: {', '.join(missing)}")
+        return [tasks_by_id[iid] for iid in instance_ids]
     tasks = [tasks_by_id[instance_id] for instance_id in instance_ids if instance_id in tasks_by_id]
     if total is not None and total > 0:
         tasks = tasks[:total]

@@ -1,8 +1,10 @@
 # Uploaded by .buildkite/pipeline.yml. `mirror_hardwares` is not a Buildkite key;
 # upload_pipeline.py expands it from hardware.yml.
+# A trailing / includes subdirectories. A trailing /* matches only files at that level.
+# Quoted ! entries exclude paths from an individual job's PR filter.
 
 steps:
-  # pipeline.yml builds the shared GPU image and records both Compose services.
+  # pipeline.yml builds and cleans up the shared GPU image.
   # GPU smoke for the AgentInfer serve flag. Not the tests/e2e suite.
   - label: "smoke: agentinfer serve"
     depends_on: ci-image
@@ -31,6 +33,33 @@ steps:
       # One pytest process shares vLLM across all agent/profile cases.
       - label: "agentbench local smoke"
         key: function-agentbench
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/claude/
+          - agentinfer/agentbench/agents/dsh/
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/agents/zcode/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/function/*
+          - tests/e2e/function/agentbench/
         mirror_hardwares: l20_2
         secrets:
           - HF_TOKEN
@@ -76,6 +105,33 @@ steps:
     steps:
       - label: "accuracy: JiuwenSwarm AgentInfer"
         key: ready-accuracy-jiuwenswarm
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/benchkit/
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/core/
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - agentinfer/scheduling/progress_ttl/
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/cases/
         depends_on: ci-image
         secrets:
           - HF_TOKEN
@@ -123,6 +179,32 @@ steps:
 
       - label: "accuracy: Terminal-Bench JiuwenSwarm"
         key: ready-accuracy-terminalbench-jiuwenswarm
+        source_file_dependencies:
+          - agentinfer/*
+          - agentinfer/agentbench/*
+          - agentinfer/agentbench/agents/*
+          - agentinfer/agentbench/agents/jiuwenswarm/
+          - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/evaluation/"
+          - agentinfer/agentbench/configs/
+          - agentinfer/agentbench/replay/*
+          - agentinfer/agentbench/request_proxy/
+          - agentinfer/agentcache/*
+          - agentinfer/agentcache/entrypoints/
+          - agentinfer/scheduling/*
+          - pyproject.toml
+          - setup.py
+          - docker/
+          - .dockerignore
+          - .buildkite/
+          - "!.buildkite/test-cpu.yml"
+          - "!.buildkite/test-nightly.yml"
+          - tests/*
+          - tests/helpers/
+          - tests/e2e/*
+          - tests/e2e/helpers/
+          - tests/e2e/acc/*
+          - tests/e2e/acc/terminalbench/
         depends_on: ci-image
         secrets:
           - HF_TOKEN
