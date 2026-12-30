@@ -224,13 +224,13 @@ def test_cpu_upload_remains_unfiltered(upload, uploader):
     assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "test-cpu.yml", BUILDKITE / "hardware.yml"))
 
 
-def test_fail_fast_check_is_opt_in_and_cpu_only():
+def test_fail_fast_check_is_scoped_to_pr_168_ready_and_cpu_only():
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     steps = {step["key"]: step for step in bootstrap["steps"]}
     trigger = steps["fail-fast-trigger"]
     sibling = steps["fail-fast-sibling"]
     for step in (trigger, sibling):
-        assert step["if"] == 'build.env("AGENTINFER_TEST_FAIL_FAST") == "1"'
+        assert step["if"] == 'build.pull_request.id == "168" && build.pull_request.labels includes "ready"'
         assert step["agents"]["queue"] == "L20-cpu-small"
         assert step["checkout"]["skip"] is True
         assert "depends_on" not in step

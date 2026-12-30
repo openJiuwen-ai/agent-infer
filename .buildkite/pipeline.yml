@@ -15,10 +15,10 @@ env:
   GITHUB_GIT_BASE_URL: "https://gh-proxy.com/https://github.com/"
 
 steps:
-  # Opt-in manual check. Neither job needs an image or a GPU.
+  # Temporary Ready check for PR #168. Remove before merging. Neither job needs an image or a GPU.
   - label: "Fast-fail check: intentional failure"
     key: fail-fast-trigger
-    if: build.env("AGENTINFER_TEST_FAIL_FAST") == "1"
+    if: build.pull_request.id == "168" && build.pull_request.labels includes "ready"
     checkout:
       skip: true
     agents:
@@ -31,7 +31,7 @@ steps:
 
   - label: "Fast-fail check: expect cancellation"
     key: fail-fast-sibling
-    if: build.env("AGENTINFER_TEST_FAIL_FAST") == "1"
+    if: build.pull_request.id == "168" && build.pull_request.labels includes "ready"
     checkout:
       skip: true
     agents:
