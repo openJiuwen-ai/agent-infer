@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ...benchkit.workspace import export_patch
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from ..patch import write_patch_artifact
 from .instance import JiuwenInstance
 from .profiles import get_profile
 
@@ -59,21 +60,22 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
     prompt = profile.build_prompt(request.task)
     await asyncio.to_thread((request.artifact_dir / "prompt.txt").write_text, prompt, encoding="utf-8")
-    instance = JiuwenInstance(
-        executable=request.executable,
-        artifact_dir=request.artifact_dir,
-        workspace=request.workspace,
-        session_id=request.session_id,
-        api_base_url=request.api_base_url,
-        model=request.model,
-        completion_timeout_seconds=request.timeout_seconds,
-        profile_name=profile.name,
-        max_subagents=request.max_subagents,
-        max_concurrent_subagents=request.max_concurrent_subagents,
-    )
+    instance: JiuwenInstance | None = None
     process: asyncio.subprocess.Process | None = None
     cancellation: asyncio.CancelledError | None = None
     try:
+        instance = JiuwenInstance(
+            executable=request.executable,
+            artifact_dir=request.artifact_dir,
+            workspace=request.workspace,
+            session_id=request.session_id,
+            api_base_url=request.api_base_url,
+            model=request.model,
+            completion_timeout_seconds=request.timeout_seconds,
+            profile_name=profile.name,
+            max_subagents=request.max_subagents,
+            max_concurrent_subagents=request.max_concurrent_subagents,
+        )
         await asyncio.wait_for(instance.start(), _remaining(deadline))
         command = build_chat_command(
             request.executable,
@@ -122,7 +124,8 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         cancellation = exc
         if process is not None:
             await asyncio.shield(_kill_cli_process_group(process))
-        await asyncio.shield(instance.interrupt())
+        if instance is not None:
+            await asyncio.shield(instance.interrupt())
     except (FileNotFoundError, PermissionError):
         result.termination_reason = TerminationReason.AGENT_STARTUP_FAILED
     except Exception:
@@ -131,10 +134,13 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
             traceback.format_exc(),
             encoding="utf-8",
         )
-        result.termination_reason = TerminationReason.HARNESS_ERROR
+        result.termination_reason = (
+            TerminationReason.AGENT_STARTUP_FAILED if instance is None else TerminationReason.HARNESS_ERROR
+        )
     finally:
         try:
-            await asyncio.shield(instance.stop())
+            if instance is not None:
+                await asyncio.shield(instance.stop())
         except Exception:
             logger.warning("JiuwenSwarm cleanup failed for %s", request.session_id, exc_info=True)
             if result.outcome is AgentRunOutcome.COMPLETED:
@@ -147,14 +153,7 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         if request.patch_flush_seconds:
             await asyncio.sleep(request.patch_flush_seconds)
         patch = await asyncio.to_thread(export_patch, request.workspace)
-        if patch:
-            await asyncio.to_thread(
-                (request.artifact_dir / "model.patch").write_text,
-                patch,
-                encoding="utf-8",
-            )
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode("utf-8"))
+        await write_patch_artifact(request.artifact_dir, patch, result)
     except Exception:
         await asyncio.to_thread(
             (request.artifact_dir / "jiuwenswarm-patch-error.log").write_text,

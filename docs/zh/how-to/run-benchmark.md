@@ -201,6 +201,17 @@ vllm bench serve --agentinfer compare \
   --candidate results/agentinfer/run1 results/agentinfer/run2
 ```
 
+重装上游 vLLM 可能覆盖 `vllm` 脚本；此时使用独立的
+[`agentinfer-bench`](../reference/benchmark-cli.md) 入口，它执行同一组 BenchKit 子命令：把
+`vllm bench serve --agentinfer` 前缀替换为 `agentinfer-bench`。
+
+```bash
+# 补充入口，等价于上面的默认命令：
+agentinfer-bench compare \
+  --baseline results/vllm/run1 results/vllm/run2 \
+  --candidate results/agentinfer/run1 results/agentinfer/run2
+```
+
 将运行摘要导出为 CSV：
 
 ```bash
