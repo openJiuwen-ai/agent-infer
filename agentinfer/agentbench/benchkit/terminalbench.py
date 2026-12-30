@@ -467,6 +467,7 @@ def _harbor_command(context: "RunContext", task: Task, directory: Path, model_ur
                 host_runtime=installation["runtime"],
                 timeout_seconds=timeout,
                 prompt_delivery_timeout_seconds=context.config.experiment.prompt_delivery_timeout_seconds,
+                context_window=agent.context_window,
                 max_subagents=agent.max_subagents,
                 max_concurrent_subagents=agent.max_concurrent_subagents,
             )
