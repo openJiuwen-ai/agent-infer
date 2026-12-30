@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ...benchkit.workspace import export_patch, workspace_has_changes
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
+from ..patch import write_patch_artifact
 from .interaction import InteractionContext, InteractionController, InteractionState, handler_types_for_profile
 from .profiles import get_profile
 from .settings import bootstrap_claude_state, build_claude_env, build_claude_settings
@@ -213,10 +214,7 @@ async def _collect_final_evidence(
         result.transcript = str(transcript_path)
 
     patch = await _export_patch_async(request.workspace)
-    if patch:
-        await _write_text_async(request.artifact_dir / "model.patch", patch)
-        result.has_patch = True
-        result.patch_bytes = len(patch.encode("utf-8"))
+    await write_patch_artifact(request.artifact_dir, patch, result)
 
 
 async def run_claude(request: AgentRunRequest) -> AgentRunResult:
