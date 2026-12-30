@@ -8,6 +8,7 @@ from typing import Any
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
 from agentinfer.agentbench.agents.jiuwenswarm.hooks import current_actor, install, record_extension_ready
+from agentinfer.agentbench.agents.jiuwenswarm.profiles import MODE_CHANGE_TOOLS
 from agentinfer.scheduling.identity import AgentIdentity, encode_agent_identity
 
 
@@ -27,6 +28,23 @@ def _seal_command_tool() -> None:
     tool._func = _disabled_mcp_exec_command
 
 
+def _hide_mode_tools(params: dict[str, Any]) -> None:
+    """Filter the final OpenAI tool list after WorkSwarm has assembled each agent's rails."""
+    tools = params.get("tools")
+    if not tools:
+        return
+    available = [tool for tool in tools if tool.get("function", {}).get("name") not in MODE_CHANGE_TOOLS]
+    if not available:
+        params.pop("tools")
+        params.pop("tool_choice", None)
+        params.pop("parallel_tool_calls", None)
+        return
+    params["tools"] = available
+    choice = params.get("tool_choice")
+    if isinstance(choice, dict) and choice.get("function", {}).get("name") in MODE_CHANGE_TOOLS:
+        params.pop("tool_choice")
+
+
 class AgentBenchAffinityModelClient(OpenAIModelClient):
     """Use the native OpenAI transport with canonical task/agent identity."""
 
@@ -34,6 +52,7 @@ class AgentBenchAffinityModelClient(OpenAIModelClient):
 
     def _build_request_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_request_params(**kwargs)
+        _hide_mode_tools(params)
         actor = current_actor()
         root = actor.budget.root
         parent = actor.parent

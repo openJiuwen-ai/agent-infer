@@ -3,7 +3,8 @@
   "scenario": "baseline",
   "mark": {
     "hardware": "A3",
-    "num_cards": 16
+    "num_cards": 16,
+    "ci": "local"
   },
   "description": "GLM-5.2 AgentX hash-block snapshot replay, 8 sessions x 4 concurrency",
   "serve_env": {

@@ -212,6 +212,30 @@ def test_late_api_terminal_completion_does_not_interrupt_new_reasoning() -> None
     assert scheduler.registry.require(ref).status is ProgramStatus.REASONING
 
 
+def test_marked_progress_ttl_program_pauses_after_its_last_native_completion() -> None:
+    components = build_progress_ttl_strategy(ProgressTTLConfig(decode_buffer_tokens=0))
+    capacity = backend(1000)
+    scheduler = ProgramScheduler(components.strategy, components.initial_factors, capacity)
+    metadata = AgentIdentity("p1")
+
+    assert scheduler.on_request_arrival("r1", metadata, 100, capacity, "native-r1")
+    assert scheduler.on_request_arrival("r2", metadata, 100, capacity, "native-r2")
+    ref = scheduler.registry.current_ref("p1")
+    assert ref is not None
+    assert scheduler._apply_transition(TransitionRequest(TransitionKind.MARK_FOR_PAUSE, ref, "test")).applied
+
+    scheduler.on_request_completion("r1", 120)
+    program = scheduler.registry.require(ref)
+    assert program.state is ProgramState.ACTIVE
+    assert program.status is ProgramStatus.REASONING
+    assert program.marked_for_pause
+
+    scheduler.on_request_completion("r2", 125)
+    assert program.state is ProgramState.PAUSED
+    assert program.status is ProgramStatus.ACTING
+    assert not program.marked_for_pause
+
+
 def test_scheduler_throttles_periodic_work_but_preserves_due_deadlines() -> None:
     components = build_progress_ttl_strategy(
         ProgressTTLConfig(

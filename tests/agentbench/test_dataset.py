@@ -78,6 +78,27 @@ def test_load_tasks_rejects_duplicate_selection(tmp_path: Path) -> None:
         dataset.load_tasks(index, selection)
 
 
+def test_strict_selection_requires_exactly_the_requested_prefix(tmp_path: Path) -> None:
+    index = tmp_path / "instances.jsonl"
+    selection = tmp_path / "tasks.txt"
+    index.write_text('{"instance_id":"a"}\n{"instance_id":"b"}\n{"instance_id":"b"}\n', encoding="utf-8")
+    selection.write_text("missing\na\nb\n", encoding="utf-8")
+
+    assert [task.instance_id for task in dataset.load_tasks(index, selection, 1)] == ["a"]
+    with pytest.raises(ValueError, match="missing from benchmark index: missing"):
+        dataset.load_tasks(index, selection, 1, strict_selection=True)
+
+    selection.write_text("a\nb\n", encoding="utf-8")
+    selected = dataset.load_tasks(index, selection, 1, strict_selection=True)
+    assert [task.instance_id for task in selected] == ["a"]
+    with pytest.raises(ValueError, match="Duplicate benchmark index entry: b"):
+        dataset.load_tasks(index, selection, strict_selection=True)
+
+    selection.write_text("# no tasks\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty benchmark task selection"):
+        dataset.load_tasks(index, selection, strict_selection=True)
+
+
 def test_prepare_swebench_writes_local_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         swebench,
@@ -120,3 +141,37 @@ def test_prepare_swebench_rejects_non_empty_output_dir(tmp_path: Path) -> None:
 
     with pytest.raises(FileExistsError):
         dataset.prepare_dataset("swebench", output_dir)
+
+
+def test_prepare_swebench_reuses_cached_metadata_without_downloading(tmp_path, monkeypatch):
+    row = {"instance_id": "task-a", "repo": "owner/repo", "base_commit": "abc", "problem_statement": "fix it"}
+    monkeypatch.setattr(swebench, "_load_swebench_verified", lambda: [row])
+    output = tmp_path / "swebench"
+    prepared = dataset.prepare_dataset("swebench", output)
+    original = prepared.index_path.read_bytes()
+
+    def no_download():
+        pytest.fail("cached metadata must be reused")
+
+    monkeypatch.setattr(swebench, "_load_swebench_verified", no_download)
+    assert dataset.prepare_dataset("swebench", output) == prepared
+    assert prepared.index_path.read_bytes() == original
+
+
+def test_prepare_swebench_resumes_after_interruption_before_manifest(tmp_path, monkeypatch):
+    row = {"instance_id": "task-a", "repo": "owner/repo", "base_commit": "abc", "problem_statement": "fix it"}
+    monkeypatch.setattr(swebench, "_load_swebench_verified", lambda: [row])
+    output = tmp_path / "swebench"
+    replace = Path.replace
+
+    def interrupt(path, target):
+        if path.name == "default.txt":
+            raise OSError("interrupted metadata publication")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        dataset.prepare_dataset("swebench", output)
+    assert not (output / "manifest.json").exists()
+    monkeypatch.setattr(Path, "replace", replace)
+    assert dataset.prepare_dataset("swebench", output).rows == 1

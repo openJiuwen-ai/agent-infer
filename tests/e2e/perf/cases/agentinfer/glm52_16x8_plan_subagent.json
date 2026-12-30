@@ -3,7 +3,8 @@
   "scenario": "agentinfer",
   "mark": {
     "hardware": "A3",
-    "num_cards": 16
+    "num_cards": 16,
+    "ci": "local"
   },
   "description": "GLM-5.2 AgentInfer scheduler bridge, SWE-bench 16 tasks x 8 concurrency",
   "serve_env": {
@@ -74,16 +75,17 @@
             "target_max_segment_rounds": 9,
             "resume_capacity_ratio": 1.0,
             "pause_capacity_ratio": 1.0,
-            "privileged_max_context_tokens": 85000,
+            "enable_batch_gain_admission": false,
+            "privileged_max_context_tokens": 70000,
             "privileged_ttl_seconds": 5,
             "paused_program_ttl_seconds": 1800,
-            "ttl_prefill_model_intercept_seconds": 0.0,
-            "ttl_prefill_model_linear_seconds_per_1k_tokens": 0.0,
-            "ttl_prefill_model_quadratic_seconds_per_1k_tokens_squared": 0.001,
-            "ttl_decode_throughput_alpha": 1.0,
-            "decode_step_fixed_seconds": 0.03,
-            "decode_step_seconds_per_request": 0.0,
-            "decode_step_seconds_per_context_token": 5.2631579e-8
+            "ttl_prefill_model_intercept_seconds": 0.042935,
+            "ttl_prefill_model_linear_seconds_per_1k_tokens": 0.080027,
+            "ttl_prefill_model_quadratic_seconds_per_1k_tokens_squared": 0.00220962,
+            "ttl_decode_throughput_alpha": 0.15,
+            "decode_step_fixed_seconds": 0.012112,
+            "decode_step_seconds_per_request": 0.0006939,
+            "decode_step_seconds_per_context_token": 2.2516e-7
           }
         }
       }

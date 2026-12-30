@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from ...benchkit.dataset import IMPLEMENTATION_CONSTRAINTS, Task, task_context
 
 REQUIRED_ENDPOINT = "/v1/chat/completions"
+# Both unattended code profiles keep the mode selected by the launcher.
+MODE_CHANGE_TOOLS = frozenset({"switch_mode", "enter_plan_mode", "exit_plan_mode"})
 
 
 @dataclass(frozen=True)

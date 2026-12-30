@@ -13,7 +13,7 @@ import math
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.scheduler import Scheduler
@@ -27,6 +27,9 @@ from agentinfer.scheduling.backend import BackendInfo, BackendPoolInfo, Dispatch
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping, JsonObject, parse_agent_identity
 from agentinfer.scheduling.lifecycle import ProgramLifecycle
 from agentinfer.scheduling.request_pool import RequestPoolEntry, RetainedRequestT
+
+if TYPE_CHECKING:
+    from vllm.v1.kv_cache_interface import KVCacheConfig
 
 logger = logging.getLogger(__name__)
 
@@ -92,32 +95,55 @@ class EmbeddedSchedulerController(Protocol[RetainedRequestT]):
         """Remove and return a request retained before native admission."""
 
 
+def admission_settings(vllm_config: object) -> tuple[JsonMapping, str, int, int | None]:
+    """Read the AgentInfer options and native rank shared by the vLLM bridges."""
+    additional = getattr(vllm_config, "additional_config", {})
+    settings = additional.get("agentcache", {}) if isinstance(additional, dict) else {}
+    if not isinstance(settings, dict):
+        raise ValueError("additional_config.agentcache must be an object")
+    settings = cast(JsonMapping, settings)
+    if "num_ranks" in settings:
+        raise ValueError("additional_config.agentcache.num_ranks is obsolete; rank identity comes from EngineCore")
+    backend_id = settings.get("backend_id", "vllm-local")
+    if not isinstance(backend_id, str) or not backend_id:
+        raise ValueError("agentcache.backend_id must be a non-empty string")
+    parallel_config = getattr(vllm_config, "parallel_config", None)
+    rank = getattr(parallel_config, "data_parallel_index", None)
+    dp_rank = int(rank if rank is not None else getattr(parallel_config, "data_parallel_rank", 0))
+    if dp_rank < 0:
+        raise ValueError("EngineCore data_parallel_index must be non-negative")
+    expected = settings.get("expected_reasoning_agent_nums")
+    if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int) or expected < 0):
+        raise ValueError("agentcache.expected_reasoning_agent_nums must be a non-negative integer")
+    return settings, backend_id, dp_rank, expected
+
+
+def add_to_native_waiting(
+    request: Request,
+    queued_at_monotonic_s: float,
+    native_add: Callable[[Request], None],
+) -> None:
+    """Insert a request natively while preserving its original EngineCore queue start.
+
+    vLLM records ``QUEUED`` inside ``Scheduler.add_request``. Requests retained by AgentInfer reach that call
+    later, so the native queue metric would otherwise omit RequestPool residence. Retimestamping only the newly
+    emitted event keeps vLLM's scheduling state and ``SCHEDULED - QUEUED`` metric calculation unchanged.
+    """
+    existing_event_count = len(request.events)
+    native_add(request)
+    for event in request.events[existing_event_count:]:
+        if event.type == EngineCoreEventType.QUEUED:
+            event.timestamp = min(event.timestamp, queued_at_monotonic_s)
+            return
+
+
 class _VllmAdmissionHooks:
     """Composition helper shared by the two single-inheritance native bridges."""
 
-    def __init__(self, owner: Scheduler, vllm_config: object, kv_cache_config: object, block_size: int) -> None:
+    def __init__(self, owner: Scheduler, vllm_config: object, kv_cache_config: KVCacheConfig, block_size: int) -> None:
         attach_agentinfer_to_vllm_logging()
         self._owner = owner
-        additional = getattr(vllm_config, "additional_config", {})
-        settings = additional.get("agentcache", {}) if isinstance(additional, dict) else {}
-        if not isinstance(settings, dict):
-            raise ValueError("additional_config.agentcache must be an object")
-        settings = cast(JsonMapping, settings)
-        if "num_ranks" in settings:
-            raise ValueError("additional_config.agentcache.num_ranks is obsolete; rank identity comes from EngineCore")
-        backend_id = settings.get("backend_id", "vllm-local")
-        if not isinstance(backend_id, str) or not backend_id:
-            raise ValueError("agentcache.backend_id must be a non-empty string")
-        self.backend_id = backend_id
-        parallel_config = getattr(vllm_config, "parallel_config", None)
-        rank = getattr(parallel_config, "data_parallel_index", None)
-        self.dp_rank = int(rank if rank is not None else getattr(parallel_config, "data_parallel_rank", 0))
-        if self.dp_rank < 0:
-            raise ValueError("EngineCore data_parallel_index must be non-negative")
-        expected = settings.get("expected_reasoning_agent_nums")
-        if expected is not None and (isinstance(expected, bool) or not isinstance(expected, int) or expected < 0):
-            raise ValueError("agentcache.expected_reasoning_agent_nums must be a non-negative integer")
-        self.expected_agents = expected
+        settings, self.backend_id, self.dp_rank, self.expected_agents = admission_settings(vllm_config)
         # EngineCore passes resolve_kv_cache_block_sizes() as block_size, which already includes DCP and PCP.
         self.local_hbm_kv_tokens = int(kv_cache_config.num_blocks) * int(block_size)
         self.tracked_native: set[str] = set()
@@ -149,7 +175,7 @@ class _VllmAdmissionHooks:
         )
         if dispatch_now:
             self.tracked_native.add(request.request_id)
-            self._add_to_native_waiting(request, retained_at_monotonic_s, native_add)
+            add_to_native_waiting(request, retained_at_monotonic_s, native_add)
 
     def before_schedule(self, owner: Scheduler, native_add: Callable[[Request], None]) -> None:
         """Run one AgentCache cycle and transfer admitted requests to native waiting."""
@@ -169,26 +195,7 @@ class _VllmAdmissionHooks:
             if target != DispatchTarget(self.backend_id, self.dp_rank):
                 raise RuntimeError("embedded vLLM bridge received a target for another backend or DP rank")
             self.tracked_native.add(entry.request_id)
-            self._add_to_native_waiting(entry.retained_request, entry.arrived_at_monotonic_s, native_add)
-
-    @staticmethod
-    def _add_to_native_waiting(
-        request: Request,
-        queued_at_monotonic_s: float,
-        native_add: Callable[[Request], None],
-    ) -> None:
-        """Insert a request natively while preserving its original EngineCore queue start.
-
-        vLLM records ``QUEUED`` inside ``Scheduler.add_request``. Requests retained by AgentInfer reach that call
-        later, so the native queue metric would otherwise omit RequestPool residence. Retimestamping only the newly
-        emitted event keeps vLLM's scheduling state and ``SCHEDULED - QUEUED`` metric calculation unchanged.
-        """
-        existing_event_count = len(request.events)
-        native_add(request)
-        for event in request.events[existing_event_count:]:
-            if event.type == EngineCoreEventType.QUEUED:
-                event.timestamp = min(event.timestamp, queued_at_monotonic_s)
-                return
+            add_to_native_waiting(entry.retained_request, entry.arrived_at_monotonic_s, native_add)
 
     def _observe_retained_prefix_cache(self, owner: Scheduler) -> None:
         """Refresh retained paused reasoning requests after a completion-triggered deferred observation.
@@ -210,10 +217,10 @@ class _VllmAdmissionHooks:
                 self.controller.on_prefix_cache_observation(request_id, 0)
                 continue
             try:
-                _, cached_prefix_tokens = find_longest_cache_hit(
+                cached_prefix_tokens = find_longest_cache_hit(
                     request.block_hashes,
                     max(0, int(request.num_tokens) - 1),
-                )
+                )[1]
             except (AttributeError, TypeError, ValueError):
                 logger.warning("AgentInfer prefix-cache observation failed request=%s", request_id, exc_info=True)
                 continue
@@ -270,41 +277,39 @@ class _VllmAdmissionHooks:
                         max(0, local_observation[0] - local_observation[1]),
                     )
 
-    def cancel_retained(self, request_ids: str | Iterable[str] | None) -> list[tuple[str, int]]:
+    def _cancel_retained(
+        self, request_ids: str | tuple[str, ...] | None, finished_status: RequestStatus
+    ) -> list[Request]:
         """Cancel attempts that have not entered native vLLM yet."""
-        normalized = (
-            self.controller.retained_request_ids
-            if request_ids is None
-            else ((request_ids,) if isinstance(request_ids, str) else tuple(request_ids))
-        )
-        cancelled: list[tuple[str, int]] = []
-        for request_id in normalized:
+        retained_ids = self.controller.retained_request_ids
+        if request_ids is not None:
+            requested = {request_ids} if isinstance(request_ids, str) else set(request_ids)
+            retained_ids = tuple(request_id for request_id in retained_ids if request_id in requested)
+        cancelled: list[Request] = []
+        for request_id in retained_ids:
             entry = self.controller.cancel_request(request_id)
             if entry is not None:
-                cancelled.append((request_id, entry.retained_request.client_index))
+                request = entry.retained_request
+                request.status = finished_status
+                cancelled.append(request)
         return cancelled
 
     def finish_requests(
         self,
-        owner: Scheduler,
         request_ids: str | Iterable[str] | None,
         finished_status: RequestStatus,
-        native_finish: Callable[[str | Iterable[str] | None, RequestStatus], list[tuple[str, int]]],
-    ) -> list[tuple[str, int]]:
+        native_finish: Callable[[str | Iterable[str] | None, RequestStatus], list[Request]],
+    ) -> list[Request]:
         """Finish retained and native attempts while reporting only terminal lifecycle facts."""
         normalized_request_ids = (
             request_ids if request_ids is None or isinstance(request_ids, str) else tuple(request_ids)
         )
-        retained = self.cancel_retained(normalized_request_ids)
-        token_counts = {
-            request_id: request.num_tokens
-            for request_id, request in owner.requests.items()
-            if request_id in self.tracked_native
-        }
+        retained = self._cancel_retained(normalized_request_ids, finished_status)
         native = native_finish(normalized_request_ids, finished_status)
-        for request_id, _ in native:
+        for request in native:
+            request_id = request.request_id
             if request_id in self.tracked_native:
-                self.controller.on_request_completion(request_id, token_counts.get(request_id, 0))
+                self.controller.on_request_completion(request_id, request.num_tokens)
                 self.tracked_native.discard(request_id)
                 self._local_prefix_observations.pop(request_id, None)
         return retained + native
@@ -397,7 +402,7 @@ class _VllmAdmissionHooks:
         """Estimate native waiting demand from its queued request contexts without Program-level share attribution."""
         waiting_queues = tuple(
             queue
-            for queue in (getattr(owner, "waiting", None), getattr(owner, "skipped_waiting", None))
+            for queue in (getattr(owner, "waiting", None), getattr(owner, "kv_holding_waiting", None))
             if queue is not None
         )
         if not waiting_queues:
@@ -453,7 +458,7 @@ class AgentCacheAsyncSchedulerBridge(AsyncScheduler):
         return outputs
 
     def finish_requests(self, request_ids, finished_status: RequestStatus):
-        return self._agentcache.finish_requests(self, request_ids, finished_status, super().finish_requests)
+        return self._agentcache.finish_requests(request_ids, finished_status, super().finish_requests)
 
     def get_num_unfinished_requests(self) -> int:
         return self._agentcache.unfinished_count(super().get_num_unfinished_requests())
@@ -491,7 +496,7 @@ class AgentCacheSyncSchedulerBridge(Scheduler):
         return outputs
 
     def finish_requests(self, request_ids, finished_status: RequestStatus):
-        return self._agentcache.finish_requests(self, request_ids, finished_status, super().finish_requests)
+        return self._agentcache.finish_requests(request_ids, finished_status, super().finish_requests)
 
     def get_num_unfinished_requests(self) -> int:
         return self._agentcache.unfinished_count(super().get_num_unfinished_requests())

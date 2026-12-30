@@ -215,7 +215,24 @@ def run_on_node(config, cmd, env=None):
         full_env.update(env)
 
     if ltype == "local":
-        return subprocess.run(cmd, shell=True, env=full_env, text=True, check=False)
+        # Use an explicit bash -c invocation so the shell interpreter is
+        # visible and controllable, and so bash-specific features such as
+        # ${PIPESTATUS[0]} used by the generated script work correctly. The
+        # command string is still parsed by bash, so the caller remains
+        # responsible for ensuring the command and any referenced values are
+        # trustworthy; this change does not provide injection protection on its
+        # own.
+        try:
+            return subprocess.run(["bash", "-c", cmd], env=full_env, text=True, check=False)
+        except FileNotFoundError:
+            # Align with srun/docker branches: report missing interpreter as a
+            # non-zero exit rather than raising an exception.
+            return subprocess.CompletedProcess(
+                args=["bash", "-c", cmd],
+                returncode=127,
+                stdout="",
+                stderr="bash: command not found",
+            )
     elif ltype == "srun":
         parts = [
             "srun",

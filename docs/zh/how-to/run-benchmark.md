@@ -8,7 +8,7 @@ Progress-TTL Agent 感知调度器。BenchKit 通过相同的 Request Proxy 记�
 
 需要以下环境：
 
-- Linux、Python 3.10 或更高版本，以及 vLLM 0.23.0。
+- Linux、Python 3.10 或更高版本，以及 vLLM 0.31.0。
 - 可运行目标模型的 CUDA GPU；默认脚本使用两个张量并行进程。
 - Claude Code、tmux 和 Git，并已完成 Claude Code 身份验证。
 - 支持 Anthropic `POST /v1/messages` 的模型。
@@ -31,7 +31,7 @@ Claude 启动时，框架会在工作区信任提示中选择 `Yes, I trust this
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "vllm==0.23.0"
+python -m pip install "vllm==0.31.0"
 python -m pip install -e .
 ```
 
@@ -42,7 +42,78 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+题目源码缺失提交时，公共下载函数先直连 GitHub 两次，网络失败后再通过配置的代理尝试两次。
+两条线路都使用 HTTP/1.1，单次 fetch 最多 60 秒。Buildkite 设置
+`GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` 作为兜底，镜像不再写入全局 GitHub 地址重写规则。
+未配置代理时只尝试直连两次。HTTP 429，以及明确提示限流或滥用检测的响应（包括二级限流 HTTP 403），
+在剩余尝试次数内依次等待 20、40、80 秒，并增加最多 5 秒随机抖动。
+HTTP 408、HTTP 5xx 和其他网络失败等待 5 秒；普通 HTTP 403、鉴权失败、所有权或缺失引用错误立即失败。
+等待过程响应取消，并遵守调用方的整体截止时间。E2E 的 sudo 封装显式向 benchmark 子进程传递
+`GITHUB_GIT_BASE_URL`。
+宿主机 checkout 兜底也使用同一代理；更新宿主机时需要安装[检出策略](../../../.buildkite/agent-checkout/README.md)。
+
 命令会生成 `instances.jsonl`、`task-lists/default.txt` 和 `manifest.json`。
+
+再次准备同一目录时会复用完整的 SWE-bench Verified 数据。准备过程通过文件锁串行写入，
+先发布题目索引和选题列表，最后发布 manifest，因此中断后可以重试。源码缓存按题目指定的
+`base_commit` 复用，每次运行从该提交导出独立工作区供 Agent 修改。源码缓存写入会加锁，
+并为缓存提交保留 Git 引用。
+
+CI accuracy 服务把数据目录持久化到 Docker 宿主机的
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`。
+运行 Compose 前设置这个变量可以选择其他位置。后续构建复用同一宿主机上的题目数据和源码提交，
+每次运行仍生成新的工作区和评分结果。
+
+## 在官方 instance 容器内运行 SWE-bench
+
+设置 `agent.sandbox: container` 后，DSH 不再使用宿主工作区，而是在官方 per-instance 镜像内运行。
+宿主只负责：为每个任务启动一个容器、注入 Node 和 DSH、在 `/testbed` 内运行 DSH、收集 staged diff
+作为 model patch。镜像已包含仓库和 conda 环境，agent 不需要花轮次安装 Python 或依赖。
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm 安装根，而不是只给 dsh 包目录
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+说明：
+
+- Docker 必须能获取 `swebench/sweb.eval.<arch>.<instance>:latest`。可用
+  `agent.container.registry.mirrors`、`username_env`、`password_env` 配置 mirror 或 Docker Hub 凭据；
+  凭据只写入临时 Docker config。
+- 必须使用 `network: host`，DSH 才能访问宿主 loopback 上的 Request Proxy。启用 host 网络后，
+  任务内代码也能访问宿主机 loopback 上监听的其他服务；请仅在可接受该网络边界的场景启用容器模式。
+- 镜像架构是显式配置：arm64 镜像不可用时，请同时把 `container.arch` 设为 `x86_64` 并提供匹配的
+  x86_64 Node。不做自动架构回退。
+- 容器模式先固定选择列表中的前 `task_num` 个实例，未设置时取全部。列表为空、选中实例缺失或
+  在数据集索引中重复时，批次在执行前报错。
+- 批量准备镜像发生在单任务启动之前，受已配置的 `run_timeout_seconds` 约束。每个 worker 的镜像
+  复查、等待启动锁、启动容器、基线核验、Node/DSH 注入和执行共享 `task_timeout_seconds`。
+  若更短的启动时限先到，则记为启动失败。收集证据和删除容器各自使用一份 `cleanup_timeout_seconds` 预算。
+  如果宿主机等待 Docker 执行超时，AgentBench 会在收集补丁前向 GNU `timeout` 创建的进程组发送终止信号。
+  若进程组不可用，则在任务容器内按 `dsh --profile headless` 查找并终止进程。
+- 所有 worker 退出后，查看 `evidence/swebench-cleanup.json`。其中 `errors` 记录清理错误，
+  `worker_errors` 按实例列出缺失或不一致的任务结果。批次结果不完整时命令返回非零，其他任务的结果仍保留。
+- 两个评分入口均核验 `container.json` 中的实例及已验证基线与数据集是否一致，并将 `model.patch`
+  的实际长度和 SHA-256 与 `container.json`、`dsh-run-status.json` 两份记录比对。缺少证据的旧容器任务需重新生成。
+- 两个入口都根据生成配置和待评分实例的镜像记录推断架构。遇到冲突时，请核实记录或在评分 YAML 中显式设置
+  `arch`。AgentBench 会包装 SWE-bench 4.1.0 的评分入口以使用选定架构。
+- 本地 workspace 模式仍是默认值（`sandbox: local`）。
+- 容器内 DSH 以 `danger-full-access` 运行：一次性容器本身就是隔离边界，官方镜像通常没有
+  bubblewrap/Landlock 后端，headless 也没有审批通道。镜像的 `testbed` conda 环境会被加入 `PATH`
+  前部，`python`/`pytest` 直接使用预装环境。
 
 ## 运行 Terminal-Bench 4.1.0
 
@@ -253,7 +324,10 @@ vllm bench serve --agentinfer compare-correctness \
 ## 选择 Agent 与透明 Router
 
 默认示例 `agentinfer/agentbench/configs/swebench_vllm.yaml` 使用 Claude Code 的 `plan-subagent`。
-Claude Code 也支持 `single`，需要 Claude CLI 和 tmux。同一份 YAML 的注释中提供了 JiuwenSwarm 配置。
+该模式的提示词要求主 Agent 在计划获批后实施并验证修改，最后用纯文字汇报改动和测试结果，结束当前轮次。
+Claude Code 也支持 `single`，需要 Claude CLI 和 tmux。
+
+同一份 YAML 的注释中提供了 JiuwenSwarm 配置。
 以下命令选择 WorkSwarm 团队模式运行一题，累计最多启动 8 个子 Agent，同时最多 4 个执行模型请求或工具。
 如需使用单 Agent 模式，把参数改为 `--agent-profile agent.code.normal`。
 
@@ -268,6 +342,12 @@ vllm bench serve --agentinfer run \
 JiuwenSwarm 需要 Linux 和 `bwrap`。运行环境安装 `workswarm==0.2.8`（依赖 `openjiuwen==0.1.20`，Python 3.11–3.13），
 并在该环境安装 AgentInfer；入口命令仍为 `jiuwenswarm`。主 Agent、团队成员和后代统一使用本次配置的模型。
 `code.normal`、`code.team` 分别归一为 `agent.code.normal`、`team.code.normal`。
+
+两个模式都以无人值守方式运行，执行期间保持普通代码模式。AgentBench 对模型隐藏
+`switch_mode`、`enter_plan_mode` 和 `exit_plan_mode`。主 Agent、团队 Leader、队员或子 Agent
+如果仍尝试调用这些工具，会收到工具错误，可以继续在原模式下完成任务。AgentBench 不会自动批准请求。
+如果运行时实际发出 `chat.ask_user_question` 或 `plan.approval_required` 事件，
+即使已经生成补丁，任务仍会以 `confirmation_hang` 失败。
 
 两个模式均支持 `--max-subagents N --max-concurrent-subagents C`（默认 1/1，要求 C ≤ N）。
 N 统计整个任务累计成功启动的子执行实例，包含团队成员和后代，不包含主 Agent/Leader；
@@ -318,8 +398,10 @@ vllm bench serve --agentinfer run \
 ```
 
 结果目录必须尚不存在，由 BenchKit 创建。使用全局安装时，将 `--agent-executable` 改为实际 DSH 路径。
-使用 `--agent-profile single` 可运行单 Agent 模式。`plan-subagent` 强制初始计划模式、子 Agent 只读工具和
-计划审批；主 Agent 必须等待所有子 Agent 正常完成，再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+使用 `--agent-profile single` 可运行单 Agent 模式。该模式直接执行任务，模型的工具清单中没有 `exit_plan_mode`。
+`plan-subagent` 强制初始计划模式、子 Agent 只读工具和计划审批；主 Agent 必须等待所有子 Agent 正常完成，
+再提交计划并获得审批。只有明确的 plan-review 问题会自动批准。
+实施和验证结束后，主 Agent 用纯文本总结改动和测试结果，说明哪些必测项失败或未运行，最终回复中不调用工具。
 
 主 Agent 最多执行 200 个步骤（`agent_step_limit`），探索子 Agent 最多执行 100 个步骤；最近 8 次工具调用中，第 4 次读取相同文件、offset 和 limit 时会终止任务，
 并分别记录为 `subagent_step_limit` 或 `subagent_read_loop`。其他子 Agent 异常结束记录为 `subagent_failed`。
@@ -327,7 +409,7 @@ vllm bench serve --agentinfer run \
 再次结束仍未获批则记录为 `plan_not_approved`。提醒不会自动退出计划模式，原有审批要求继续生效。
 主、子 Agent 最近 8 次工具结果中，同一工具的同类参数错误或计划模式已关闭后的退出调用错误达到 4 次，
 会记录为 `validation_error_loop` 并终止。有效调用会将旧错误逐步移出窗口。
-计划模式关闭后调用 `exit_plan_mode` 会得到继续实施或直接回复最终结果的提示，不能用于标记任务完成。
+在 `plan-subagent` 中，主 Agent 在计划模式关闭后调用 `exit_plan_mode` 会收到继续实施或直接回复最终结果的提示。
 模型长度截断明确记录为 `max_tokens`。这些规则使用 DSH 生命周期事件执行，不改变整次任务超时。
 
 DSH 通过 pi-ai Chat Completions 请求 Request Proxy，prompt 经 stdin 发送，运行时版本和 npm lockfile 哈希

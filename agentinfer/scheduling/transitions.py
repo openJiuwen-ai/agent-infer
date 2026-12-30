@@ -27,7 +27,16 @@ class TransitionKind(str, Enum):
     PAUSE = "pause"
     MARK_FOR_PAUSE = "mark_for_pause"
     RESUME = "resume"
+    CLEAR_PAUSE_MARK = "clear_pause_mark"
     RELEASE = "release"
+
+
+class ProgramPlacement(str, Enum):
+    """A Program placement intent understood by a capable host."""
+
+    INTERACTIVE = "interactive"
+    ASYNC = "async"
+    INACTIVE = "inactive"
 
 
 TRANSITION_EVENT_KINDS = {
@@ -36,6 +45,7 @@ TRANSITION_EVENT_KINDS = {
     TransitionKind.PAUSE: SchedulingEventKind.PROGRAM_PAUSED,
     TransitionKind.MARK_FOR_PAUSE: SchedulingEventKind.PROGRAM_MARKED_FOR_PAUSE,
     TransitionKind.RESUME: SchedulingEventKind.PROGRAM_RESUMED,
+    TransitionKind.CLEAR_PAUSE_MARK: SchedulingEventKind.STRATEGY_FACTORS_CHANGED,
     TransitionKind.RELEASE: SchedulingEventKind.PROGRAM_RELEASED,
 }
 
@@ -55,11 +65,18 @@ class TransitionRequest:
     program: ProgramRef
     reason: str
     backend_id: str | None = None
+    placement: ProgramPlacement | None = None
 
     def __post_init__(self) -> None:
         """Validate reason and backend requirements."""
         if not self.reason:
             raise ValueError("transition reason must not be empty")
+        if self.placement is not None and (
+            (self.kind is TransitionKind.RESUME and self.placement is not ProgramPlacement.INTERACTIVE)
+            or (self.kind is TransitionKind.PAUSE and self.placement is ProgramPlacement.INTERACTIVE)
+            or self.kind not in (TransitionKind.RESUME, TransitionKind.PAUSE)
+        ):
+            raise ValueError("placement is incompatible with the transition")
         needs_backend = self.kind in (TransitionKind.ADMIT, TransitionKind.RESUME)
         if needs_backend and not self.backend_id:
             raise ValueError("admit and resume transitions require backend_id")
@@ -104,8 +121,13 @@ class TransitionController:
         apply_transition: host runtime callback that validates and commits one typed request.
     """
 
-    def __init__(self, apply_transition: Callable[[TransitionRequest], TransitionResult]) -> None:
+    def __init__(
+        self,
+        apply_transition: Callable[[TransitionRequest], TransitionResult],
+        apply_batch: Callable[[tuple[TransitionRequest, ...]], tuple[TransitionResult, ...]] | None = None,
+    ) -> None:
         self._apply_transition = apply_transition
+        self._apply_batch = apply_batch
         self._applied_requests: list[TransitionRequest] = []
 
     def apply(self, request: TransitionRequest) -> TransitionResult:
@@ -120,6 +142,21 @@ class TransitionController:
         if result.applied:
             self._applied_requests.append(request)
         return result
+
+    def apply_atomic(self, requests: tuple[TransitionRequest, ...]) -> bool:
+        """Publish a validated all-or-nothing plan through the host."""
+        if not requests or self._apply_batch is None:
+            return False
+        results = self._apply_batch(requests)
+        if not results:
+            return False
+        if len(results) != len(requests) or any(
+            not result.applied or result.kind is not request.kind or result.program != request.program
+            for request, result in zip(requests, results, strict=False)
+        ):
+            raise ValueError("invalid atomic transition result")
+        self._applied_requests.extend(requests)
+        return True
 
     def take_applied_requests(self) -> tuple[TransitionRequest, ...]:
         """Return and clear the accepted transition ledger since the previous call."""

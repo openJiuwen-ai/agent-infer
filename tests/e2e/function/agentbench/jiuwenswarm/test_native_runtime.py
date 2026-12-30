@@ -19,7 +19,7 @@ import pytest
 from tests.helpers.marks import test_marks
 
 pytestmark = [
-    *test_marks(hardware="cpu"),
+    *test_marks(hardware="cpu", ci="ready"),
     pytest.mark.skipif(
         os.environ.get("AGENTBENCH_JIUWEN_NATIVE") != "1", reason="requires the WorkSwarm 0.2.8 environment"
     ),
@@ -65,6 +65,8 @@ def backend():
         child_started = threading.Event()
         release = threading.Event()
         file_checks = False
+        try_switch = False
+        attempted_roles: set[str] = set()
         member_step = 0
         canary = ""
         nested = False
@@ -89,7 +91,23 @@ def backend():
             if requests.block_children and identity["agent_role"] == "subagent":
                 requests.child_started.set()
                 requests.release.wait(60)
-            if requests.team and identity["agent_role"] == "lead":
+            role = identity["agent_role"]
+            if requests.try_switch and role not in requests.attempted_roles:
+                # A model may still emit a tool that was absent from its schema.
+                requests.attempted_roles.add(role)
+                message = {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": f"switch-{role}",
+                            "type": "function",
+                            "function": {"name": "switch_mode", "arguments": json.dumps({"mode": "plan"})},
+                        }
+                    ],
+                }
+                finish_reason = "tool_calls"
+            elif requests.team and role == "lead":
                 actions = [
                     (
                         "build_team",
@@ -518,8 +536,58 @@ def test_task_local_services_start_and_stop_with_real_cli(native, backend, profi
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("profile", ["agent.code.normal", "team.code.normal"])
-def test_real_cli_jsonl_round(native, backend, profile, tmp_path):
+def test_parallel_services_follow_owned_fallback_gateways(native, backend, tmp_path, monkeypatch):
+    """Two real runtimes starting on the same ports must keep separate gateways."""
+    from agentinfer.agentbench.agents.jiuwenswarm import instance as module
+
+    allocate = module._allocate_ports
+    initial_ports = allocate(3)
+    monkeypatch.setattr(module, "_allocate_ports", lambda count: list(initial_ports) if count == 3 else allocate(count))
+    instances = []
+    for index in range(2):
+        root = tmp_path / f"task-{index}"
+        artifacts, workspace = root / "artifacts", root / "workspace"
+        artifacts.mkdir(parents=True)
+        workspace.mkdir()
+        instances.append(
+            module.JiuwenInstance(
+                executable=Path(sys.executable).with_name("jiuwenswarm"),
+                artifact_dir=artifacts,
+                workspace=workspace,
+                session_id=f"parallel-root-{index}",
+                api_base_url=backend[0].removesuffix("/v1"),
+                model="test",
+                completion_timeout_seconds=180,
+            )
+        )
+
+    async def scenario():
+        try:
+            # Keep the first runtime alive so the second must resolve a real conflict.
+            for instance in instances:
+                await asyncio.wait_for(instance.start(), 180)
+            assert len({instance.gateway_url for instance in instances}) == 2
+            for instance in instances:
+                assert instance._process.returncode is None
+                assert module._owns_runtime_ports(
+                    instance._process.pid, instance.gateway_port, instance.agent_server_port
+                )
+        finally:
+            await asyncio.gather(*(instance.stop() for instance in instances))
+        assert all(instance._process is None and instance._runtime_dir is None for instance in instances)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("profile", "try_switch"),
+    [
+        pytest.param("agent.code.normal", False, id="agent.code.normal"),
+        pytest.param("team.code.normal", False, id="team.code.normal"),
+        pytest.param("team.code.normal", True, id="team-forced-switch"),
+    ],
+)
+def test_real_cli_jsonl_round(native, backend, profile, try_switch, tmp_path):
     from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
     from agentinfer.agentbench.agents.jiuwenswarm.runner import run_jiuwenswarm
     from agentinfer.agentbench.benchkit.dataset import Task
@@ -536,6 +604,7 @@ def test_real_cli_jsonl_round(native, backend, profile, tmp_path):
     )
     backend[1].team = profile == "team.code.normal"
     backend[1].file_checks = True
+    backend[1].try_switch = try_switch
     backend[1].canary = str(tmp_path / "outside-workspace.txt")
     (workspace / "escape-link").symlink_to(tmp_path / "symlink-escape.txt")
     request = AgentRunRequest(
@@ -559,6 +628,17 @@ def test_real_cli_jsonl_round(native, backend, profile, tmp_path):
     result = asyncio.run(run_jiuwenswarm(request))
     assert result.outcome is AgentRunOutcome.COMPLETED, (result, str(request.artifact_dir))
     assert backend[1]
+    for body in backend[1]:
+        names = {tool["function"]["name"] for tool in body.get("tools", [])}
+        assert names.isdisjoint({"switch_mode", "enter_plan_mode", "exit_plan_mode"})
+    if try_switch:
+        rejected = {
+            msg["tool_call_id"]
+            for body in backend[1]
+            for msg in body["messages"]
+            if msg["role"] == "tool" and "switch_mode is disabled" in str(msg["content"])
+        }
+        assert rejected == {"switch-lead", "switch-subagent"}
     identities = [json.loads(body["vllm_xargs"]["agentic_context"]) for body in backend[1]]
     assert all(identity["task_id"] == "cli-root" for identity in identities)
     if profile == "team.code.normal":

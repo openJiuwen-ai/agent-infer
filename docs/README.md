@@ -9,12 +9,14 @@ Reference 和 Explanation；开发者内部设计稿位于仓根目录的 `desig
 - **How-to**：[接入 vLLM](zh/how-to/integrate-vllm.md)和[运行基准测试](zh/how-to/run-benchmark.md)、[Trace Replay](zh/how-to/run-trace-replay.md)、
   [验证 SWE-bench 精度](zh/how-to/run-benchmark.md#验证-swe-bench-verified-任务精度)、
   [vLLM Router 构建与部署](zh/how-to/deploy-vllm-router.md)（Windows 构建见 [deploy-vllm-router-on-windows](zh/how-to/deploy-vllm-router-on-windows.md)）、
-  [Semantic Router 构建与部署](zh/how-to/deploy-semantic-router.md)（Windows 构建见 [deploy-semantic-router-on-windows](zh/how-to/deploy-semantic-router-on-windows.md)），
+  [Semantic Router 构建与部署](zh/how-to/deploy-semantic-router.md)（Windows 构建见 [deploy-semantic-router-on-windows](zh/how-to/deploy-semantic-router-on-windows.md)）、
+  [Semantic Router 昇腾 NPU 部署](zh/how-to/deploy-semantic-router-on-ascend-npu.md)，
   用于完成具体任务。
 - **Integrations**：[AgentRouter WASM affinity + native 补丁](../agentinfer/agentrouter/README.md)、
   [InferRSI 工作台](zh/reference/inferrsi.md)。
 - **Reference**：[Python API](zh/reference/python-api.md)、[基准命令行](zh/reference/benchmark-cli.md)、
-  [基准配置](zh/reference/benchmark-config.md)和[运行产物](zh/reference/run-artifacts.md)，用于查询接口和参数。
+  [基准配置](zh/reference/benchmark-config.md)、[运行产物](zh/reference/run-artifacts.md)和
+  [昇腾 NPU 实测记录](zh/reference/npu-records/npu-perf-baseline-report-20261020.md)，用于查询接口和参数。
 - **Explanation**：[架构概述](zh/explanation/architecture.md)、
   [基准方法](zh/explanation/benchmark-methodology.md)和[内部设计索引](zh/explanation/design-documents.md)，
   用于理解设计原因和系统边界。

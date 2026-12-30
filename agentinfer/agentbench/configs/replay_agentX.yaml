@@ -21,6 +21,8 @@ replay:
   trace_path: null
   trace_same_agent_gap_scale: 1.0
   trace_same_agent_gap_offset_seconds: 0.0
+  trace_gap_scale: null
+  max_replay_idle_seconds: null
   interval_mode: trace
   sample_seed: 0
   max_inflight_requests: 8

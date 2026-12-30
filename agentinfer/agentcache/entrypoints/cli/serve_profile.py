@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,9 +66,14 @@ def add_agentinfer_arguments(parser: argparse.ArgumentParser) -> None:
         "--agentinfer",
         action="store_true",
         default=False,
-        help="Enable the AgentInfer Progress-TTL serving path: injects the AgentCache scheduler bridge "
+        help="Enable the AgentInfer serving path with the AgentCache scheduler bridge "
         "(async or sync, following --async-scheduling/--no-async-scheduling), the identity and lifecycle "
-        "middleware, and the embedded Progress-TTL controller.",
+        "middleware, and the selected Program scheduling strategy.",
+    )
+    group.add_argument(
+        "--agentinfer-strategy",
+        choices=("progress_ttl", "mori"),
+        help="Program scheduling strategy for --agentinfer (default: progress_ttl).",
     )
 
 
@@ -90,9 +96,8 @@ def parse_args_with_explicit_keys(
 
     argparse cannot distinguish an explicit value from a default, so a probe pass pre-fills every dest
     with a sentinel namespace before parsing: argparse skips defaults for attributes already present,
-    so any dest still holding the sentinel was not explicitly provided. The probe uses
-    ``parse_known_args`` so unknown options cannot abort detection; the real pass uses ``parse_args``
-    and fails with argparse's native error for unknown options.
+    so any dest still holding the sentinel was not explicitly provided. Both passes use
+    ``parse_args`` so vLLM expands config files and normalizes option aliases before detection.
     """
 
     probe = argparse.Namespace()
@@ -101,7 +106,7 @@ def parse_args_with_explicit_keys(
             continue
         if not hasattr(probe, action.dest):
             setattr(probe, action.dest, _UNSET)
-    parser.parse_known_args(argv, probe)
+    parser.parse_args(argv, probe)
     explicit = {
         action.dest
         for action in parser._actions
@@ -139,8 +144,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
-def _merge_additional_config(current: Any, profile: ServeProfile) -> dict[str, Any]:
-    user_config = _coerce_additional_config(current)
+def _merge_additional_config(user_config: dict[str, Any], profile: ServeProfile) -> dict[str, Any]:
     user_agentcache = user_config.get("agentcache")
     if user_agentcache is not None and not isinstance(user_agentcache, dict):
         raise AgentInferServeError("--additional-config agentcache must be a JSON object when --agentinfer is set.")
@@ -162,14 +166,38 @@ def inject_profile(
     :class:`AgentInferServeError` on conflicting explicit options.
     """
 
-    resolved = profile if profile is not None else DEFAULT_SERVE_PROFILE
-    injected: dict[str, Any] = {}
-
     if SCHEDULER_CLS_DEST in explicit_dests:
         raise AgentInferServeError(
             "--agentinfer cannot be combined with --scheduler-cls; remove --scheduler-cls or use the "
             "explicit long-form command documented in docs/en/how-to/integrate-vllm.md."
         )
+
+    resolved = profile if profile is not None else DEFAULT_SERVE_PROFILE
+    injected: dict[str, Any] = {}
+    current = _coerce_additional_config(getattr(namespace, ADDITIONAL_CONFIG_DEST, None))
+    agentcache = current.get("agentcache") or {}
+    selected = getattr(namespace, "agentinfer_strategy", None)
+    if isinstance(agentcache, dict):
+        configured = agentcache.get("strategy")
+        if selected is not None and configured is not None and selected != configured:
+            raise AgentInferServeError("Conflicting AgentInfer strategy settings")
+        selected = selected or configured
+    if selected == "mori":
+        from agentinfer.agentcache.mori.serving import profile as mori
+
+        try:
+            mori_config = mori.configure_embedded(namespace, current.get("agentcache", {}), explicit_dests)
+        except mori.MoriServeError as exc:
+            raise AgentInferServeError(str(exc)) from exc
+        current["agentcache"] = mori_config
+        resolved = ServeProfile(
+            async_scheduler_cls=mori.ASYNC_SCHEDULER_CLS,
+            sync_scheduler_cls=mori.SYNC_SCHEDULER_CLS,
+            middlewares=(mori.MIDDLEWARE,),
+            agentcache_config=mori_config,
+        )
+    elif selected not in (None, "progress_ttl"):
+        raise AgentInferServeError(f"Unknown AgentInfer scheduling strategy {selected!r}")
 
     if ASYNC_SCHEDULING_DEST in explicit_dests:
         async_enabled = bool(getattr(namespace, ASYNC_SCHEDULING_DEST, None))
@@ -195,7 +223,7 @@ def inject_profile(
         injected[MIDDLEWARE_DEST] = appended
 
     if hasattr(namespace, ADDITIONAL_CONFIG_DEST):
-        merged_config = _merge_additional_config(getattr(namespace, ADDITIONAL_CONFIG_DEST, None), resolved)
+        merged_config = _merge_additional_config(current, resolved)
         setattr(namespace, ADDITIONAL_CONFIG_DEST, merged_config)
         injected[ADDITIONAL_CONFIG_DEST] = merged_config
 
@@ -262,9 +290,13 @@ def _setup_cli_env() -> None:
     """Apply the upstream CLI's environment defaults, as the delegating entrypoint would."""
 
     try:
-        from vllm.entrypoints.utils import cli_env_setup
-    except ImportError:
-        return
+        from vllm.entrypoints.serve.utils.api_utils import cli_env_setup
+    except ImportError as exc:
+        raise AgentInferServeError(
+            "could not import the vLLM serving CLI initializer. "
+            "Verify that vLLM 0.31.0 and its dependencies are installed in the AgentInfer environment."
+        ) from exc
+
     cli_env_setup()
 
 
@@ -316,6 +348,17 @@ def run_agentinfer_serve(serve_argv: list[str]) -> int:
         raise AgentInferServeError("--agentinfer is required for the AgentInfer serve takeover")
 
     injected = inject_profile(namespace, explicit_dests)
+    if (namespace.additional_config.get("agentcache") or {}).get("strategy") == "mori":
+        from agentinfer.agentcache.mori.serving import profile as mori
+
+        _print_transparency(injected, False, "", False)
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(mori.embedded_runtime())
+            except mori.MoriServeError as exc:
+                raise AgentInferServeError(str(exc)) from exc
+            _dispatch_serve(namespace)
+        return 0
     socket_defaulted, socket_value, socket_from_config = _apply_lifecycle_socket_env(namespace)
     _print_transparency(injected, socket_defaulted, socket_value, socket_from_config)
     _dispatch_serve(namespace)

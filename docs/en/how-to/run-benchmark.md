@@ -8,7 +8,7 @@ It also covers SWE-bench Verified correctness evaluation, including automatic sc
 
 The workflow requires:
 
-- Linux, Python 3.10 or later, and vLLM 0.23.0.
+- Linux, Python 3.10 or later, and vLLM 0.31.0.
 - CUDA GPUs capable of running the target model; the script defaults to two tensor-parallel workers.
 - Claude Code, tmux, and Git, with Claude Code authentication completed.
 - A model that supports Anthropic `POST /v1/messages`.
@@ -33,7 +33,7 @@ Create an environment and install AgentInfer from the repository root:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install "vllm==0.23.0"
+python -m pip install "vllm==0.31.0"
 python -m pip install -e .
 ```
 
@@ -44,7 +44,88 @@ vllm bench serve --agentinfer prepare swebench \
   --output-dir agentinfer/agentbench/data/swebench
 ```
 
+For missing task-source commits, the shared downloader tries GitHub directly twice, then tries the configured
+mirror twice after network failures. Both routes use HTTP/1.1 with a 60-second timeout per fetch.
+Buildkite sets `GITHUB_GIT_BASE_URL=https://gh-proxy.com/https://github.com/` as the fallback; the image
+does not install a global GitHub URL rewrite. An unset mirror selects two direct attempts only.
+HTTP 429 and explicit rate-limit or abuse-detection responses, including secondary-limit HTTP 403, wait
+20, 40, then 80 seconds plus up to five seconds of random jitter within that attempt budget.
+HTTP 408, HTTP 5xx, and other transport failures wait five seconds. Ordinary HTTP 403 and authentication,
+ownership, or missing-ref errors fail immediately. Waiting respects cancellation and the caller's deadline.
+The E2E sudo wrapper explicitly forwards `GITHUB_GIT_BASE_URL` to benchmark subprocesses.
+Host checkout fallback uses the same proxy; install the
+[checkout policy](../../../.buildkite/agent-checkout/README.md) on the agents to update it.
+
 The command creates `instances.jsonl`, `task-lists/default.txt`, and `manifest.json`.
+
+Preparing the same directory again reuses a complete SWE-bench Verified export. Preparation
+uses a file lock and publishes the manifest after the index and selection, allowing interrupted
+exports to be retried. Repository caches reuse each task's `base_commit`, and each run exports
+a separate workspace for agent edits. Cache writes are locked and fetched commits retain Git refs.
+
+The CI accuracy service persists the dataset directory on the Docker host at
+`${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}`. Set this variable before
+running Compose to choose another location. Subsequent builds on that host reuse task inputs
+and source commits while producing fresh workspaces and evaluation results.
+
+## Run SWE-bench in the Official Instance Container
+
+Set `agent.sandbox: container` to run DSH inside the official per-instance image instead of a host
+workspace. The host starts one container per task, injects Node and DSH, runs DSH in `/testbed`, and
+collects the staged diff as the model patch. The image already contains the repository and its conda
+environment, so the agent does not spend turns bootstrapping Python or dependencies.
+
+```yaml
+agent:
+  type: dsh
+  sandbox: container
+  profile: single
+  container:
+    arch: arm64
+    network: host
+    node_executable: /opt/agentbench/node/bin/node
+    dsh_package: /opt/agentbench/dsh   # npm install root, not only the dsh package
+    workdir: /testbed
+```
+
+```bash
+PYTHONPATH=. vllm bench serve --agentinfer run \
+  --config agentinfer/agentbench/configs/swebench_vllm_container.yaml
+```
+
+Notes:
+
+- Docker must be able to see `swebench/sweb.eval.<arch>.<instance>:latest`. Configure
+  `agent.container.registry.mirrors`, `username_env`, and `password_env` to use a mirror or Docker Hub
+  credentials; credentials are used from a throwaway Docker config.
+- `network: host` is required because DSH reaches the loopback Request Proxy. With host networking,
+  code in the task can also reach any other service the host exposes on a loopback address; enable
+  container mode only where that boundary is acceptable.
+- The image architecture is explicit: when an arm64 image is unavailable, set `container.arch: x86_64`
+  and provide a matching x86_64 Node. There is no automatic architecture fallback.
+- Container mode fixes the first `task_num` selected IDs (all IDs when unset). Each must occur
+  exactly once in the dataset index. An empty selection fails before execution.
+- Batch image preparation precedes task execution and counts toward `run_timeout_seconds` when set.
+  Each worker shares `task_timeout_seconds` across its image check, launch lock, startup, baseline
+  verification, Node/DSH setup and execution. A shorter startup timeout is a setup failure.
+  Evidence collection and container removal each have a separate `cleanup_timeout_seconds` budget.
+  If the host times out waiting for Docker, the runner signals the process group started by GNU
+  `timeout` before collecting the patch. If the group is unavailable, it falls back to matching
+  the headless DSH command inside the task container.
+- Check `evidence/swebench-cleanup.json` after the workers exit. It records removal errors in
+  `errors` and missing or inconsistent task results in `worker_errors` by instance ID. An incomplete
+  batch exits with an error and retains the results of other workers.
+- Both scoring commands check the dataset base against the verified instance in `container.json`.
+  The bytes of `model.patch` must match the length and SHA-256 in both `container.json` and
+  `dsh-run-status.json`. Regenerate older container runs that lack this evidence.
+- Both commands infer the scoring architecture from the recorded generation settings and image
+  evidence for the graded tasks. Resolve conflicting evidence or explicitly set `arch` in the
+  evaluation YAML. AgentBench adapts the SWE-bench 4.1.0 entrypoint to use the selected architecture.
+- Local workspace mode remains the default (`sandbox: local`).
+- Inside the container, DSH runs unconfined (`danger-full-access`): the disposable container is the
+  isolation boundary, while the official images usually lack a bubblewrap/Landlock backend and headless
+  mode has no approval channel. The image's `testbed` conda environment is prepended to `PATH`, so
+  `python` and `pytest` use the preinstalled environment.
 
 ## Run Terminal-Bench 4.1.0
 
@@ -282,9 +363,13 @@ and [benchmark methodology](../explanation/benchmark-methodology.md).
 ## Select an agent and transparent Router
 
 The default example, `agentinfer/agentbench/configs/swebench_vllm.yaml`, runs Claude Code with `plan-subagent`.
-Claude Code also supports `single` and requires the Claude CLI and tmux. The same YAML includes the commented
-JiuwenSwarm settings. This command selects WorkSwarm team mode for one task, with up to eight child launches
-and four children executing model or tool work at a time. For single-agent mode, use `--agent-profile agent.code.normal`.
+The `plan-subagent` prompt directs the lead to implement and verify after plan approval, then end the turn
+with a text-only summary of the changes and test results. Claude Code also supports `single` and requires the
+Claude CLI and tmux.
+
+The same YAML includes the commented JiuwenSwarm settings. This command selects WorkSwarm team mode for one task,
+with up to eight child launches and four children executing model or tool work at a time.
+For single-agent mode, use `--agent-profile agent.code.normal`.
 
 ```bash
 vllm bench serve --agentinfer run \
@@ -337,9 +422,12 @@ vllm bench serve --agentinfer run \
 
 BenchKit creates the result directory; it must not already exist. For a global installation, replace
 `--agent-executable` with the actual DSH path. Use `--agent-profile single` for a single agent.
+The `single` profile runs without plan mode and omits `exit_plan_mode` from the model's tool list.
 The `plan-subagent` profile enforces initial plan mode, read-only child tools, and plan-review approval.
 The lead must wait for every child to complete successfully before submitting a plan for approval.
 Only explicit plan-review questions are approved automatically.
+After implementation and verification, the lead reports the changes and test results (including any required tests
+that failed or were not run) in a text-only final response without calling tools.
 
 The lead may execute at most 200 steps (`agent_step_limit`); Explore subagents may execute at most 100 steps.
 A fourth identical read within the last eight tool calls
@@ -350,8 +438,8 @@ to submit its plan. Finishing again without approval produces `plan_not_approved
 plan mode or approve the plan. Model length truncation is reported as `max_tokens`.
 For both roles, four equivalent argument-validation errors or inactive-plan exit errors from the same tool
 within the last eight tool results produce `validation_error_loop`. Successful calls age old errors out of the window.
-Calling `exit_plan_mode` after plan mode closes returns guidance to continue implementation or reply with the final
-result; it is not a task-completion tool.
+In `plan-subagent`, the lead receives guidance to continue implementation or reply with the final result if it calls
+`exit_plan_mode` after plan mode closes.
 These controls run on DSH lifecycle events; the overall task timeout still applies.
 
 DSH uses pi-ai Chat Completions through the Request Proxy and receives the prompt on stdin.
@@ -495,6 +583,12 @@ Run JiuwenSwarm on Linux with `bwrap`. Install `workswarm==0.2.8` (`openjiuwen==
 and AgentInfer in the agent environment.
 The executable remains `jiuwenswarm`. The aliases `code.normal` and `code.team` normalize to
 `agent.code.normal` and `team.code.normal`. Team members and their descendants use the configured model and workspace.
+
+Both profiles run unattended in normal code mode. AgentBench hides `switch_mode`, `enter_plan_mode` and
+`exit_plan_mode` from the model. If the leader, a teammate or a subagent still requests one of these tools,
+it receives a tool error and can continue in the original mode. No approval is granted automatically.
+A real `chat.ask_user_question` or `plan.approval_required` event still fails the task with
+`confirmation_hang`, even if the agent has already produced a patch.
 
 Both profiles accept `--max-subagents N --max-concurrent-subagents C` (defaults 1/1, C ≤ N).
 N counts cumulative successful child launches across the entire task, including teammates and descendants,

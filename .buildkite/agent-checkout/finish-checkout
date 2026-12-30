@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+case "${AGENTINFER_CHECKOUT_STATE:-}" in
+    /tmp/agentinfer-checkout.????????)
+        rm -f -- "$AGENTINFER_CHECKOUT_STATE" || exit 1
+        ;;
+esac
+unset AGENTINFER_CHECKOUT_STATE
+
+if [ -n "${AGENTINFER_CHECKOUT_BIN:-}" ]; then
+    case "$PATH" in
+        "$AGENTINFER_CHECKOUT_BIN":*) export PATH="${PATH#*:}" ;;
+    esac
+fi

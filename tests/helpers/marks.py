@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-LANES = frozenset({"ready", "nightly"})
+LANES = frozenset({"ready", "nightly", "local"})
 CARDS_RE = re.compile(r"^cards_[1-9][0-9]*$")
 
 
@@ -40,7 +40,7 @@ def test_marks(
     elif type(num_cards) is not int or num_cards < 1:
         raise ValueError("accelerators require a non-CPU model and a positive integer num_cards")
     if ci is not None and (not isinstance(ci, str) or ci not in LANES):
-        raise ValueError("ci must be ready, nightly, or omitted")
+        raise ValueError("ci must be ready, nightly, local, or omitted")
     if timeout is not None:
         _validate_timeout(timeout)
     marks = [getattr(pytest.mark, hardware)]

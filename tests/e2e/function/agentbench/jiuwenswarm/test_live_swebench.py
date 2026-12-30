@@ -17,7 +17,7 @@ _BASE_URL = os.environ.get("AGENTBENCH_VLLM_URL", "")
 _MODEL = os.environ.get("AGENTBENCH_VLLM_MODEL", "")
 
 pytestmark = [
-    *test_marks(hardware="cpu"),
+    *test_marks(hardware="cpu", ci="local"),
     pytest.mark.skipif(not (_BASE_URL and _MODEL), reason="requires AGENTBENCH_VLLM_URL and AGENTBENCH_VLLM_MODEL"),
 ]
 
