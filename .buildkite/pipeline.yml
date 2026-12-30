@@ -15,31 +15,6 @@ env:
   GITHUB_GIT_BASE_URL: "https://gh-proxy.com/https://github.com/"
 
 steps:
-  # Temporary Ready check for PR #168. Remove before merging. Neither job needs an image or a GPU.
-  - label: "Fast-fail check: intentional failure"
-    key: fail-fast-trigger
-    if: build.pull_request.id == "168" && build.pull_request.labels includes "ready"
-    checkout:
-      skip: true
-    agents:
-      queue: L20-cpu-small
-    timeout_in_minutes: 2
-    commands:
-      - sleep 10
-      - echo "Intentional Buildkite fast-fail check"
-      - exit 1
-
-  - label: "Fast-fail check: expect cancellation"
-    key: fail-fast-sibling
-    if: build.pull_request.id == "168" && build.pull_request.labels includes "ready"
-    checkout:
-      skip: true
-    agents:
-      queue: L20-cpu-small
-    cancel_on_build_failing: true
-    timeout_in_minutes: 2
-    command: sleep 60
-
   # GPU queues share a Docker daemon. Build once for both uploaded pipelines.
   - label: ":docker: Build CI image"
     key: ci-image
@@ -85,7 +60,6 @@ steps:
     agents:
       queue: L20-cpu-small
 
-  # This upload registers cleanup-cpu-image even if another job has failed.
   - label: ":pipeline: Upload CPU tests"
     key: upload-cpu-pipeline
     if: build.pull_request.labels includes "ready" || build.pull_request.labels includes "nightly-test" || build.env("NIGHTLY") == "1"

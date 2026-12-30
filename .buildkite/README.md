@@ -17,11 +17,6 @@ cancels queued and running tests across both lanes in the same build. Each
 pytest invocation keeps its usual failure reporting. Image builds, uploads and
 cleanup do not opt in, but canceled dependencies can still prevent cleanup.
 
-Temporary verification for PR #168 only: the `ready` label also starts two CPU
-jobs. After ten seconds `fail-fast-trigger` exits with status 1. Expect a failed
-build and a canceled `fail-fast-sibling` (queued or running). Remove this
-temporary configuration before merging and rerun Ready.
-
 Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
 declares its own `source_file_dependencies`. List source and test directories so new
 files in an existing module inherit the same triggers.
