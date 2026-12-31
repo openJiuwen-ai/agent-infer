@@ -64,7 +64,7 @@ def upload(monkeypatch, uploader):
     for name, value in PR_ENV.items():
         monkeypatch.setenv(name, value)
 
-    def invoke(labels, changed_files, *, added=(), expect_diff=True, cpu=False):
+    def invoke(labels, changed_files, *, added=(), expect_diff=True, cpu=False, ready_base=None):
         keys = []
         if cpu:
             keys.append("upload-cpu-pipeline")
@@ -82,6 +82,11 @@ def upload(monkeypatch, uploader):
             git_calls.append(command[1])
             if changed_files is None:
                 raise subprocess.CalledProcessError(1, command)
+            if command[1] == "show":
+                assert command[2] == "abc123:.buildkite/test-ready.yml"
+                if ready_base is None:
+                    raise subprocess.CalledProcessError(1, command)
+                return ready_base
             if command[1] == "diff":
                 assert "--name-status" in command and "--no-renames" in command
                 return b"".join((b"A\0" if path in added else b"M\0") + path.encode() + b"\0" for path in changed_files)
@@ -235,6 +240,33 @@ def test_separate_uploads_share_the_original_image_cleanup():
     assert set(cleanup["depends_on"]) == {"ci-image", "upload-ready-pipeline", "upload-nightly-pipeline"}
 
 
+@pytest.mark.parametrize(
+    ("change", "other_paths", "expected"),
+    [
+        ("comment", [], set()),
+        ("mori-tests", [], set()),
+        (FUNCTION, [], {FUNCTION}),
+        (SWE, ["agentinfer/agentbench/benchkit/terminalbench.py"], {SWE, TERMINAL}),
+        ("accuracy-group", [], {SWE, TERMINAL}),
+        ("pipeline", [], TWO_GPU),
+        ("invalid", [], TWO_GPU),
+    ],
+)
+def test_ready_pipeline_diff_keeps_affected_jobs(upload, change, other_paths, expected):
+    base = yaml.safe_load((BUILDKITE / "test-ready.yml").read_bytes())
+    if change == "accuracy-group":
+        group = next(step for step in base["steps"] if any(job.get("key") == SWE for job in step.get("steps", [])))
+        group["depends_on"] = "old-image"
+    elif change == "pipeline":
+        base["env"] = {"OLD": "1"}
+    elif change not in {"comment", "invalid"}:
+        job = next(job for job in leaf_steps(base["steps"]) if job_id(job) == change)
+        job["commands"] = ["echo previous"]
+    previous = b"[" if change == "invalid" else b"# previous comment\n" + yaml.safe_dump(base).encode()
+    pipeline = upload("ready", [".buildkite/test-ready.yml", *other_paths], ready_base=previous)
+    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == ONE_GPU | expected
+
+
 def test_documentation_pr_only_uploads_single_gpu_tests(upload):
     docs = ["README.md", ".buildkite/README.md", "tests/e2e/acc/README.md", "agentinfer/agentbench/README.md"]
     assert upload("nightly-test", docs) is None
@@ -252,9 +284,18 @@ def test_documentation_pr_only_uploads_single_gpu_tests(upload):
         (["agentbench/agents/registry.py"], ALL_TWO_GPU),
         (["agentbench/agents/contracts.py"], ALL_TWO_GPU),
         (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], TWO_GPU | {BASELINE}),
-        (["agentbench/benchkit/terminalbench.py"], ALL_TWO_GPU),
-        (["agentbench/benchkit/swebench.py"], ALL_TWO_GPU),
-        (["agentbench/benchkit/evaluation/runner.py"], {FUNCTION, SWE} | NIGHTLY_JOBS),
+        (["agentbench/benchkit/terminalbench.py"], {TERMINAL}),
+        (["agentbench/benchkit/terminalbench_images.py"], {TERMINAL}),
+        (["agentbench/benchkit/harbor_environment.py"], {TERMINAL}),
+        (["agentbench/benchkit/harbor_claude.py"], {TERMINAL}),
+        (["agentbench/benchkit/harbor_dsh.py"], {TERMINAL}),
+        (["agentbench/benchkit/harbor_jiuwenswarm.py"], {TERMINAL}),
+        (["agentbench/benchkit/jiuwenswarm_runtime.py"], {TERMINAL}),
+        (["agentbench/benchkit/swebench/container.py"], {SWE} | NIGHTLY_JOBS),
+        (["agentbench/benchkit/swebench/images.py", "agentbench/benchkit/terminalbench.py"], ALL_ACCURACY),
+        (["agentbench/benchkit/swebench/runner.py", "agentbench/benchkit/config.py"], ALL_TWO_GPU),
+        (["agentbench/benchkit/runner.py"], ALL_TWO_GPU),
+        (["agentbench/benchkit/evaluation/runner.py"], {SWE} | NIGHTLY_JOBS),
         (["agentbench/benchkit/metrics/router.py"], ALL_TWO_GPU),
         (["agentbench/request_proxy/server.py"], ALL_TWO_GPU),
         (["agentbench/configs/terminalbench_vllm.yaml"], ALL_ACCURACY),
@@ -346,10 +387,11 @@ def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected
         if "source_file_dependencies" in step:
             opted_in.add(step["key"])
             assert not {"agentinfer/", "agentinfer/agentbench/"} & set(step["source_file_dependencies"])
-            paths.update(rule.removeprefix("!") for rule in step["source_file_dependencies"])
+            paths.update(step["source_file_dependencies"])
     assert opted_in == expected
-    for dependency in paths:
-        if dependency.startswith(("agentinfer/", "tests/")):
+    for rule in paths:
+        dependency = rule.removeprefix("!")
+        if dependency.startswith(("agentinfer/", "tests/")) and not rule.startswith("!agentinfer/agentbench/benchkit/"):
             assert dependency.endswith(("/", "/*")), dependency
         dependency = dependency.removesuffix("*")
         path = ROOT / dependency

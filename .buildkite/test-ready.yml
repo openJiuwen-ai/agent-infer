@@ -42,6 +42,15 @@ steps:
           - agentinfer/agentbench/agents/jiuwenswarm/
           - agentinfer/agentbench/agents/zcode/
           - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/swebench/"
+          - "!agentinfer/agentbench/benchkit/evaluation/"
+          - "!agentinfer/agentbench/benchkit/terminalbench.py"
+          - "!agentinfer/agentbench/benchkit/terminalbench_images.py"
+          - "!agentinfer/agentbench/benchkit/harbor_environment.py"
+          - "!agentinfer/agentbench/benchkit/harbor_jiuwenswarm.py"
+          - "!agentinfer/agentbench/benchkit/harbor_claude.py"
+          - "!agentinfer/agentbench/benchkit/harbor_dsh.py"
+          - "!agentinfer/agentbench/benchkit/jiuwenswarm_runtime.py"
           - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
           - agentinfer/agentcache/*
@@ -111,6 +120,13 @@ steps:
           - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/jiuwenswarm/
           - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/terminalbench.py"
+          - "!agentinfer/agentbench/benchkit/terminalbench_images.py"
+          - "!agentinfer/agentbench/benchkit/harbor_environment.py"
+          - "!agentinfer/agentbench/benchkit/harbor_jiuwenswarm.py"
+          - "!agentinfer/agentbench/benchkit/harbor_claude.py"
+          - "!agentinfer/agentbench/benchkit/harbor_dsh.py"
+          - "!agentinfer/agentbench/benchkit/jiuwenswarm_runtime.py"
           - agentinfer/agentbench/configs/
           - agentinfer/agentbench/replay/*
           - agentinfer/agentbench/request_proxy/
@@ -185,6 +201,7 @@ steps:
           - agentinfer/agentbench/agents/*
           - agentinfer/agentbench/agents/jiuwenswarm/
           - agentinfer/agentbench/benchkit/
+          - "!agentinfer/agentbench/benchkit/swebench/"
           - "!agentinfer/agentbench/benchkit/evaluation/"
           - agentinfer/agentbench/configs/
           - agentinfer/agentbench/replay/*
