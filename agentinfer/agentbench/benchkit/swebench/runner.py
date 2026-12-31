@@ -389,6 +389,7 @@ def _run_task(
             platform=plan.platform,
             network=config.agent.container.network,
             workdir=config.agent.container.workdir,
+            resources=config.agent.container.resources,
             labels={"agentbench.task": task.instance_id, "agentbench.arch": plan.arch},
         )
         if not start_lock.acquire(timeout=remaining_timeout(task_deadline)):
@@ -430,6 +431,7 @@ def _run_task(
             runtime,
             node_executable=config.agent.container.node_executable,
             dsh_package=config.agent.container.dsh_package,
+            copy_mib_per_second=config.agent.container.runtime_copy_mib_per_second,
             deadline=task_deadline,
         )
         remaining_timeout(task_deadline)

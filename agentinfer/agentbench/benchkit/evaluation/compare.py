@@ -111,6 +111,13 @@ def _normalized_generation(manifest: dict) -> dict:
         sandbox = "local"
     if sandbox == "local":
         normalized.pop("container", None)
+    elif isinstance(normalized.get("container"), dict):
+        container = dict(normalized["container"])
+        if container.get("resources") is None:
+            container.pop("resources", None)
+        if container.get("runtime_copy_mib_per_second") is None:
+            container.pop("runtime_copy_mib_per_second", None)
+        normalized["container"] = container
     result = dict(generation)
     result["agent"] = normalized
     return result
@@ -136,8 +143,11 @@ def compare_correctness(baseline: Path, candidate: Path) -> dict:
             right = cm.get(key)
         if not left or not right or left != right:
             report["reasons"].append(f"incompatible or missing {key}")
-    for key in _COMPARISON_CONFIG_KEYS:
-        if bm["config"].get(key) != cm["config"].get(key):
+    # Older manifests predate per-container limits and grading network isolation.
+    defaults = dict.fromkeys(_COMPARISON_CONFIG_KEYS)
+    defaults.update(resources=None, network_disabled=False)
+    for key, default in defaults.items():
+        if bm["config"].get(key, default) != cm["config"].get(key, default):
             report["reasons"].append(f"evaluation configuration differs: {key}")
     for label, summary, manifest, tasks in (("baseline", base, bm, bt), ("candidate", cand, cm, ct)):
         if summary.counts.error or manifest["status"] != "completed" or manifest["errors"]:

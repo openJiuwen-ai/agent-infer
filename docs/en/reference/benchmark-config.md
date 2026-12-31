@@ -90,8 +90,14 @@ successful completion still requires validated session evidence.
 | `container.dsh_package` | unset | Required for `sandbox: container` before preflight; DSH npm install root (or package directory). May be supplied by CLI. |
 | `container.workdir` | `/testbed` | Repository path inside the official instance image. |
 | `container.startup_timeout_seconds` | `120` | Container startup timeout; must be `> 0`. |
+| `container.resources` | `null` | Optional per-container limits. Set at least one of `cpus`, `memory_mib`, `pids_limit`, `cpuset_cpus`, `cpuset_mems` or `cgroup_parent`. |
+| `container.runtime_copy_mib_per_second` | `null` | Positive integer. Rate limit per runtime transfer in MiB/s. Requires tar in the work image. |
 | `container.registry.mirrors` | `[]` | Registry mirrors tried before the official image name. |
 | `container.registry.username_env` / `password_env` | `null` | Env vars holding Docker credentials; set both or neither. |
+
+For SWE-bench, `run --with-correctness` inherits limits from `agent.container.resources`. The evaluation YAML
+accepts top-level `resources` overrides and `network_disabled` (default `false`) for grading containers.
+See [shared host limits](../how-to/run-benchmark.md#limit-swe-bench-containers-on-shared-hosts) for standalone grading.
 
 The Claude `plan-subagent` profile uses `bypassPermissions`. Enable it only as a non-root user
 or with an approved Claude Code permission setup.
