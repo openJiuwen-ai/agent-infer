@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
 
-from agentinfer.agentbench.benchkit.session_analysis import analyze_sessions, main
+from agentinfer.agentbench.benchkit.session_analysis import analyze_sessions, main, write_analysis_artifacts
 from agentinfer.agentbench.request_proxy.request_trace import RequestFact
 from tests.helpers.marks import test_marks
 
@@ -203,11 +203,11 @@ def test_main_writes_deterministic_csvs(tmp_path: Path) -> None:
     assert all(value != "" for row in (*sessions, *agents) for value in row.values())
     assert "adjacent_gap_minimum" in sessions[0]
     assert sessions[0]["adjacent_gap_overlap_ratio"] == "null"
-    assert agents[0]["tpot_seconds_p50"] == "0.5"
+    assert agents[0]["tpot_content_seconds_p50"] == "0.5"
     assert "session_gap_minimum" not in sessions[0]
     samples = list(csv.DictReader((first / "distribution_samples.csv").open(encoding="utf-8", newline="")))
     assert {row["level"] for row in samples} == {"task", "session", "agent", "request"}
-    request_tpot = next(row for row in samples if row["level"] == "request" and row["metric"] == "tpot_seconds")
+    request_tpot = next(row for row in samples if row["level"] == "request" and row["metric"] == "tpot_content_seconds")
     assert float(request_tpot["value"]) == pytest.approx(0.5)
     assert request_tpot["unit"] == "seconds_per_token"
     assert request_tpot["value_status"] == "valid"
@@ -215,6 +215,49 @@ def test_main_writes_deterministic_csvs(tmp_path: Path) -> None:
     expected_plots = {"distribution_summary.png", "task_request_breakdown.png"}
     assert {path.name for path in (first / "plots").iterdir()} == expected_plots
     assert all(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for path in (first / "plots").iterdir())
+
+
+def test_timing_reports_keep_content_and_first_output_coverage_distinct(tmp_path: Path) -> None:
+    tool = replace(_fact("tool"), ttft_content_seconds=None, ttft_seconds=0.24, latency_seconds=1.2, output_tokens=11)
+    run_dir = _write_run(
+        tmp_path,
+        [
+            tool,
+            replace(tool, request_id="no-usage", output_tokens=None),
+            replace(tool, request_id="single", ttft_content_seconds=0.5, output_tokens=1),
+            replace(tool, request_id="failed", status="error", ttft_content_seconds=1.1),
+            _fact("content-only"),
+        ],
+    )
+    paths = write_analysis_artifacts([run_dir], tmp_path / "reports", plots=False)
+    for level in ("sessions", "agents"):
+        with paths[level].open() as f:
+            (row,) = csv.DictReader(f)
+        assert (row["requests"], row["ttft_valid_requests"], row["tpot_valid_requests"]) == ("5", "3", "1")
+        assert float(row["ttft_content_seconds_mean"]) == 0.5
+        assert float(row["ttft_seconds_mean"]) == pytest.approx(0.24)
+        assert float(row["tpot_content_seconds_p99"]) == 0.5
+        assert float(row["tpot_seconds_p99"]) == pytest.approx(0.096)
+    with paths["distribution_samples"].open() as f:
+        rows = list(csv.DictReader(f))
+    assert {r["level"]: float(r["value"]) for r in rows if r["metric"] == "request_ttft_content_seconds_mean"} == {
+        "session": 0.5,
+        "agent": 0.5,
+    }
+    samples = {(r["request_id"], r["metric"]): r for r in rows if r["level"] == "request"}
+    for key, reason in {
+        ("content-only", "ttft_seconds"): "missing_ttft",
+        ("tool", "ttft_content_seconds"): "missing_ttft_content",
+        ("failed", "ttft_seconds"): "request_failed",
+        ("failed", "ttft_content_seconds"): "request_failed",
+        ("single", "tpot_seconds"): "output_tokens_le_1",
+        ("single", "tpot_content_seconds"): "output_tokens_le_1",
+        ("no-usage", "tpot_seconds"): "missing_output_tokens",
+    }.items():
+        row = samples[key]
+        assert (row["value"], row["value_status"], row["exclusion_reason"]) == ("null", "unavailable", reason)
+    assert samples["tool", "ttft_seconds"]["schema_version"] == "1"
+    assert samples["no-usage", "ttft_seconds"]["value_status"] == "valid"
 
 
 def test_task_only_session_stays_in_sessions_csv(tmp_path: Path) -> None:
@@ -284,24 +327,6 @@ def test_analysis_rejects_inconsistent_actor_roles_and_chronology(tmp_path: Path
     (chronology_dir / "requests.jsonl").write_text(json.dumps(asdict(fact)) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="finishes before it starts"):
         analyze_sessions(chronology_dir)
-
-
-def test_distribution_samples_preserve_unavailable_tpot_reason(tmp_path: Path) -> None:
-    run_dir = _write_run(tmp_path, [_fact("r1")], [_task()])
-    payload = json.loads((run_dir / "requests.jsonl").read_text(encoding="utf-8"))
-    payload["output_tokens"] = 1
-    (run_dir / "requests.jsonl").write_text(json.dumps(payload) + "\n", encoding="utf-8")
-    output_dir = tmp_path / "analysis"
-
-    assert main([str(run_dir), "--output-dir", str(output_dir)]) == 0
-
-    samples = list(csv.DictReader((output_dir / "distribution_samples.csv").open(encoding="utf-8", newline="")))
-    tpot = next(row for row in samples if row["level"] == "request" and row["metric"] == "tpot_seconds")
-    assert tpot["value"] == "null"
-    assert tpot["value_status"] == "unavailable"
-    assert tpot["exclusion_reason"] == "output_tokens_le_1"
-    assert (output_dir / "plots" / "distribution_summary.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-    assert (output_dir / "plots" / "task_request_breakdown.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_distribution_samples_include_unassigned_and_exclude_failed_latency(tmp_path: Path) -> None:

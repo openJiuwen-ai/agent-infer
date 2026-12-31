@@ -10,7 +10,71 @@ automatically wires the correct usage observer.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+
+@dataclass
+class FirstOutputTiming:
+    """Record both TTFT definitions on the same clock for one request."""
+
+    started_clock: float
+    clock: Callable[[], float]
+    ttft_content_seconds: float | None = None
+    ttft_seconds: float | None = None
+
+    def observe(self, legacy: bool, any_output: bool) -> None:
+        first_legacy = legacy and self.ttft_content_seconds is None
+        first_any = any_output and self.ttft_seconds is None
+        if first_legacy or first_any:
+            elapsed = self.clock() - self.started_clock
+            if first_legacy:
+                self.ttft_content_seconds = elapsed
+            if first_any:
+                self.ttft_seconds = elapsed
+
+
+def _has_text(fields: dict, *keys: str) -> bool:
+    return any(isinstance(fields.get(key), str) and fields[key] != "" for key in keys)
+
+
+def openai_has_output(payload: dict, *, completion: bool = False) -> bool:
+    """Identify generated text, reasoning, or tool data in an OpenAI stream event."""
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        if completion:
+            if _has_text(choice, "text"):
+                return True
+            continue
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        if _has_text(delta, "content", "reasoning", "reasoning_content"):
+            return True
+        calls = delta.get("tool_calls")
+        if isinstance(calls, list):
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict) and _has_text(function, "name", "arguments"):
+                    return True
+    return False
+
+
+def anthropic_has_output(payload: dict) -> bool:
+    """Identify generated content in an Anthropic block start or delta."""
+    if payload.get("type") == "content_block_delta":
+        delta = payload.get("delta")
+        return isinstance(delta, dict) and _has_text(delta, "text", "thinking", "partial_json")
+    block = payload.get("content_block")
+    if payload.get("type") != "content_block_start" or not isinstance(block, dict):
+        return False
+    if block.get("type") == "tool_use":
+        return _has_text(block, "name") or (isinstance(block.get("input"), dict) and bool(block["input"]))
+    return _has_text(block, "text", "thinking")
 
 
 def _normalize_usage(usage: Mapping[str, object]) -> dict[str, int]:
@@ -39,6 +103,7 @@ class _AnthropicSSEUsageObserver:
         self._buffer = b""
         self.usage: dict[str, int] = {}
         self.completed = False
+        self.has_any_output = False
 
     def observe(self, chunk: bytes) -> bool:
         self._buffer += chunk
@@ -58,12 +123,15 @@ class _AnthropicSSEUsageObserver:
                 payload = json.loads(b"\n".join(data_lines))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            if isinstance(payload, dict) and payload.get("type") == "content_block_delta":
+            if not isinstance(payload, dict):
+                continue
+            self.has_any_output = self.has_any_output or anthropic_has_output(payload)
+            if payload.get("type") == "content_block_delta":
                 observed_event = True
-            if isinstance(payload, dict) and payload.get("type") == "message_stop":
+            if payload.get("type") == "message_stop":
                 self.completed = True
-            usage = payload.get("usage") if isinstance(payload, dict) else None
-            if not isinstance(usage, dict) and isinstance(payload, dict):
+            usage = payload.get("usage")
+            if not isinstance(usage, dict):
                 message = payload.get("message")
                 usage = message.get("usage") if isinstance(message, dict) else None
             if isinstance(usage, dict):
@@ -86,6 +154,7 @@ class _OpenAISSEUsageObserver:
         self._buffer = b""
         self.usage: dict[str, int] = {}
         self.completed = False
+        self.has_any_output = False
 
     def observe(self, chunk: bytes) -> bool:
         self._buffer += chunk
@@ -110,6 +179,7 @@ class _OpenAISSEUsageObserver:
                 continue
             if not isinstance(payload, dict):
                 continue
+            self.has_any_output = self.has_any_output or openai_has_output(payload)
             choices = payload.get("choices")
             if isinstance(choices, list):
                 for choice in choices:

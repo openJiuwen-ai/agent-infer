@@ -35,7 +35,12 @@ class RequestMetrics:
     cached_input_tokens: int | None
     prefix_cache_hit_rate: float | None
     latency_seconds: LatencyStats
-    ttft_seconds: LatencyStats
+    ttft_content_seconds: LatencyStats
+    tpot_content_seconds: LatencyStats = LatencyStats(None, None, None, None)
+    ttft_seconds: LatencyStats = LatencyStats(None, None, None, None)
+    tpot_seconds: LatencyStats = LatencyStats(None, None, None, None)
+    ttft_valid_requests: int | None = None
+    tpot_valid_requests: int | None = None
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -60,20 +65,21 @@ def latency_stats(values: list[float]) -> LatencyStats:
     )
 
 
-def request_tpot(fact: RequestFact) -> tuple[float | None, str | None]:
+def request_tpot(fact: RequestFact, *, content: bool = False) -> tuple[float | None, str | None]:
     """Return average post-first-token latency and an unavailable reason."""
 
     if fact.status != "success":
         return None, "request_failed"
-    if fact.ttft_seconds is None:
-        return None, "missing_ttft"
+    ttft = fact.ttft_content_seconds if content else fact.ttft_seconds
+    if ttft is None:
+        return None, "missing_ttft_content" if content else "missing_ttft"
     if fact.output_tokens is None:
         return None, "missing_output_tokens"
     if fact.output_tokens <= 1:
         return None, "output_tokens_le_1"
-    if fact.latency_seconds < fact.ttft_seconds:
+    if fact.latency_seconds < ttft:
         return None, "latency_before_ttft"
-    return (fact.latency_seconds - fact.ttft_seconds) / (fact.output_tokens - 1), None
+    return (fact.latency_seconds - ttft) / (fact.output_tokens - 1), None
 
 
 def aggregate_request_metrics(facts: Iterable[RequestFact]) -> RequestMetrics:
@@ -89,6 +95,9 @@ def aggregate_request_metrics(facts: Iterable[RequestFact]) -> RequestMetrics:
     cache_creation = sum(row.cache_creation_tokens or 0 for row in creation_rows) if creation_rows else None
     cached = sum(row.cached_tokens or 0 for row in cached_rows) if cached_rows else None
     eligible_input = cache_input + (cache_creation or 0) + (cached or 0)
+    ttft = [row.ttft_seconds for row in success if row.ttft_seconds is not None]
+    tpot = [value for row in success if (value := request_tpot(row)[0]) is not None]
+    content_tpot = [value for row in success if (value := request_tpot(row, content=True)[0]) is not None]
     return RequestMetrics(
         len(rows),
         len(success),
@@ -99,7 +108,12 @@ def aggregate_request_metrics(facts: Iterable[RequestFact]) -> RequestMetrics:
         cached,
         cached / eligible_input if cache_creation is not None and cached is not None and eligible_input else None,
         latency_stats([row.latency_seconds for row in rows]),
-        latency_stats([row.ttft_seconds for row in rows if row.ttft_seconds is not None]),
+        latency_stats([row.ttft_content_seconds for row in success if row.ttft_content_seconds is not None]),
+        tpot_content_seconds=latency_stats(content_tpot),
+        ttft_seconds=latency_stats(ttft),
+        tpot_seconds=latency_stats(tpot),
+        ttft_valid_requests=len(ttft),
+        tpot_valid_requests=len(tpot),
     )
 
 

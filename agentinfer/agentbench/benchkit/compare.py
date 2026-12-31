@@ -43,10 +43,13 @@ _METRIC_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("latency_p50_seconds", ("requests", "latency_seconds", "p50")),
     ("latency_p95_seconds", ("requests", "latency_seconds", "p95")),
     ("latency_p99_seconds", ("requests", "latency_seconds", "p99")),
-    ("ttft_mean_seconds", ("requests", "ttft_seconds", "mean")),
-    ("ttft_p50_seconds", ("requests", "ttft_seconds", "p50")),
-    ("ttft_p95_seconds", ("requests", "ttft_seconds", "p95")),
-    ("ttft_p99_seconds", ("requests", "ttft_seconds", "p99")),
+    ("ttft_valid_requests", ("requests", "ttft_valid_requests")),
+    ("tpot_valid_requests", ("requests", "tpot_valid_requests")),
+    *(
+        (f"{metric}_{stat}_seconds", ("requests", f"{metric}_seconds", stat))
+        for metric in ("ttft", "tpot", "ttft_content", "tpot_content")
+        for stat in ("mean", "p50", "p95", "p99")
+    ),
 )
 _VLLM_COMPONENTS = ("queue_time", "prefill_time", "decode_time", "inference_time")
 _EXECUTION_METRIC_ROOTS = {

@@ -45,6 +45,30 @@ BenchKit 将每次运行写入一个全新的结果目录。原始请求事实�
 
 `compare` 只读取已完成且兼容的摘要。未完成、错误配对或模式不兼容的基线和候选摘要会被拒绝。
 
+### 流式请求的首输出时间
+
+在线代理和 Replay 在 `requests.jsonl` 中记录 `ttft_seconds`。从请求开始计时，首次收到非空正文、
+推理内容、工具名或工具参数时停止。Replay 的 completions 接口也接受后端返回的生成 token ID。
+OpenAI 兼容的聊天流可通过 `delta.reasoning` 或 `delta.reasoning_content` 返回推理内容。
+仅含角色、调用 ID、心跳或 usage 的事件会继续等待。一个分片可以携带多个 token。
+
+分析时使用 `(latency_seconds - ttft_seconds) / (output_tokens - 1)` 计算
+`tpot_seconds`，单位为秒/token，终点为请求结束。分母采用后端的输出总数，工具名、参数、
+模型生成的工具控制标记和 reasoning token 均以后端统计为准。用户 prompt 和回传的工具执行结果属于输入。
+缺少 usage 或输出不足两个 token 时 TPOT 留空。
+
+请求记录、运行摘要和分布样本均使用 `schema_version: "1"`，按字段名或指标名区分两种计时口径。
+生成计时报表需要使用含有双计时字段的产物。
+`ttft_content_seconds` 保留各采集器的历史口径。OpenAI 代理等待正文。Anthropic 代理记录首个内容块增量，
+包括空文本增量和工具参数增量。因此空增量可能使 `ttft_content_seconds` 小于 `ttft_seconds`，
+纯工具调用在 Anthropic 下也可能有 content 计时。Replay 沿用原来对正文、推理或生成 token ID 等输出的判定。
+图中将这些指标标为“legacy content”。`tpot_content_seconds` 使用相同公式和后端
+token 总数，代入 `ttft_content_seconds`。缺少首个有效输出观测的请求，其默认 TTFT 和 TPOT 均留空。
+
+`summary.json` 的 `requests` 块和 session/agent 汇总给出均值、P50、P95、P99。
+`ttft_valid_requests` 和 `tpot_valid_requests` 分别记录有效样本数，
+覆盖率分母均为 `requests` 总数。失败请求可以在原始记录中保留首输出时间，仅成功请求参与两项指标的分布统计。
+
 ## `evidence/`
 
 | 文件 | 内容 |

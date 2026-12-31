@@ -160,6 +160,11 @@ def load_run(run_dir: Path) -> dict[str, Any]:
         raise FileNotFoundError(f"missing required artifacts in {run_dir}: {', '.join(missing)}")
     manifest = _load_json(run_dir / "manifest.json")
     summary = _load_json(run_dir / "summary.json")
+    if summary.get("schema_version") != "1":
+        raise ValueError(f"expected summary schema_version '1' in {run_dir}")
+    requests = summary.get("requests")
+    if isinstance(requests, dict) and "ttft_seconds" in requests and "ttft_content_seconds" not in requests:
+        raise ValueError(f"missing requests.ttft_content_seconds in {run_dir}")
     if manifest.get("status") != "completed" or summary.get("lifecycle", {}).get("status") != "completed":
         raise ValueError(f"run is not completed: {run_dir}")
     if manifest.get("run_id") != run_dir.name or summary.get("run_id") != run_dir.name:
