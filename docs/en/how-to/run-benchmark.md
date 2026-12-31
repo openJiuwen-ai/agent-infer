@@ -611,6 +611,14 @@ A quota denial is returned to the calling tool so it can choose how to handle th
 The model request records whether the parent is waiting without doing other work at the time of the child's request.
 It also marks teammates and asynchronous subagents as able to receive later work.
 
+In `team.code.normal`, a newly spawned teammate can receive a direct plain-text message before it reports
+`ready`. AgentBench waits for that teammate to enter `busy` and finish its first assignment before accepting
+completion inferred from the leader's reply or team inactivity. Spawning a teammate alone does not delay
+completion. Each teammate gets 30 seconds to start, counted from the first deferred completion signal
+or from its first direct assignment if that comes later. Repeated messages do not restart the timer.
+Expiry stops the wait for that teammate only. If work resumes, AgentBench discards the old completion
+signal and waits for a new one. Task timeouts and cancellation still apply.
+
 Run adapter tests without a model service using `python -m pytest tests/agentbench/agents/jiuwenswarm -q`.
 The following command exercises the real runtime with a local simulated model.
 
