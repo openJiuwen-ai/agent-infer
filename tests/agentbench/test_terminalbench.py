@@ -3,7 +3,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import httpx
@@ -366,6 +366,8 @@ def test_second_cancel_joins_harbor_teardown(tmp_path, monkeypatch):
 
         process = Mock(wait=wait, terminate=terminated.set)
         cleanup = Mock()
+        wait_for = AsyncMock(wraps=asyncio.wait_for)
+        monkeypatch.setattr(asyncio, "wait_for", wait_for)
         monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
         monkeypatch.setattr(terminalbench, "_harbor_command", lambda *_: ["harbor"])
         monkeypatch.setattr(terminalbench, "_cleanup_harbor_projects", cleanup)
@@ -386,6 +388,7 @@ def test_second_cancel_joins_harbor_teardown(tmp_path, monkeypatch):
         exit_process.set()
         with pytest.raises(asyncio.CancelledError):
             await batch
+        wait_for.assert_any_await(ANY, 60)
         env = asyncio.create_subprocess_exec.call_args.kwargs["env"]
         assert env["AGENTBENCH_HARBOR_PROJECTS_DIR"] == str((tmp_path / "harbor-projects").resolve())
         cleanup.assert_called_once_with(tmp_path / "harbor-projects")

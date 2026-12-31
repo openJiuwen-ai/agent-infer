@@ -139,7 +139,8 @@ def _manifest(tmp_path: Path) -> dict:
     return json.loads((tmp_path / "run" / "manifest.json").read_text(encoding="utf-8"))
 
 
-def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit", [None, 1])
+def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeout(tmp_path, monkeypatch, limit):
     from agentinfer.agentbench.benchkit import runner, terminalbench_images
     from agentinfer.agentbench.benchkit.metrics.schema import EvidenceCapture
 
@@ -147,6 +148,7 @@ def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeo
     config = _run_config(tmp_path)
     config.dataset.name = "terminalbench"
     config.experiment.run_timeout_seconds = 10
+    config.experiment.measure_first_tasks = limit
     selected = (_task(),)
     monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: selected)
     clock = [1000.0]
@@ -166,8 +168,19 @@ def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeo
 
     async def tasks(context, *_args):
         events.append("tasks")
-        clock[0] += 5
         context.trace_path.write_text("")
+        if limit is None:
+            clock[0] += 5
+            return
+
+        async def execute(_task, _position):
+            clock[0] += 2
+
+        clock[0] += 1  # Startup counts in wall time, outside the measured task.
+        await context.measurement.run(context.tasks, 1, execute)
+        snapshot = json.loads((context.output_dir / "summary.json").read_text())
+        assert snapshot["run_wall_time_seconds"] == 3
+        clock[0] += 2  # Cleanup counts only in the final summary.
 
     monkeypatch.setattr(terminalbench_images, "prepare_task_images", images)
     monkeypatch.setattr(runner, "capture_vllm_metrics", metrics)
