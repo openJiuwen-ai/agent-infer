@@ -39,7 +39,7 @@ pytest -s -v tests/e2e/perf/run_benchmark.py \
     "agent-executable": "claude",
     "agent-profile": "plan-subagent",
     "endpoint": "/v1/messages",
-    "prepare_dataset": "swebench",
+    "prepare_benchmark": "swebench",
     "prepare_output_dir": "agentinfer/agentbench/data/swebench",
     "host": "127.0.0.1",
     "port": 8000,

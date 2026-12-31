@@ -17,7 +17,7 @@ experiment:
   patch_flush_seconds: 15
   prompt_delivery_timeout_seconds: 30
 
-dataset:
+benchmark:
   name: swebench_verified
   index_path: ../data/swebench/instances.jsonl
   selection_path: ../data/swebench/task-lists/default.txt

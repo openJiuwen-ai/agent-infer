@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Profile policy appended to composable dataset instructions only."""
+"""Profile policy appended to composable benchmark instructions only."""
 
 
 def profile_instruction(agent, session: str) -> str:

@@ -20,7 +20,7 @@ from xml.etree import ElementTree
 
 from ...agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
 from ...agents.dispatch import run_agent
-from ..dataset import Task
+from ..benchmark import Task
 from .trace import dsh_trace, jiuwen_trace
 
 _SINGLE_CELL_DIMENSION = re.compile(rb"""<(?:[\w.-]+:)?dimension\b[^>]*\bref=["'](?P<ref>A1(?::A1)?)["'][^>]*>""")
@@ -187,7 +187,7 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
             agent_type=options["type"],
             profile_name=options["profile"],
             executable=Path(options["executable"]),
-            task=Task(meta["id"], "", "", meta["task"]),
+            task=Task(meta["id"], benchmark="workspacebench", instruction=meta["task"]),
             model=payload["model"],
             api_base_url=payload["proxy"],
             workspace=Path(work_dir),

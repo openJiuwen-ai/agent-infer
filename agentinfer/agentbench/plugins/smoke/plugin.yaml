@@ -1,7 +1,7 @@
 id: smoke
 api_version: 1
 version: "1.0.0"
-entrypoint: dataset.Smoke
+entrypoint: benchmark.Smoke
 environments: [git]
 agents:
   claude: [single, plan-subagent]

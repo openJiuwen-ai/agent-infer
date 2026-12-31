@@ -7,7 +7,7 @@ import asyncio
 import json
 
 from agentinfer.agentbench.benchkit.environment import Environment
-from agentinfer.agentbench.benchkit.plugin import DatasetPlugin, EnvironmentSpec, OutputSpec
+from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin, EnvironmentSpec, OutputSpec
 
 
 class Office(Environment):
@@ -17,7 +17,7 @@ class Office(Environment):
         return await asyncio.to_thread(preflight, config)
 
 
-class WorkspaceBench(DatasetPlugin):
+class WorkspaceBench(BenchmarkPlugin):
     standard = False
 
     def prepare(self, config):

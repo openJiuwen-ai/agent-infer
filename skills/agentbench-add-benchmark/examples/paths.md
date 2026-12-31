@@ -1,9 +1,9 @@
 # Existing paths and extension choices
 
 See the [built-in adapters](../../../agentinfer/agentbench/plugins) and
-[external lifecycle tests](../../../tests/agentbench/test_dataset_plugins.py).
+[external lifecycle tests](../../../tests/agentbench/test_benchmark_plugins.py).
 
-| Path | Reuse | Dataset responsibility |
+| Path | Reuse | Benchmark responsibility |
 | --- | --- | --- |
 | SWE-bench local | Git cache, checkout, profile prompts and patch export | Instance, repository, pinned commit, official harness |
 | SWE-bench container | DSH installation, image cache, architecture checks and teardown | Official image per instance or explicitly trusted compatible image |

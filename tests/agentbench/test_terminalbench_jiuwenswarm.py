@@ -144,7 +144,7 @@ def test_preflight_records_selected_runtime(runtime, monkeypatch):
     monkeypatch.setattr(terminalbench, "_executable_version", lambda *_: (Path("/usr/bin/harbor"), "0.25.0"))
     config = AgentBenchConfig.model_validate(
         {
-            "dataset": {"name": "terminalbench"},
+            "benchmark": {"name": "terminalbench"},
             "agent": {"type": "jiuwenswarm", "profile": "agent.code.normal", "executable": "sh"},
             "backend": {"endpoint": "/v1/chat/completions"},
         }

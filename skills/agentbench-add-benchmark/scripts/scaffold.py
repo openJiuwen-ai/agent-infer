@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Create a self-contained file-delivery dataset plugin without editing BenchKit."""
+"""Create a self-contained file-delivery benchmark plugin without editing BenchKit."""
 
 import argparse
 import re
@@ -19,7 +19,7 @@ def main() -> None:
     parser.add_argument("--agent", choices=["dsh", "jiuwenswarm", "claude", "zcode"], default="dsh")
     args = parser.parse_args()
     if not re.fullmatch(ID_PATTERN, args.id) or args.id == "swebench" or args.id in discover():
-        parser.error("Expected a new, lowercase dataset ID")
+        parser.error("Expected a new, lowercase benchmark ID")
     target = args.root.resolve() / args.id
     if target.exists():
         parser.error(f"Refusing to overwrite {target}")

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from ..benchkit.dataset import Task
+from ..benchkit.benchmark import Task
 
 
 class AgentRunOutcome(str, Enum):

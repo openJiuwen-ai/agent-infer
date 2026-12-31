@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from agentinfer.agentbench.benchkit.benchmark import load_tasks
 from agentinfer.agentbench.benchkit.config import load_config
-from agentinfer.agentbench.benchkit.dataset import load_tasks
 from agentinfer.agentbench.benchkit.workspace import ensure_repo_cache, prepare_workspace
 from tests.e2e.function.agentbench import test_smoke_task as smoke_suite
 from tests.e2e.function.agentbench.create_smoke_task import TASK_ID, create_smoke_task
@@ -51,14 +51,14 @@ def test_local_task_needs_no_remote_repository_or_dependencies(tmp_path: Path) -
     argv = build_benchmark_argv(shared_config, tmp_path / "run")
     assert argv[argv.index("--base-url") + 1] == shared_config.base_url
     bench = load_config(config.bench_config)
-    assert bench.dataset.name == "smoke"
-    tasks = load_tasks(bench.dataset.index_path, bench.dataset.selection_path, 1)
+    assert bench.benchmark.name == "smoke"
+    tasks = load_tasks(bench.benchmark.index_path, bench.benchmark.selection_path, 1)
     assert len(tasks) == 1
     # An absent origin proves cache preparation cannot silently fetch GitHub.
-    cache = ensure_repo_cache(tasks[0], bench.dataset.cache_dir)
+    cache = ensure_repo_cache(tasks[0], bench.benchmark.cache_dir)
     remotes = subprocess.check_output(["git", "remote"], cwd=cache, text=True)
     assert remotes.strip() == ""
-    workspace = prepare_workspace(tasks[0], bench.dataset.cache_dir, tmp_path / "workspace")
+    workspace = prepare_workspace(tasks[0], bench.benchmark.cache_dir, tmp_path / "workspace")
     check = [sys.executable, "-B", "addition.py"]
     broken = subprocess.run(check, cwd=workspace, capture_output=True, text=True)
     assert broken.returncode != 0

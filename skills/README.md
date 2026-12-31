@@ -13,7 +13,7 @@ tool.
 | `ac-integrate` | Integrator | Plug AgentInfer AgentCache into a vLLM serving deployment. |
 | `ac-review` | Contributor | Review changes against repo conventions that grow over time. |
 | `ac-design` | Contributor | Analyze cache patterns and write design docs for optimization strategies. |
-| [`agentbench-add-dataset`](agentbench-add-dataset/SKILL.md) | Contributor | Scaffold, adapt and verify an independent AgentBench dataset plugin. |
+| [`agentbench-add-benchmark`](agentbench-add-benchmark/SKILL.md) | Contributor | Scaffold, adapt and verify an independent benchmark plugin for AgentBench. |
 | `agentbench-investigate-regression` | Contributor + Integrator | Diagnose AgentBench regressions from finalized run, task, session, and service evidence. |
 
 All producer skills (`ac-bootstrap`, `ac-benchmark`, `ac-integrate`,

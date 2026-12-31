@@ -91,7 +91,7 @@ def _config(
                 "max_concurrency": len(task_ids),
                 "task_timeout_seconds": 10,
             },
-            "dataset": {
+            "benchmark": {
                 "index_path": str(index_path),
                 "selection_path": str(selection_path),
                 "cache_dir": str(cache_dir),

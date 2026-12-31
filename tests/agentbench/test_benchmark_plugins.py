@@ -18,9 +18,9 @@ import yaml
 from agentinfer.agentbench.agents import AgentRunOutcome, AgentRunResult
 from agentinfer.agentbench.agents.registry import RUNTIMES
 from agentinfer.agentbench.benchkit import runner
+from agentinfer.agentbench.benchkit.benchmark import Task, load_tasks, prepare_benchmark
 from agentinfer.agentbench.benchkit.cli import main
 from agentinfer.agentbench.benchkit.config import AgentBenchConfig, load_config
-from agentinfer.agentbench.benchkit.dataset import Task, load_tasks, prepare_dataset
 from agentinfer.agentbench.benchkit.discovery import PLUGIN_ROOT, declaration, discover
 from agentinfer.agentbench.benchkit.plugin import OutputSpec, load_plugin
 from agentinfer.agentbench.benchkit.plugin_evaluation import EvaluationResult
@@ -29,7 +29,7 @@ from tests.agentbench.helpers.mock_benchmark import FakeAgentRuntime, FakeModelS
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
-SCRIPTS = Path(__file__).resolve().parents[2] / "skills/agentbench-add-dataset/scripts"
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills/agentbench-add-benchmark/scripts"
 
 
 def _json(path):
@@ -115,7 +115,7 @@ def test_external_cli_lifecycle(tmp_path, external, monkeypatch, mode):
     runtime = FakeAgentRuntime()
 
     async def run_agent(request):
-        assert request.task.metadata == {} and request.task.dataset == "notes"
+        assert request.task.metadata == {} and request.task.benchmark == "notes"
         assert "Prepare second" in request.prompt_override and "model_output/note.txt" in request.prompt_override
         assert not request.collect_patch and "hidden" not in request.prompt_override
         assert (request.workspace / "start").read_text() == "original"
@@ -149,7 +149,7 @@ def test_external_cli_lifecycle(tmp_path, external, monkeypatch, mode):
         config.write_text(
             yaml.safe_dump(
                 {
-                    "dataset": {"name": "notes", "output_dir": "data"},
+                    "benchmark": {"name": "notes", "output_dir": "data"},
                     "agent": {"type": "jiuwenswarm", "profile": "agent.code.normal"},
                     "backend": {
                         "base_url": backend.base_url,
@@ -172,7 +172,10 @@ def test_external_cli_lifecycle(tmp_path, external, monkeypatch, mode):
     assert _json(task / "delivery.json")["valid"]
     assert not (run / "workspaces/second").exists()
     assert (data / "inputs/start").read_text() == "original"
-    assert _json(run / "manifest.json")["config"]["plugin"]["data"]["revision"] == "2026.1"
+    saved = _json(run / "manifest.json")["config"]
+    assert saved["benchmark"]["name"] == "notes" and "dataset" not in saved
+    assert saved["plugin"]["data"]["revision"] == "2026.1"
+    assert _json(data / "manifest.json")["benchmark"] == "notes"
     assert _json(run / "selection.json") == ["second"]
     subprocess.run(
         [sys.executable, str(SCRIPTS / "validate.py"), str(external), "--config", str(config), "--run", str(run)],
@@ -195,6 +198,7 @@ def test_external_cli_lifecycle(tmp_path, external, monkeypatch, mode):
             main(["run", "--config", str(config), "--with-correctness"])
     else:
         summary = _json(output / "correctness.json")
+        assert summary["benchmark"] == "notes"
         assert summary["evaluation_coverage"] == 1 and summary["mean_score"] == 0
         assert summary["trials"][0]["raw"] == {"fixture_reward": 0}
     shutil.rmtree(external)
@@ -202,10 +206,42 @@ def test_external_cli_lifecycle(tmp_path, external, monkeypatch, mode):
     assert load_plugin("swebench_verified").manifest.id == "swebench_verified"
 
 
+def test_benchmark_contract_rejects_old_names(tmp_path, external):
+    from agentinfer.agentbench.benchkit import config, plugin
+    from agentinfer.agentbench.benchkit.benchmark import PreparedBenchmark
+
+    assert not hasattr(config, "DatasetConfig")
+    assert not hasattr(plugin, "DatasetPlugin")
+    assert isinstance(load_plugin("notes"), plugin.BenchmarkPlugin)
+    assert isinstance(load_config(benchmark_name="notes").benchmark, config.BenchmarkConfig)
+    path = tmp_path / "run.yaml"
+    path.write_text("dataset:\n  name: notes\n")
+    with pytest.raises(ValueError, match="dataset"):
+        load_config(path)
+    with pytest.raises(SystemExit) as error:
+        main(["run", "--dataset-name", "notes"])
+    assert error.value.code == 2
+    with pytest.raises(TypeError, match="dataset"):
+        Task("old", dataset="notes")
+
+    prepared = prepare_benchmark("notes", tmp_path / "data")
+    assert isinstance(prepared, PreparedBenchmark)
+    manifest = _json(prepared.manifest_path)
+    manifest["dataset"] = manifest.pop("benchmark")
+    prepared.manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Obsolete prepared manifest"):
+        runner._provenance(load_plugin("notes"), prepared.index_path)
+    row = json.loads(prepared.index_path.read_text().splitlines()[0])
+    row["dataset"] = row.pop("benchmark")
+    prepared.index_path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="Expected a task for benchmark"):
+        load_tasks(prepared.index_path, prepared.selection_path, benchmark="notes", standard=True)
+
+
 def test_discovery_is_lazy_and_rejects_unsupported_combinations(external, monkeypatch, tmp_path):
     with (external / "plugin.yaml").open("a") as handle:
-        handle.write("entrypoint: dataset.Notes\n")
-    (external / "dataset.py").write_text("raise AssertionError('imported')\n")
+        handle.write("entrypoint: benchmark.Notes\n")
+    (external / "benchmark.py").write_text("raise AssertionError('imported')\n")
     assert "notes" in discover()
     assert load_plugin("workspacebench").manifest.evaluation.mode == "post_run"
     with pytest.raises(ValueError, match="does not support"):
@@ -213,7 +249,7 @@ def test_discovery_is_lazy_and_rejects_unsupported_combinations(external, monkey
     root = tmp_path / "duplicate"
     shutil.copytree(external, root / "notes")
     monkeypatch.setenv(PLUGIN_ROOT, os.pathsep.join(map(str, [external.parent, root])))
-    with pytest.raises(ValueError, match="Duplicate dataset ID"):
+    with pytest.raises(ValueError, match="Duplicate benchmark ID"):
         discover()
 
 
@@ -243,15 +279,15 @@ def test_delivery_path_cannot_escape(name):
 
 
 def test_standard_index_order_identity_and_extra_fields(tmp_path, external):
-    data = prepare_dataset("notes", tmp_path / "prepared")
+    data = prepare_benchmark("notes", tmp_path / "prepared")
     data.selection_path.write_text("first\nsecond\n")
-    tasks = load_tasks(data.index_path, data.selection_path, dataset="notes", standard=True, strict_selection=True)
+    tasks = load_tasks(data.index_path, data.selection_path, benchmark="notes", standard=True, strict_selection=True)
     assert [t.instruction for t in tasks] == ["Prepare first", "Prepare second"]
     row = json.loads(data.index_path.read_text().splitlines()[0])
-    for extra in ({"entrypoint": "bad.code"}, {"dataset": "another"}, {"instruction": " "}):
+    for extra in ({"entrypoint": "bad.code"}, {"benchmark": "another"}, {"instruction": " "}):
         data.index_path.write_text(json.dumps({**row, **extra}))
         with pytest.raises(ValueError):
-            load_tasks(data.index_path, data.selection_path, dataset="notes", standard=True)
+            load_tasks(data.index_path, data.selection_path, benchmark="notes", standard=True)
 
 
 @pytest.mark.parametrize("mode", ["missing", "symlink", "timeout", "cancel", "retry", "exception"])
@@ -262,8 +298,8 @@ def test_cleanup_and_delivery(tmp_path, external, monkeypatch, mode):
         (external / "hooks.py").write_text(
             "async def execute(task, context):\n    await context.run_agent()\n    return await context.run_agent('retry')\n"
         )
-    config = AgentBenchConfig(dataset={"name": "notes"}, experiment={"task_timeout_seconds": 1})
-    task = Task("item", dataset="notes", instruction="Make note", metadata={"output_files": ["note.txt"]})
+    config = AgentBenchConfig(benchmark={"name": "notes"}, experiment={"task_timeout_seconds": 1})
+    task = Task("item", benchmark="notes", instruction="Make note", metadata={"output_files": ["note.txt"]})
     context = runner.RunContext(config, tmp_path, tmp_path / "requests.jsonl", (task,))
     requests = []
     entered = asyncio.Event()
@@ -375,7 +411,7 @@ def test_skill_scaffold_and_scope(tmp_path, monkeypatch):
         )
     )
     assert main(["prepare", "letters", "--config", str(config)]) == 0
-    assert load_config(config).dataset.name == "letters"
+    assert load_config(config).benchmark.name == "letters"
     check = [sys.executable, str(SCRIPTS / "validate.py"), str(directory), "--base", "HEAD"]
     subprocess.run(check, cwd=tmp_path, check=True)
     (tmp_path / "unexpected.py").write_text("# extra")
@@ -397,7 +433,7 @@ def test_container_policy_precedes_image_pull(tmp_path, external, monkeypatch, b
     path.write_text(yaml.safe_dump(spec))
     config = AgentBenchConfig.model_validate(
         {
-            "dataset": {"name": "swebench_verified" if builtin else "notes"},
+            "benchmark": {"name": "swebench_verified" if builtin else "notes"},
             "agent": {"type": "dsh", "sandbox": "container", "container": {"arch": "arm64"}},
             "backend": {"endpoint": "/v1/chat/completions"},
         }
@@ -439,8 +475,8 @@ def test_git_adapter_exports_patch_from_pinned_commit(tmp_path, external, monkey
     spec = yaml.safe_load((external / "plugin.yaml").read_text())
     spec.update(environments=["git"], output={"type": "patch"})
     (external / "plugin.yaml").write_text(yaml.safe_dump(spec))
-    config = AgentBenchConfig(dataset={"name": "notes", "cache_dir": cache})
-    task = Task("issue", dataset="notes", instruction="Edit tracked file", metadata=_json(index))
+    config = AgentBenchConfig(benchmark={"name": "notes", "cache_dir": cache})
+    task = Task("issue", benchmark="notes", instruction="Edit tracked file", metadata=_json(index))
     context = runner.RunContext(config, tmp_path, tmp_path / "requests.jsonl", (task,))
 
     async def agent(request):
@@ -456,16 +492,16 @@ def test_git_adapter_exports_patch_from_pinned_commit(tmp_path, external, monkey
     assert (cache / "owner__repo").is_dir()
 
 
-def test_custom_dataset_and_environment_hooks_share_one_workspace(tmp_path, monkeypatch, external):
+def test_custom_benchmark_and_environment_hooks_share_one_workspace(tmp_path, monkeypatch, external):
     with (external / "plugin.yaml").open("a") as handle:
         handle.write("entrypoint: adapter.Notes\nenvironment_adapter: adapter.NotesEnvironment\n")
     (external / "instructions.py").write_text('TEXT = "Complete official instruction"\n')
     (external / "adapter.py").write_text(
         """from .instructions import TEXT
 from agentinfer.agentbench.benchkit.environment import Environment
-from agentinfer.agentbench.benchkit.plugin import DatasetPlugin, TaskInstruction
+from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin, TaskInstruction
 
-class Notes(DatasetPlugin):
+class Notes(BenchmarkPlugin):
     def build_instruction(self, task, output_spec):
         assert output_spec.required == ("note.txt",)
         return TaskInstruction(TEXT, verbatim=True)
@@ -484,8 +520,8 @@ class NotesEnvironment(Environment):
         await super().cleanup(context)
 """
     )
-    config = AgentBenchConfig(dataset={"name": "notes"})
-    task = Task("item", dataset="notes", instruction="placeholder", metadata={"output_files": ["note.txt"]})
+    config = AgentBenchConfig(benchmark={"name": "notes"})
+    task = Task("item", benchmark="notes", instruction="placeholder", metadata={"output_files": ["note.txt"]})
     context = runner.RunContext(config, tmp_path, tmp_path / "requests.jsonl", (task,))
 
     async def agent(request):

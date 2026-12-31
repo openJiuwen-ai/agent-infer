@@ -1,7 +1,7 @@
 id: workspacebench
 api_version: 1
 version: "1.0.0"
-entrypoint: dataset.WorkspaceBench
+entrypoint: benchmark.WorkspaceBench
 environments: [file_workspace]
 agents:
   jiuwenswarm: [agent.code.normal]

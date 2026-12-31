@@ -104,7 +104,7 @@ class E2EConfig:
     host: str
     port: int
     bench_config: Path
-    prepare_dataset: str
+    prepare_benchmark: str
     dataset_output_dir: Path
     agent_executable: Path
     agent_profile: str
@@ -151,9 +151,11 @@ class E2EConfig:
         if not dataset_output_dir.is_absolute():
             dataset_output_dir = (repo / dataset_output_dir).resolve()
 
-        prepare_dataset = benchmark.get("prepare_dataset", "swebench")
-        if not isinstance(prepare_dataset, str) or not prepare_dataset:
-            raise ValueError("benchmark_params.prepare_dataset must be a non-empty string")
+        if "prepare_dataset" in benchmark:
+            raise ValueError("Replace benchmark_params.prepare_dataset with benchmark_params.prepare_benchmark")
+        prepare_benchmark = benchmark.get("prepare_benchmark", "swebench")
+        if not isinstance(prepare_benchmark, str) or not prepare_benchmark:
+            raise ValueError("benchmark_params.prepare_benchmark must be a non-empty string")
 
         agent_executable = Path(str(benchmark.get("agent-executable", "claude"))).expanduser()
         if not agent_executable.is_absolute() and len(agent_executable.parts) > 1:
@@ -181,7 +183,7 @@ class E2EConfig:
             host=host,
             port=port,
             bench_config=bench_config,
-            prepare_dataset=prepare_dataset,
+            prepare_benchmark=prepare_benchmark,
             dataset_output_dir=dataset_output_dir,
             agent_executable=agent_executable,
             agent_profile=str(benchmark.get("agent-profile", "plan-subagent")),
@@ -857,7 +859,7 @@ def build_prepare_argv(config: E2EConfig) -> list[str]:
         "serve",
         "--agentinfer",
         "prepare",
-        config.prepare_dataset,
+        config.prepare_benchmark,
         "--output-dir",
         str(config.dataset_output_dir),
     ]

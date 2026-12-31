@@ -27,8 +27,8 @@ from agentinfer.agentbench.agents.contracts import (
 )
 from agentinfer.agentbench.agents.registry import get_runtime
 from agentinfer.agentbench.benchkit import cli, runner as bench_runner
+from agentinfer.agentbench.benchkit.benchmark import Task
 from agentinfer.agentbench.benchkit.config import load_config
-from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.workspacebench import (
     FILES_REVISION,
     REVISION,
@@ -71,11 +71,11 @@ def test_full_pair_index_and_selection(tmp_path):
         ["run", "--index-path", str(index), "--selection-path", str(legacy), "--task-num", "5"]
     )
     cfg = cli._apply_cli_overrides(args, load_config(CONFIG))
-    assert cfg.dataset.selection_path == all_tasks
+    assert cfg.benchmark.selection_path == all_tasks
     (tmp_path / "manifest.json").write_text(
         json.dumps(
             {
-                "dataset": "workspacebench",
+                "benchmark": "workspacebench",
                 "task_revision": TASK_REVISION,
                 "workspace_revision": FILES_REVISION,
                 "evaluation_revision": REVISION,
@@ -193,7 +193,7 @@ def dsh_config(tmp_path):
     config.agent.profile = "plan-subagent"
     config.agent.executable = tmp_path / "dsh"
     config.agent.executable.touch(mode=0o755)
-    config.dataset.index_path = tmp_path / "instances.jsonl"
+    config.benchmark.index_path = tmp_path / "instances.jsonl"
     return config
 
 
@@ -387,8 +387,8 @@ def test_host_workers_isolate_failures_timeouts_and_role_directories(tmp_path, m
     (standard / "input.txt").write_text("original")
 
     # Exercise the host worker command without a system Agent installation.
-    config.dataset.index_path = tmp_path / "custom-data" / "instances.jsonl"
-    evaluation_dir = config.dataset.index_path.parent / "upstream" / "evaluation"
+    config.benchmark.index_path = tmp_path / "custom-data" / "instances.jsonl"
+    evaluation_dir = config.benchmark.index_path.parent / "upstream" / "evaluation"
     src = evaluation_dir / "src"
     src.mkdir(parents=True)
     (src / "agent_runner.py").write_text(
@@ -680,7 +680,7 @@ def test_workspacebench_rejects_other_agents():
 )
 def test_evaluate_dispatch_regrade_and_coverage(tmp_path, monkeypatch, host, error):
     rows = [{"instance_id": f"wsb-{lang}-0001", "absolute_id": 1, "language": lang} for lang in ("en", "cn")]
-    (tmp_path / "manifest.json").write_text('{"config":{"dataset":{"name":"workspacebench"}}}')
+    (tmp_path / "manifest.json").write_text('{"config":{"benchmark":{"name":"workspacebench"}}}')
     manifest = {"tasks": rows[::-1], "source": {}}
     if not host:
         manifest["image_id"] = "digest"
@@ -781,7 +781,7 @@ def test_judge_config_yaml_error_redacts_literal_key(tmp_path, capsys):
     config = tmp_path / "judge.yaml"
     secret = "test-secret-value"
     config.write_text(f'apiKey: "{secret}\n')
-    (tmp_path / "manifest.json").write_text('{"config":{"dataset":{"name":"workspacebench"}}}')
+    (tmp_path / "manifest.json").write_text('{"config":{"benchmark":{"name":"workspacebench"}}}')
     with pytest.raises(SystemExit) as exc:
         cli.main(["evaluate", "--result-path", str(tmp_path), "--config", str(config)])
     assert exc.value.code == 2

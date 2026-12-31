@@ -9,7 +9,7 @@ AgentBench validation is grouped by responsibility and dependency cost:
    runtime dispatch, runner lifecycle, Request Proxy, workspaces, artifacts,
    and dependency-direction contracts.
 3. **Hermetic benchmark smoke** in `test_benchmark_smoke.py` runs the production
-   CLI/config/dataset/workspace/dispatch/proxy-server/trace/finalization path
+   CLI/config/benchmark/workspace/dispatch/proxy-server/trace/finalization path
    with helpers from `helpers/mock_benchmark.py`. A test runtime and loopback
    model backend replace external software. The smoke covers single-task
    artifacts plus concurrent task isolation and aggregation; it does not cover

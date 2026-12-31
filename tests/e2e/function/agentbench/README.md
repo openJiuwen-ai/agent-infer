@@ -17,7 +17,7 @@ These inputs remain under the case result_root/smoke-inputs directory. Normal
 BenchKit workspace preparation uses the preseeded commit without fetching a
 remote repository. Keep the task source intentionally broken.
 
-The generated YAML declares dataset.name=smoke. All benchmark entries use the dedicated
+The generated YAML declares benchmark.name=smoke. All benchmark entries use the dedicated
 tests/e2e/function/agentbench/smoke_vllm.yaml template, with runtime and endpoint
 overrides in JSON. Dataset paths are filled in at runtime.
 

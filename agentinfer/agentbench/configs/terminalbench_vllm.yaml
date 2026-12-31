@@ -4,7 +4,7 @@ experiment:
   max_concurrency: 1
   task_timeout_seconds: 28800
 
-dataset:
+benchmark:
   name: terminalbench
   # Matches prepare terminalbench's package-local default directory.
   index_path: ../data/terminalbench/instances.jsonl

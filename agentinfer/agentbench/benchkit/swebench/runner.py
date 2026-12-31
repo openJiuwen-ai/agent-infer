@@ -28,8 +28,8 @@ from ...agents.dsh.transcript import (
     load_session_log,
     session_is_root,
 )
+from ..benchmark import Task
 from ..common import atomic_write_json, utc_now
-from ..dataset import Task
 from . import dsh, patch
 from .container import (
     CleanupTimeout,

@@ -163,7 +163,7 @@ vllm bench serve --agentinfer run \
 vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
-`prepare` 和 `run` 共用 YAML 中的 `dataset.output_dir`。自定义相对路径在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
+`prepare` 和 `run` 共用 YAML 中的 `benchmark.output_dir`。自定义相对路径在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
 也可在两条命令中都传入 `--output-dir 路径` 临时覆盖。默认数据目录为 `agentinfer/agentbench/data/workspacebench/`。
 无论如何指定目录，`prepare` 都将官方源码放在 `instances.jsonl` 同级的 `upstream/`。
 运行时，宿主机上的任务进程从 `upstream/evaluation/src/` 加载官方 runner。
@@ -187,7 +187,7 @@ Workspace-Bench 使用 `/usr` 下的系统 Python，
 在预检时自动准备独立环境，默认包含 `python-docx`、`pandas`、`openpyxl` 和 `python-pptx`。
 首次预检会通过 `uv` 下载依赖，使用镜像源时可设置 `UV_DEFAULT_INDEX`。
 任务沙箱以只读方式使用这个环境，并在启动 Agent 前检查 Python 和文档依赖。
-如需增减依赖，在运行配置的 `dataset.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
+如需增减依赖，在运行配置的 `benchmark.workspacebench_python_packages` 中设置完整的 `包名==版本` 列表。
 同一解释器和依赖清单可复用已准备的环境。LibreOffice、Poppler、Pandoc 等工具取决于宿主机的安装情况。
 JiuwenSwarm 在 JiuwenBox 沙箱内调用文件和 Bash 工具。DSH 通过原生 `workspace-write` 沙箱执行，
 预检在沙箱内启动 Office Python，验证已配置的文档依赖。
@@ -231,7 +231,7 @@ docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Docke
 ```
 
 使用受信任的 Anthropic 兼容裁判服务。裁判可读取题目输入、模型交付物和操作记录。
-单独执行 `evaluate` 时，请保留结果目录中的 `manifest.json`。框架根据其中的 `config.dataset.name` 选择评分流程。
+单独执行 `evaluate` 时，请保留结果目录中的 `manifest.json`。框架根据其中的 `config.benchmark.name` 选择评分流程。
 
 ```bash
 vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host

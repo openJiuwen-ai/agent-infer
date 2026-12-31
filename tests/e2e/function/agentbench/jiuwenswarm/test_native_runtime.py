@@ -599,7 +599,7 @@ def test_parallel_services_follow_owned_fallback_gateways(native, backend, tmp_p
 def test_real_cli_jsonl_round(native, backend, profile, try_switch, tmp_path):
     from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
     from agentinfer.agentbench.agents.jiuwenswarm.runner import run_jiuwenswarm
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -679,7 +679,7 @@ def test_child_session_overrides_inherited_parent_context(native):
 def test_team_quota_denial_reaches_calling_tool(native, backend, tmp_path):
     from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
     from agentinfer.agentbench.agents.jiuwenswarm.runner import run_jiuwenswarm
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -739,7 +739,7 @@ def test_team_quota_denial_reaches_calling_tool(native, backend, tmp_path):
 def test_team_cancel_stops_active_member(native, backend, tmp_path):
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
     from agentinfer.agentbench.agents.jiuwenswarm.runner import run_jiuwenswarm
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()

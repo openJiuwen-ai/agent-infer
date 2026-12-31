@@ -1,9 +1,16 @@
-# AgentBench dataset contract v1
+# AgentBench plugin contract v1
 
 Install the checkout with `uv pip install -e ".[dev]"`. The Python scripts import that package.
 Only add absolute directories you trust to `AGENTBENCH_PLUGIN_ROOT` (use the OS path separator).
 A plugin executes with the benchmark user's privileges. Keep input, model output and run archives outside
 trusted code directories. The package also ships its own manifests under `agentinfer/agentbench/plugins/`.
+
+## Selecting a benchmark
+
+Set `benchmark.name` in the run YAML to the plugin ID. The CLI equivalent is `run --benchmark-name <id>`.
+`AgentBenchConfig.benchmark` holds a `BenchmarkConfig`. Import `Task`, `prepare_benchmark` and `PreparedBenchmark`
+from `agentinfer.agentbench.benchkit.benchmark`. A prepared row must carry the same ID in `benchmark`.
+Keep upstream dataset names and third-party options unchanged.
 
 ## Declaration and task
 
@@ -15,7 +22,7 @@ trusted code directories. The package also ships its own manifests under `agenti
 
 ```json
 {
-  "dataset": "office_notes",
+  "benchmark": "office_notes",
   "instance_id": "memo-01",
   "instruction": "Write a one-page meeting summary.",
   "difficulty": "easy",
@@ -31,7 +38,7 @@ are rejected. Use a new prepared root when changing the data. Default external d
 
 ## Python extension points
 
-Set `entrypoint: dataset.Notes` for a subclass of `agentinfer.agentbench.benchkit.plugin.DatasetPlugin`
+Set `entrypoint: benchmark.Notes` for a subclass of `agentinfer.agentbench.benchkit.plugin.BenchmarkPlugin`
 in the same directory. Sibling modules can use relative imports. The constructor receives the validated
 manifest and directory. Inherit the default constructor and override only required hooks.
 
@@ -44,7 +51,7 @@ manifest and directory. Inherit the default constructor and override only requir
 | `evaluate(context)` | Return `EvaluationResult` from `benchkit.plugin_evaluation` with an official finite score and JSON evidence. |
 
 Standard preparation publishes `instances.jsonl`, `task-lists/all.txt` and `manifest.json`.
-Preserve task-list order. Set `dataset.selection_path` for a different list. Keep runtime secrets in environment
+Preserve task-list order. Set `benchmark.selection_path` for a different list. Keep runtime secrets in environment
 variables. The benchmark records plugin and data versions, selected IDs, task plans and proxy requests.
 
 ## Execution and environments
@@ -78,4 +85,4 @@ Record raw evidence per case. A valid zero counts as scored. For skipped or erro
 `EvaluationResult(None, raw, "skipped", reason)` or the corresponding `"error"` status.
 The default summary reports the mean over valid scores and coverage over all selected IDs.
 Override `evaluate_run` or `aggregate` if the official batch denominator or metric differs.
-Preserve the upstream result and scoring version. A performance-only dataset uses `none`.
+Preserve the upstream result and scoring version. A performance-only benchmark uses `none`.

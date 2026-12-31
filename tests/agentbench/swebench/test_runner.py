@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunResult, TerminationReason
-from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.benchmark import Task
 from agentinfer.agentbench.benchkit.swebench import container, images, runner
 from agentinfer.agentbench.benchkit.swebench.container import ContainerTimeout, ExecResult
 from agentinfer.agentbench.benchkit.swebench.images import PLATFORMS, SwebenchImagePlan, image_key

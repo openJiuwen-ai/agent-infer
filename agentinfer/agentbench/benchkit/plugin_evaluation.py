@@ -11,12 +11,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from .benchmark import Task
 from .common import atomic_write_json
-from .dataset import Task
 
 if TYPE_CHECKING:
     from .environment import TaskContext
-    from .plugin import DatasetPlugin
+    from .plugin import BenchmarkPlugin
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class EvaluationResult:
         json.dumps(self.raw, allow_nan=False)
 
 
-def _score(plugin: DatasetPlugin, context: EvaluationContext) -> EvaluationResult:
+def _score(plugin: BenchmarkPlugin, context: EvaluationContext) -> EvaluationResult:
     try:
         result = plugin.evaluate(context)
         if not isinstance(result, EvaluationResult):
@@ -55,7 +55,7 @@ def _score(plugin: DatasetPlugin, context: EvaluationContext) -> EvaluationResul
         return EvaluationResult(None, {}, "error", f"{type(exc).__name__}: {exc}")
 
 
-async def evaluate_inline(plugin: DatasetPlugin, context: TaskContext, result) -> None:
+async def evaluate_inline(plugin: BenchmarkPlugin, context: TaskContext, result) -> None:
     from .environment import _file_operation
 
     evaluation = EvaluationContext(result.instance_id, context.output_dir, {}, context.workspace)
@@ -63,11 +63,11 @@ async def evaluate_inline(plugin: DatasetPlugin, context: TaskContext, result) -
     atomic_write_json(context.output_dir / "verifier.json", asdict(score))
 
 
-def _write_summary(plugin: DatasetPlugin, output: Path, rows: list[dict]) -> int:
+def _write_summary(plugin: BenchmarkPlugin, output: Path, rows: list[dict]) -> int:
     scored = [r["score"] for r in rows if r["status"] == "scored"]
     errors = sum(r["status"] == "error" for r in rows)
     summary = {
-        "dataset": plugin.manifest.id,
+        "benchmark": plugin.manifest.id,
         "scope": "selected_tasks",
         "planned_trials": len(rows),
         "scored_trials": len(scored),
@@ -81,7 +81,7 @@ def _write_summary(plugin: DatasetPlugin, output: Path, rows: list[dict]) -> int
     return int(not scored or errors > 0)
 
 
-def aggregate_inline(plugin: DatasetPlugin, context):
+def aggregate_inline(plugin: BenchmarkPlugin, context):
     rows = []
     for task in context.tasks:
         path = context.output_dir / "tasks" / task.instance_id / "verifier.json"
@@ -93,7 +93,7 @@ def aggregate_inline(plugin: DatasetPlugin, context):
     return _write_summary(plugin, context.output_dir, rows)
 
 
-def evaluate_run(plugin: DatasetPlugin, run_dir: Path, config, output_dir: Path | None):
+def evaluate_run(plugin: BenchmarkPlugin, run_dir: Path, config, output_dir: Path | None):
     """Use the frozen selection, including tasks with no artifacts in the denominator."""
     import uuid
 
@@ -104,7 +104,7 @@ def evaluate_run(plugin: DatasetPlugin, run_dir: Path, config, output_dir: Path 
     output.mkdir(parents=True, exist_ok=False)
     rows = []
     for iid in ids:
-        task = Task(iid)
+        task = Task(iid, benchmark=plugin.manifest.id)
         directory = run_dir / "tasks" / task.instance_id
         if not (directory / "result.json").is_file():
             result = EvaluationResult(None, {}, "skipped", "Missing task result")

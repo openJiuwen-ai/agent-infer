@@ -21,7 +21,7 @@
   "result_root": "tests/run/acc",
   "benchmark_params": {
     "config": "agentinfer/agentbench/configs/terminalbench_vllm.yaml",
-    "prepare_dataset": "terminalbench",
+    "prepare_benchmark": "terminalbench",
     "prepare_output_dir": "agentinfer/agentbench/data/terminalbench",
     "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
     "agent-type": "jiuwenswarm",

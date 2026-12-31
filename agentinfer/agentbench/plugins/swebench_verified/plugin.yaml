@@ -1,7 +1,7 @@
 id: swebench_verified
 api_version: 1
 version: "1.0.0"
-entrypoint: dataset.Swebench
+entrypoint: benchmark.Swebench
 environments: [git, swebench_container]
 agents:
   claude: [single, plan-subagent]

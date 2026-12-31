@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Version 1 dataset API. Entry points come exclusively from trusted declarations."""
+"""Version 1 benchmark API. Entry points come exclusively from trusted declarations."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Literal
 import yaml
 from filelock import FileLock
 
+from .benchmark import PreparedBenchmark, Task, validate_row
 from .common import atomic_write_json
-from .dataset import PreparedDataset, Task, validate_row
 from .discovery import PluginManifest, declaration, resolve_entry
 
 if TYPE_CHECKING:
@@ -74,8 +74,8 @@ class TaskInstruction:
 
 
 def prepare_rows(
-    config: PrepareConfig, dataset: str, rows: Iterable[dict], *, source: str, revision: str
-) -> PreparedDataset:
+    config: PrepareConfig, benchmark: str, rows: Iterable[dict], *, source: str, revision: str
+) -> PreparedBenchmark:
     """Stage a standard index, preserving upstream order. Publish its manifest last."""
     root = config.output_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -86,7 +86,7 @@ def prepare_rows(
         raise ValueError("Dataset source and revision are required")
     with FileLock(root / ".prepare.lock"), tempfile.TemporaryDirectory(dir=root) as staging:
         if any(path.exists() for path in (index, selection, manifest)):
-            raise FileExistsError(f"Choose a new prepared dataset directory: {root}")
+            raise FileExistsError(f"Choose a new prepared data directory: {root}")
         ids: set[str] = set()
         staged = Path(staging)
         with (
@@ -94,7 +94,7 @@ def prepare_rows(
             (staged / "all.txt").open("w", encoding="utf-8") as tasks,
         ):
             for row in rows:
-                validate_row(row, dataset)
+                validate_row(row, benchmark)
                 iid = row["instance_id"]
                 if iid in ids:
                     raise ValueError(f"Duplicate benchmark index entry: {iid}")
@@ -106,12 +106,12 @@ def prepare_rows(
         selection.parent.mkdir(exist_ok=True)
         (staged / "instances.jsonl").replace(index)
         (staged / "all.txt").replace(selection)
-        atomic_write_json(manifest, {"dataset": dataset, "source": source, "revision": revision, "rows": len(ids)})
-    return PreparedDataset(index, selection, manifest, len(ids))
+        atomic_write_json(manifest, {"benchmark": benchmark, "source": source, "revision": revision, "rows": len(ids)})
+    return PreparedBenchmark(index, selection, manifest, len(ids))
 
 
-class DatasetPlugin:
-    """Override just the dataset-specific hooks. A local JSONL mapping needs no Python."""
+class BenchmarkPlugin:
+    """Override just the benchmark-specific hooks. A local JSONL mapping needs no Python."""
 
     standard = True
     supports_image_prepare = False
@@ -127,11 +127,11 @@ class DatasetPlugin:
             self.standard
             and manifest.evaluation.mode != "none"
             and not self._evaluate
-            and type(self).evaluate is DatasetPlugin.evaluate
+            and type(self).evaluate is BenchmarkPlugin.evaluate
         ):
             raise ValueError(f"{manifest.id} declares scoring without an official evaluator")
 
-    def prepare(self, config: PrepareConfig) -> PreparedDataset:
+    def prepare(self, config: PrepareConfig) -> PreparedBenchmark:
         name = self.manifest.id
         if not self.manifest.source or not self.manifest.revision:
             raise ValueError(f"{name} requires a local JSONL source and revision or a prepare() adapter")
@@ -144,19 +144,19 @@ class DatasetPlugin:
                     if line.strip():
                         original = json.loads(line)
                         row = {key: original[value] for key, value in fields.items()} if fields else original
-                        yield {"dataset": name, **row}
+                        yield {"benchmark": name, **row}
 
         return prepare_rows(config, name, rows(), source=self.manifest.source, revision=self.manifest.revision)
 
     def select_tasks(self, config, output_dir, loader) -> tuple[Task, ...]:
-        dataset = config.dataset
+        benchmark = config.benchmark
         return tuple(
             loader(
-                dataset.index_path,
-                dataset.selection_path,
+                benchmark.index_path,
+                benchmark.selection_path,
                 config.experiment.task_num,
                 strict_selection=self.standard or config.agent.sandbox == "container",
-                dataset=self.manifest.id,
+                benchmark=self.manifest.id,
                 standard=self.standard,
             )
         )
@@ -170,7 +170,7 @@ class DatasetPlugin:
             return EnvironmentSpec(kind)
         if not isinstance(source, str):
             raise ValueError("input_dir must be a relative directory")
-        return EnvironmentSpec(kind, config.dataset.index_path.parent / relative_path(source))
+        return EnvironmentSpec(kind, config.benchmark.index_path.parent / relative_path(source))
 
     def get_output_spec(self, task: Task) -> OutputSpec:
         output = self.manifest.output
@@ -223,11 +223,11 @@ class DatasetPlugin:
         return evaluate_run(self, run_dir, config, output_dir)
 
 
-def load_plugin(name: str, *, agent=None) -> DatasetPlugin:
+def load_plugin(name: str, *, agent=None) -> BenchmarkPlugin:
     manifest, directory = declaration(name)
     if agent is not None:
         manifest.check_agent(agent)
-    factory = resolve_entry(directory, manifest.entrypoint) if manifest.entrypoint else DatasetPlugin
-    if not isinstance(factory, type) or not issubclass(factory, DatasetPlugin):
-        raise ValueError(f"Expected a DatasetPlugin class for {name}")
+    factory = resolve_entry(directory, manifest.entrypoint) if manifest.entrypoint else BenchmarkPlugin
+    if not isinstance(factory, type) or not issubclass(factory, BenchmarkPlugin):
+        raise ValueError(f"Expected a BenchmarkPlugin class for {name}")
     return factory(manifest, directory)

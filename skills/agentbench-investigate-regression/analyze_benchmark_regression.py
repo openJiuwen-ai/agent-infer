@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
 """Diagnose apparent AgentBench regressions from finalized run artifacts."""
 
 from __future__ import annotations
@@ -26,9 +29,9 @@ _COMPARE_CONFIG_PATHS = (
     ("experiment", "task_num"),
     ("experiment", "max_concurrency"),
     ("experiment", "task_timeout_seconds"),
-    ("dataset", "name"),
-    ("dataset", "index_path"),
-    ("dataset", "selection_path"),
+    ("benchmark", "name"),
+    ("benchmark", "index_path"),
+    ("benchmark", "selection_path"),
     ("agent", "type"),
     ("agent", "profile"),
     ("agent", "executable"),
@@ -159,6 +162,8 @@ def load_run(run_dir: Path) -> dict[str, Any]:
     if missing:
         raise FileNotFoundError(f"missing required artifacts in {run_dir}: {', '.join(missing)}")
     manifest = _load_json(run_dir / "manifest.json")
+    if "dataset" in manifest.get("config", {}):
+        raise ValueError(f"Obsolete run configuration in {run_dir}. Migrate to config.benchmark.")
     summary = _load_json(run_dir / "summary.json")
     if manifest.get("status") != "completed" or summary.get("lifecycle", {}).get("status") != "completed":
         raise ValueError(f"run is not completed: {run_dir}")
@@ -254,8 +259,8 @@ def _task_order(run: dict[str, Any]) -> list[str]:
 
 def _canonical_config_value(path: tuple[str, ...], value: Any) -> Any:
     if path in {
-        ("dataset", "index_path"),
-        ("dataset", "selection_path"),
+        ("benchmark", "index_path"),
+        ("benchmark", "selection_path"),
         ("cli", "config_path"),
     }:
         return Path(value).name if isinstance(value, str) else value

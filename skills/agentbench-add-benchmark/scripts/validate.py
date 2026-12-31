@@ -9,8 +9,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from agentinfer.agentbench.benchkit.benchmark import load_tasks
 from agentinfer.agentbench.benchkit.config import load_config
-from agentinfer.agentbench.benchkit.dataset import load_tasks
 from agentinfer.agentbench.benchkit.discovery import BUILTINS, PLUGIN_ROOT
 from agentinfer.agentbench.benchkit.environment import plan_task
 from agentinfer.agentbench.benchkit.plugin import load_plugin
@@ -39,7 +39,13 @@ def check_scope(plugin: Path, base: str):
 
 def check_run(run: Path, plugin, plans):
     manifest = read(run / "manifest.json")
-    if manifest["status"] != "completed" or manifest["config"]["plugin"]["id"] != plugin.manifest.id:
+    config = manifest["config"]
+    if (
+        manifest["status"] != "completed"
+        or config["plugin"]["id"] != plugin.manifest.id
+        or config.get("benchmark", {}).get("name") != plugin.manifest.id
+        or "dataset" in config
+    ):
         raise ValueError("Unexpected plugin or incomplete run")
     selected = read(run / "selection.json")
     sessions = {json.loads(line).get("session_id") for line in (run / "requests.jsonl").read_text().splitlines()}
@@ -77,7 +83,7 @@ def main() -> None:
     if args.base:
         check_scope(directory, args.base)
     config = load_config(args.config or directory / "configs/run.yaml")
-    if config.dataset.name != directory.name:
+    if config.benchmark.name != directory.name:
         parser.error("The YAML must select the plugin being checked")
     plugin = load_plugin(directory.name, agent=config.agent)
     if plugin.directory != directory or not plugin.standard:

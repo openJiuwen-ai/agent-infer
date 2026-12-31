@@ -174,9 +174,9 @@ def test_run_preserves_correctness_and_closes_task_gateway(
     harbor, prepared = prepared_export
     assert prepared.rows == 3
     config = AgentBenchConfig()
-    config.dataset.name = "terminalbench"
-    config.dataset.index_path = prepared.index_path
-    config.dataset.selection_path = prepared.selection_path
+    config.benchmark.name = "terminalbench"
+    config.benchmark.index_path = prepared.index_path
+    config.benchmark.selection_path = prepared.selection_path
     config.agent.executable = harbor
     config.experiment.result_dir = tmp_path / "run"
     paths = tmp_path / "dataset/tasks"

@@ -15,7 +15,7 @@ import yaml
 
 from agentinfer.agentbench.agents.contracts import AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
-from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.benchmark import Task
 from tests.agentbench.helpers.dsh_mock_server import DshMockServer, seed_tasks
 from tests.helpers.marks import test_marks
 
@@ -90,11 +90,11 @@ def zcode_executable():
 
 @pytest.mark.parametrize("profile", ["single", "plan-subagent"])
 def test_two_concurrent_tasks_through_benchmark(tmp_path, zcode_executable, profile):
-    dataset = seed_tasks(tmp_path, 2)
+    benchmark = seed_tasks(tmp_path, 2)
     with ZCodeMockServer(profile, concurrent_tasks=2) as server:
         config = {
             "experiment": {"task_num": 2, "max_concurrency": 2, "task_timeout_seconds": 90, "patch_flush_seconds": 0},
-            "dataset": dataset,
+            "benchmark": benchmark,
             "agent": {"type": "zcode", "profile": profile, "executable": zcode_executable, "context_window": 32768},
             "backend": {"base_url": server.base_url, "model": "dsh-test", "endpoint": "/v1/chat/completions"},
         }

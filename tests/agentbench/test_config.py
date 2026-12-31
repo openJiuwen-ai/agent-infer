@@ -306,7 +306,7 @@ def test_load_config_resolves_yaml_relative_paths(tmp_path: Path) -> None:
     config_path.write_text(
         """experiment:
   result_dir: ../runs
-dataset:
+benchmark:
   index_path: ../data/instances.jsonl
   selection_path: ../data/tasks.txt
   cache_dir: ../cache
@@ -319,9 +319,9 @@ agent:
     config = load_config(config_path)
 
     assert config.experiment.result_dir == (tmp_path / "runs").resolve()
-    assert config.dataset.index_path == (tmp_path / "data/instances.jsonl").resolve()
-    assert config.dataset.selection_path == (tmp_path / "data/tasks.txt").resolve()
-    assert config.dataset.cache_dir == (tmp_path / "cache").resolve()
+    assert config.benchmark.index_path == (tmp_path / "data/instances.jsonl").resolve()
+    assert config.benchmark.selection_path == (tmp_path / "data/tasks.txt").resolve()
+    assert config.benchmark.cache_dir == (tmp_path / "cache").resolve()
     assert config.agent.executable == (tmp_path / "bin/claude").resolve()
 
 
@@ -330,9 +330,9 @@ def test_load_config_none_resolves_cwd_relative_defaults(tmp_path: Path, monkeyp
 
     config = load_config(None)
 
-    assert config.dataset.index_path == (tmp_path / "data/swebench/instances.jsonl").resolve()
-    assert config.dataset.selection_path == (tmp_path / "data/swebench/task-lists/default.txt").resolve()
-    assert config.dataset.cache_dir == (tmp_path / "data/swebench/repo-cache").resolve()
+    assert config.benchmark.index_path == (tmp_path / "data/swebench/instances.jsonl").resolve()
+    assert config.benchmark.selection_path == (tmp_path / "data/swebench/task-lists/default.txt").resolve()
+    assert config.benchmark.cache_dir == (tmp_path / "data/swebench/repo-cache").resolve()
     assert config.experiment.result_dir == (tmp_path / "results").resolve()
     # Bare executable stays a name for PATH lookup, not resolved against cwd.
     assert config.agent.executable == Path("claude")

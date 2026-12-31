@@ -7,8 +7,8 @@ Request Proxy.
 Start with the [Benchmark Quickstart](../../docs/en/how-to/run-benchmark.md). Module boundaries and invariants are
 documented under [`docs/design/module/benchmarking`](../../docs/en/explanation/benchmark-methodology.md).
 
-For run-mode datasets, see the [dataset plugin guide](plugins/README.md) and
-[developer skill](../../skills/agentbench-add-dataset/SKILL.md).
+For run-mode benchmarks, see the [benchmark plugin guide](plugins/README.md) and
+[developer skill](../../skills/agentbench-add-benchmark/SKILL.md).
 
 ## Trace Replay scope
 

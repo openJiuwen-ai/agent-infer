@@ -3,10 +3,10 @@
 
 """SWE-bench Verified keeps the Git and official DSH container paths."""
 
-from agentinfer.agentbench.benchkit.plugin import DatasetPlugin, EnvironmentSpec
+from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin, EnvironmentSpec
 
 
-class Swebench(DatasetPlugin):
+class Swebench(BenchmarkPlugin):
     standard = False
 
     def prepare(self, config):

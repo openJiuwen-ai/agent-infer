@@ -10,7 +10,7 @@ from agentinfer.agentbench.agents.claude import (
     SINGLE_PROFILE,
     get_profile,
 )
-from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.benchmark import Task
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

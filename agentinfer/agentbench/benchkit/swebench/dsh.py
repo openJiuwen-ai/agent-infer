@@ -23,7 +23,7 @@ from ...agents.dsh.bridge import AGENTBENCH_BRIDGE
 from ...agents.dsh.instance import build_dsh_settings
 from ...agents.dsh.profiles import DshProfile, get_profile
 from ...agents.dsh.runtime import DSH_VERSION
-from ..dataset import Task
+from ..benchmark import Task
 from .container import ContainerRuntime, ContainerTimeout, ExecResult, remaining_timeout
 
 logger = logging.getLogger(__name__)

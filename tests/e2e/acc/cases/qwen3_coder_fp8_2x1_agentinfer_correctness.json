@@ -66,7 +66,7 @@
   "benchmark_params": [
     {
       "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
-      "prepare_dataset": "swebench",
+      "prepare_benchmark": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -81,7 +81,7 @@
     },
     {
       "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
-      "prepare_dataset": "swebench",
+      "prepare_benchmark": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -97,7 +97,7 @@
     },
     {
       "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
-      "prepare_dataset": "swebench",
+      "prepare_benchmark": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -113,7 +113,7 @@
     },
     {
       "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
-      "prepare_dataset": "swebench",
+      "prepare_benchmark": "swebench",
       "prepare_output_dir": "agentinfer/agentbench/data/swebench",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",

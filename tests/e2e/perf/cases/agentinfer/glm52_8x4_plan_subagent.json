@@ -89,7 +89,7 @@
   "result_root": "test-results/agentinfer",
   "benchmark_params": {
     "config": "agentinfer/agentbench/configs/swebench_vllm.yaml",
-    "prepare_dataset": "swebench",
+    "prepare_benchmark": "swebench",
     "prepare_output_dir": "agentinfer/agentbench/data/swebench",
     "host": "127.0.0.1",
     "port": 8000,

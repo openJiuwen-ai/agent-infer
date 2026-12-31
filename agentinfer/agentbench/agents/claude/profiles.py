@@ -11,7 +11,7 @@ manage terminal interaction.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from ...benchkit.dataset import IMPLEMENTATION_CONSTRAINTS, Task, task_context
+from ...benchkit.benchmark import IMPLEMENTATION_CONSTRAINTS, Task, task_context
 
 REQUIRED_ENDPOINT = "/v1/messages"
 

@@ -89,6 +89,8 @@ def _load_run(run_dir: Path) -> tuple[dict[str, Any], RunManifest]:
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas") from exc
     if not isinstance(summary_data, dict):
         raise ValueError(f"run artifacts in {run_dir} do not match the finalized schemas")
+    if "dataset" in manifest.config:
+        raise ValueError(f"Obsolete run in {run_dir}. Migrate its config to benchmark before comparison.")
     if manifest.status == "running":
         raise ValueError(f"run in {run_dir} is still running; compare requires finalized artifacts")
     if manifest.finished_at is None:
@@ -127,8 +129,8 @@ def _load_run(run_dir: Path) -> tuple[dict[str, Any], RunManifest]:
 
 
 def _terminalbench_scoring_mode(summary: dict[str, Any], manifest: RunManifest) -> str | None:
-    dataset = manifest.config.get("dataset")
-    if not isinstance(dataset, dict) or dataset.get("name") != "terminalbench":
+    benchmark = manifest.config.get("benchmark")
+    if not isinstance(benchmark, dict) or benchmark.get("name") != "terminalbench":
         return None
     enabled = manifest.config.get("with_correctness")
     if isinstance(enabled, bool):

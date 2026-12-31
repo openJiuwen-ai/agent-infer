@@ -16,9 +16,9 @@ from pathlib import Path
 
 from ...agents.contracts import AgentPreflightReport, AgentRunOutcome, AgentRunResult, TerminationReason
 from ...agents.registry import get_runtime
+from ..benchmark import Task, load_tasks
 from ..common import atomic_write_json, utc_now
 from ..config import AgentBenchConfig
-from ..dataset import Task, load_tasks
 from . import FILES_REVISION, REVISION, TASK_REVISION
 from .worker import missing_deliverables
 
@@ -39,10 +39,10 @@ def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
     if executable is None:
         raise FileNotFoundError(f"{agent.type} executable not found: {agent.executable}")
     executable_path = Path(executable).absolute()
-    evaluation = evaluation_path(config.dataset.index_path.parent / "upstream")
+    evaluation = evaluation_path(config.benchmark.index_path.parent / "upstream")
     if not (evaluation / "src" / "agent_runner.py").is_file():
         raise FileNotFoundError(f"Workspace-Bench task runner missing from {evaluation}")
-    office_python, packages = prepare_office_python(config.dataset.workspacebench_python_packages)
+    office_python, packages = prepare_office_python(config.benchmark.workspacebench_python_packages)
     installation: dict[str, object] = {}
     capabilities: dict[str, object] = {}
     if agent.type == "dsh":
@@ -75,18 +75,22 @@ def preflight(config: AgentBenchConfig) -> AgentPreflightReport:
 
 
 def select_tasks(config: AgentBenchConfig, result_dir: Path) -> tuple[Task, ...]:
-    index = config.dataset.index_path
+    index = config.benchmark.index_path
     provenance = json.loads((index.parent / "manifest.json").read_text())
     for key, value in {
-        "dataset": "workspacebench",
+        "benchmark": "workspacebench",
         "evaluation_revision": REVISION,
         "task_revision": TASK_REVISION,
         "workspace_revision": FILES_REVISION,
     }.items():
         if provenance.get(key) != value:
-            raise ValueError(f"Incompatible Workspace-Bench dataset manifest: {key}")
+            raise ValueError(f"Incompatible Workspace-Bench manifest: {key}")
     tasks = load_tasks(
-        index, config.dataset.selection_path, config.experiment.task_num, workspacebench=True, dataset="workspacebench"
+        index,
+        config.benchmark.selection_path,
+        config.experiment.task_num,
+        workspacebench=True,
+        benchmark="workspacebench",
     )
     evidence = json.loads((result_dir / "evidence" / f"{config.agent.type}-runtime.json").read_text())
     planned = []

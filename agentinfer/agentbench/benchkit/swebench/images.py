@@ -24,7 +24,7 @@ from pathlib import Path
 
 from ...agents.contracts import AgentPreflightReport
 from ...agents.dsh.runtime import DSH_NODE_VERSION_RANGE, node_version_supported
-from ..dataset import Task
+from ..benchmark import Task
 from .container import remaining_timeout
 
 logger = logging.getLogger(__name__)

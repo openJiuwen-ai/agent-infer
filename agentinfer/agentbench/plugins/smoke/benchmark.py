@@ -3,8 +3,8 @@
 
 """Compatibility with locally supplied smoke indexes."""
 
-from agentinfer.agentbench.benchkit.plugin import DatasetPlugin
+from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin
 
 
-class Smoke(DatasetPlugin):
+class Smoke(BenchmarkPlugin):
     standard = False

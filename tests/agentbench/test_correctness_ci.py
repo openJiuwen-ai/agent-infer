@@ -209,14 +209,14 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
 
     cache = tmp_path / "repo-cache"
     config = tmp_path / "benchmark.yaml"
-    config.write_text(json.dumps({"dataset": {"cache_dir": cache.as_posix()}}), encoding="utf-8")
+    config.write_text(json.dumps({"benchmark": {"cache_dir": cache.as_posix()}}), encoding="utf-8")
     monkeypatch.setattr(benchmark, "os", SimpleNamespace(name="posix", geteuid=lambda: 0, getegid=lambda: 0))
     owners = {cache: (2002, 2002)}
     monkeypatch.setattr(benchmark, "_chown_tree", lambda path, uid, gid: owners.update({path: (uid, gid)}))
     original_git_config = {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
     def run_case():
-        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
+        with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_benchmark="swebench")):
             assert owners[cache] == (0, 0)
             owners[cache] = (2002, 2002)
             if fail:
@@ -228,7 +228,7 @@ def test_repo_cache_owner_is_restored_between_cases(tmp_path, monkeypatch, fail)
     else:
         run_case()
     assert owners[cache] == (0, 0)
-    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_dataset="swebench")):
+    with benchmark._repo_cache_owner(SimpleNamespace(bench_config=config, prepare_benchmark="swebench")):
         assert owners[cache] == (0, 0)
     assert original_git_config == {key: value for key, value in os.environ.items() if key.startswith("GIT_CONFIG_")}
 
@@ -249,7 +249,7 @@ def test_repo_cache_owner_does_not_chown_without_root(monkeypatch, platform, uid
 
 @pytest.fixture
 def repo_cache_warmup(tmp_path, monkeypatch):
-    from agentinfer.agentbench.benchkit import config, dataset, workspace
+    from agentinfer.agentbench.benchkit import benchmark as bench_tasks, config, workspace
     from tests.e2e.helpers import benchmark
 
     bench_config = tmp_path / "benchmark.yaml"
@@ -261,12 +261,12 @@ def repo_cache_warmup(tmp_path, monkeypatch):
     fetch = Mock()
     monkeypatch.setattr(benchmark, "prepare_runs_as_root", lambda _: True)
     monkeypatch.setattr(benchmark, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(config, "load_config", lambda _: SimpleNamespace(dataset=source))
-    monkeypatch.setattr(dataset, "load_tasks", lambda *_: tasks)
+    monkeypatch.setattr(config, "load_config", lambda _: SimpleNamespace(benchmark=source))
+    monkeypatch.setattr(bench_tasks, "load_tasks", lambda *_: tasks)
     monkeypatch.setattr(workspace, "ensure_repo_cache", fetch)
     options = SimpleNamespace(
         bench_config=bench_config,
-        prepare_dataset="swebench",
+        prepare_benchmark="swebench",
         task_num=2,
         task_timeout_seconds=60,
         scenario=SimpleNamespace(value="baseline"),

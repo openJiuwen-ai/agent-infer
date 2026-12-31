@@ -6,7 +6,7 @@
 import asyncio
 
 from agentinfer.agentbench.benchkit.environment import Environment
-from agentinfer.agentbench.benchkit.plugin import DatasetPlugin
+from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin
 
 
 class Harbor(Environment):
@@ -29,7 +29,7 @@ class Harbor(Environment):
         await run_terminalbench_tasks(context, proxy, results)
 
 
-class TerminalBench(DatasetPlugin):
+class TerminalBench(BenchmarkPlugin):
     standard = False
     supports_image_prepare = True
 

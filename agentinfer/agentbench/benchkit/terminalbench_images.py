@@ -17,8 +17,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+from .benchmark import Task, load_tasks
 from .common import atomic_write_json, utc_now
-from .dataset import Task, load_tasks
 
 
 def read_task_config(root: Path) -> dict:

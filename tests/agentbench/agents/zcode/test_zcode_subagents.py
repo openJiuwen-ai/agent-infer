@@ -16,7 +16,7 @@ import yaml
 
 from agentinfer.agentbench.agents.contracts import AgentRunRequest
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
-from agentinfer.agentbench.benchkit.dataset import Task
+from agentinfer.agentbench.benchkit.benchmark import Task
 from tests.agentbench.agents.zcode.test_zcode_integration import ZCodeMockServer
 from tests.agentbench.helpers.dsh_mock_server import _Handler, seed_tasks, write_chat_completion_stream
 from tests.helpers.marks import test_marks
@@ -154,13 +154,13 @@ def make_request(tmp_path, executable, base_url, *, timeout=60):
 
 @pytest.mark.parametrize("finish_early", [False, True])
 def test_parallel_batches_and_limits(tmp_path, zcode_executable, finish_early):
-    dataset = seed_tasks(tmp_path, 1)
+    benchmark = seed_tasks(tmp_path, 1)
     with MultiExplorer(finish_early=finish_early) as server:
         config_path = tmp_path / "config.yaml"
         config_path.write_text(
             yaml.safe_dump(
                 {
-                    "dataset": dataset,
+                    "benchmark": benchmark,
                     "agent": {"type": "zcode", "profile": "plan-subagent", "executable": zcode_executable},
                     "backend": {"base_url": server.base_url, "model": "dsh-test", "endpoint": "/v1/chat/completions"},
                 }

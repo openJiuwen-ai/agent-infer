@@ -12,19 +12,19 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from ..benchmark import PreparedBenchmark
 from ..common import atomic_write_json
-from ..dataset import PreparedDataset
 from . import FILES_REVISION, LANGUAGES, REVISION, TASK_REVISION, UPSTREAM
 
 
-def prepare(output: Path) -> PreparedDataset:
+def prepare(output: Path) -> PreparedBenchmark:
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(output / ".prepare.lock"), timeout=0):
         return _prepare(output)
 
 
-def _prepare(output: Path) -> PreparedDataset:
+def _prepare(output: Path) -> PreparedBenchmark:
     manifest = output / "manifest.json"
     index = output / "instances.jsonl"
     selection = output / "task-lists" / "all.txt"
@@ -35,13 +35,13 @@ def _prepare(output: Path) -> PreparedDataset:
         # Older exports could keep their pinned checkout outside the data directory.
         if not checkout.exists() and index.is_file() and selection.is_file():
             source = json.loads(manifest.read_text(encoding="utf-8"))
-            if source.get("dataset") == "workspacebench" and all(source.get(k) == v for k, v in versions.items()):
+            if source.get("benchmark") == "workspacebench" and all(source.get(k) == v for k, v in versions.items()):
                 rows_count = int(source["rows"])
                 with tempfile.TemporaryDirectory(dir=output) as temp_dir:
                     staging = Path(temp_dir) / "upstream"
                     _prepare_upstream(staging)
                     staging.rename(checkout)
-                return PreparedDataset(index, selection, manifest, rows_count)
+                return PreparedBenchmark(index, selection, manifest, rows_count)
         raise FileExistsError(f"Choose an empty Workspace-Bench destination: {output}")
     reserved = {".prepare.lock"}
     if not marker.exists() and (checkout / ".git").exists():
@@ -76,7 +76,7 @@ def _prepare(output: Path) -> PreparedDataset:
     atomic_write_json(
         manifest,
         {
-            "dataset": "workspacebench",
+            "benchmark": "workspacebench",
             "split": "full",
             "rows": len(rows),
             "languages": LANGUAGES,
@@ -84,7 +84,7 @@ def _prepare(output: Path) -> PreparedDataset:
         },
     )
     marker.unlink()
-    return PreparedDataset(index, selection, manifest, len(rows))
+    return PreparedBenchmark(index, selection, manifest, len(rows))
 
 
 def _prepare_upstream(checkout: Path) -> Path:

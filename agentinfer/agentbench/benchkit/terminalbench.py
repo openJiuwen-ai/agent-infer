@@ -26,9 +26,9 @@ from agentinfer.scheduling.headers import CLAUDE_SESSION_HEADER, DSH_SESSION_HEA
 
 from ..agents.contracts import AgentPreflightReport, AgentRunOutcome, AgentRunResult, TerminationReason
 from ..agents.dsh.runtime import DSH_NODE_VERSION_RANGE, DSH_VERSION, node_version_supported
+from .benchmark import PreparedBenchmark, Task, load_tasks
 from .common import atomic_write_json
 from .config import AgentBenchConfig
-from .dataset import PreparedDataset, Task, load_tasks
 
 if TYPE_CHECKING:
     from .runner import RunContext
@@ -57,7 +57,7 @@ def prepare_terminalbench(
     harbor_executable: str | None = None,
     with_images: bool = False,
     task_nums: int | None = None,
-) -> PreparedDataset:
+) -> PreparedBenchmark:
     """Export task files or extend image preparation for an existing export."""
 
     from fcntl import LOCK_EX, LOCK_NB, flock
@@ -79,7 +79,7 @@ def prepare_terminalbench(
 
 def _prepare_terminalbench(
     output_dir: Path, harbor_executable: str, with_images: bool, task_nums: int | None
-) -> PreparedDataset:
+) -> PreparedBenchmark:
     from .terminalbench_images import prepare_images, read_task_config
 
     manifest = output_dir / "manifest.json"
@@ -89,7 +89,7 @@ def _prepare_terminalbench(
     )
     if not resuming and any(output_dir.iterdir()):
         if with_images:
-            prepared = _reuse_prepared_dataset(output_dir)
+            prepared = _reuse_prepared_benchmark(output_dir)
             prepare_images(output_dir, task_nums, harbor_executable=harbor_executable)
             return prepared
         raise FileExistsError(f"Output path already exists and is not empty: {output_dir}. Use a new --output-dir.")
@@ -142,7 +142,7 @@ def _prepare_terminalbench(
     atomic_write_json(
         manifest,
         {
-            "dataset": "terminalbench",
+            "benchmark": "terminalbench",
             "source": DATASET_REF,
             "rows": len(rows),
             "selection_status": "all",
@@ -155,10 +155,10 @@ def _prepare_terminalbench(
     pending.unlink()
     if with_images:
         prepare_images(output_dir, task_nums, harbor_executable=harbor_executable)
-    return PreparedDataset(index, selection, manifest, len(rows))
+    return PreparedBenchmark(index, selection, manifest, len(rows))
 
 
-def _reuse_prepared_dataset(output_dir: Path) -> PreparedDataset:
+def _reuse_prepared_benchmark(output_dir: Path) -> PreparedBenchmark:
     """Validate an existing export before preparing its images."""
 
     manifest = output_dir / "manifest.json"
@@ -172,7 +172,7 @@ def _reuse_prepared_dataset(output_dir: Path) -> PreparedDataset:
     metadata = json.loads(manifest.read_text(encoding="utf-8"))
     if (
         not isinstance(metadata, dict)
-        or metadata.get("dataset") != "terminalbench"
+        or metadata.get("benchmark") != "terminalbench"
         or metadata.get("source") != DATASET_REF
     ):
         raise ValueError(f"Expected prepared {DATASET_REF} data at {output_dir}")
@@ -188,7 +188,7 @@ def _reuse_prepared_dataset(output_dir: Path) -> PreparedDataset:
         )
     ):
         raise ValueError(f"Incomplete Terminal-Bench task export at {output_dir}")
-    return PreparedDataset(index, selection, manifest, len(tasks))
+    return PreparedBenchmark(index, selection, manifest, len(tasks))
 
 
 async def _copy_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -657,7 +657,8 @@ def write_terminalbench_correctness(context: "RunContext") -> None:
     atomic_write_json(
         context.output_dir / "correctness.json",
         {
-            "dataset": DATASET_REF,
+            "benchmark": "terminalbench",
+            "source": DATASET_REF,
             "scope": "selected_tasks",
             "task_ids": [task.instance_id for task in context.tasks],
             "planned_trials": len(trials),

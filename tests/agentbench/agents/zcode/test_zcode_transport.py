@@ -52,7 +52,7 @@ def test_prompt_file_and_heartbeat_with_real_cli(tmp_path, monkeypatch):
     import time
 
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
     from tests.agentbench.helpers.dsh_mock_server import _Handler
 
     executable = os.environ.get("ZCODE_TEST_EXECUTABLE")
@@ -102,7 +102,7 @@ def test_prompt_file_and_heartbeat_with_real_cli(tmp_path, monkeypatch):
 @pytest.mark.parametrize("mode", ["completed", "no_changes", "timeout", "cancelled", "collector_error"])
 def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
 
     seed_tasks(tmp_path, 1)
     error = {"name": "TypeError", "cause": {"code": "UND_ERR_BODY_TIMEOUT"}}
@@ -181,7 +181,7 @@ def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
 
 def test_file_delivery_uses_exact_prompt_without_git(tmp_path, monkeypatch):
     from agentinfer.agentbench.agents.contracts import AgentRunRequest
-    from agentinfer.agentbench.benchkit.dataset import Task
+    from agentinfer.agentbench.benchkit.benchmark import Task
 
     executable = tmp_path / "file-cli"
     executable.write_text(

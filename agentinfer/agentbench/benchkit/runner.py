@@ -28,17 +28,17 @@ from .artifacts import (
     build_task_result,
     load_task_results,
 )
+from .benchmark import Task, load_tasks
 from .collectors.correctness import load_correctness_artifact
 from .collectors.environment import collect_environment
 from .collectors.source_control import collect_source_control
 from .collectors.vllm import capture_vllm_metrics
 from .common import atomic_write_json, utc_now, write_text
 from .config import AgentBenchConfig
-from .dataset import Task, load_tasks
 from .environment import Environment, TaskContext, plan_task, run_standard_task
 from .metrics.request import derive_session_topology
 from .metrics.schema import EvidenceCapture
-from .plugin import DatasetPlugin, load_plugin
+from .plugin import BenchmarkPlugin, load_plugin
 from .session_analysis import write_analysis_artifacts
 from .workspace import WorkspaceProcessOwner, ensure_repo_cache, prepare_workspace
 
@@ -55,8 +55,8 @@ class RunContext:
     with_correctness: bool = False
 
     @cached_property
-    def plugin(self) -> DatasetPlugin:
-        return load_plugin(self.config.dataset.name, agent=self.config.agent)
+    def plugin(self) -> BenchmarkPlugin:
+        return load_plugin(self.config.benchmark.name, agent=self.config.agent)
 
     @cached_property
     def environment(self) -> Environment:
@@ -67,12 +67,14 @@ class RunContext:
         return tuple(plan_task(self.plugin, task, self.config) for task in self.tasks)
 
 
-def _provenance(plugin: DatasetPlugin, index: Path) -> dict:
+def _provenance(plugin: BenchmarkPlugin, index: Path) -> dict:
     path = index.parent / "manifest.json"
     data = json.loads(path.read_text(encoding="utf-8")) if plugin.standard or path.is_file() else {}
+    if "dataset" in data:
+        raise ValueError(f"Obsolete prepared manifest at {path}. Run prepare in a fresh directory.")
     if plugin.standard:
-        if data.get("dataset") != plugin.manifest.id or not data.get("revision"):
-            raise ValueError("Missing or mismatched dataset provenance")
+        if data.get("benchmark") != plugin.manifest.id or not data.get("revision"):
+            raise ValueError("Missing or mismatched benchmark provenance")
         if plugin.manifest.revision and data["revision"] != plugin.manifest.revision:
             raise ValueError("Prepared revision does not match the plugin")
     revisions = {
@@ -97,7 +99,7 @@ async def run_benchmark(
     inline = plugin.manifest.evaluation.mode == "inline"
     if with_correctness and not inline:
         raise ValueError("Only inline verification runs inside run_benchmark")
-    provenance = _provenance(plugin, config.dataset.index_path)
+    provenance = _provenance(plugin, config.benchmark.index_path)
     output_dir.mkdir(parents=True, exist_ok=False)
     run_id = output_dir.name
     manifest_config = config.model_dump(mode="json")
@@ -363,7 +365,7 @@ async def _run_tasks(
     if environment.delegated:
         await environment.run_batch(context, api_base_url, results)
         return
-    cache = config.dataset.cache_dir.resolve()
+    cache = config.benchmark.cache_dir.resolve()
     resource_started = time.monotonic()
     await environment.prepare_resources(context.plans, cache, owner, ensure_repo_cache)
     if context.plugin.standard:
@@ -576,7 +578,7 @@ async def check_preflight(
     if upstream_api_key is None:
         upstream_api_key = _resolve_backend_api_key(config.backend.api_key_env)
     if environment is None:
-        environment = load_plugin(config.dataset.name, agent=config.agent).environment(config)
+        environment = load_plugin(config.benchmark.name, agent=config.agent).environment(config)
     report = await environment.preflight(config, check_agent_preflight)
     url = f"{config.backend.base_url.rstrip('/')}/v1/models"
     headers = {"authorization": f"Bearer {upstream_api_key}"} if upstream_api_key is not None else None

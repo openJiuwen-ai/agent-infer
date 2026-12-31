@@ -1,9 +1,9 @@
 ---
-name: agentbench-add-dataset
-description: Assess, implement or validate a task dataset for AgentInfer AgentBench run mode using a standalone plugin, existing agents and official evaluation. Use for adding a benchmark, mapping fields, adapting a runner or verifying dataset onboarding under RFC 172.
+name: agentbench-add-benchmark
+description: Assess, implement or validate a task benchmark for AgentInfer AgentBench run mode using a standalone plugin, existing agents and official evaluation. Use for adding a benchmark, mapping fields, adapting a runner or verifying benchmark onboarding under RFC 172.
 ---
 
-# Add an AgentBench dataset
+# Add a benchmark to AgentBench
 
 Work from the AgentInfer checkout with the package installed. For an assessment, trace a single official case
 and report gaps before writing anything. For implementation, keep all contributions in `plugins/<id>/`.
@@ -13,7 +13,7 @@ Use [the contract](references/contract.md) and [the existing adapters](examples/
    expected output, official score and denominator. Record hidden test data and credentials separately.
 2. Choose an existing runtime, profile and endpoint with evidence of compatibility. Distinguish local Git,
    a file workspace, a DSH instance container and a delegated trial. Record any unsupported combination.
-3. Pick the smallest sufficient change. A local JSONL mapping needs a manifest. Override differing dataset methods
+3. Pick the smallest sufficient change. A local JSONL mapping needs a manifest. Override differing benchmark methods
    for custom formats. Add local hooks for a new environment, official callback or scorer.
 4. Use the scripts below. Replace the greeting fixture, mapping, configuration, revision, README and assertions
    with the pinned upstream case. Keep generated data, secrets and results outside the plugin.
@@ -24,7 +24,7 @@ Use [the contract](references/contract.md) and [the existing adapters](examples/
 ## Example workflow
 
 ```bash
-skill=skills/agentbench-add-dataset
+skill=skills/agentbench-add-benchmark
 id=office_notes
 python "$skill/scripts/scaffold.py" "$id" --root plugins --agent dsh
 export AGENTBENCH_PLUGIN_ROOT="$PWD/plugins"
@@ -45,4 +45,4 @@ and run `agentinfer-bench evaluate --result-path "$run" --config "$evaluation_co
 For `none`, report performance and delivery only. Never invent a score from process success or artifact presence.
 
 If a required capability is missing, document the missing contract. Keep unrelated CLI, scheduler, agent
-registry and Replay changes out of the dataset contribution.
+registry and Replay changes out of the benchmark contribution.

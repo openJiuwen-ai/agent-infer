@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 
-from ...benchkit.dataset import IMPLEMENTATION_CONSTRAINTS, Task, task_context
+from ...benchkit.benchmark import IMPLEMENTATION_CONSTRAINTS, Task, task_context
 
 EXPLORE_TOOL_ROUNDS = 8
 

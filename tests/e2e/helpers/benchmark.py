@@ -62,13 +62,13 @@ def run_benchmark(
 @contextmanager
 def _repo_cache_owner(config: E2EConfig):
     """Return the cache to root after each case, including failed benchmarks."""
-    if os.name == "nt" or os.geteuid() != 0 or config.prepare_dataset == "terminalbench":
+    if os.name == "nt" or os.geteuid() != 0 or config.prepare_benchmark == "terminalbench":
         yield
         return
 
     from agentinfer.agentbench.benchkit.config import load_config
 
-    cache = load_config(config.bench_config).dataset.cache_dir
+    cache = load_config(config.bench_config).benchmark.cache_dir
     uid, gid = os.geteuid(), os.getegid()
     try:
         # Also recover a cache left to the benchmark user by an interrupted run.
@@ -172,17 +172,17 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
     """Prepare dataset inputs when missing, using the case-configured prepare dataset."""
 
     output_dir = config.dataset_output_dir.resolve()
-    if dataset_is_ready(output_dir, config.prepare_dataset):
+    if dataset_is_ready(output_dir, config.prepare_benchmark):
         return output_dir
     if (
-        config.prepare_dataset not in {"terminalbench", "swebench"}
+        config.prepare_benchmark not in {"terminalbench", "swebench"}
         and output_dir.exists()
         and any(output_dir.iterdir())
     ):
         raise RuntimeError(
             f"dataset directory exists but is incomplete: {output_dir}; "
             "remove it or run prepare manually:\n"
-            f"  vllm bench serve --agentinfer prepare {config.prepare_dataset} "
+            f"  vllm bench serve --agentinfer prepare {config.prepare_benchmark} "
             f"--output-dir {output_dir}"
         )
     directory_owner = (
@@ -206,20 +206,20 @@ def ensure_dataset_prepared(config: E2EConfig) -> Path:
     )
     if completed.returncode != 0:
         message = completed.stderr.strip() or completed.stdout.strip() or "dataset prepare failed"
-        raise RuntimeError(f"prepare {config.prepare_dataset} exited with code {completed.returncode}: {message}")
-    if not dataset_is_ready(output_dir, config.prepare_dataset):
-        raise RuntimeError(f"prepare {config.prepare_dataset} did not create expected files under {output_dir}")
+        raise RuntimeError(f"prepare {config.prepare_benchmark} exited with code {completed.returncode}: {message}")
+    if not dataset_is_ready(output_dir, config.prepare_benchmark):
+        raise RuntimeError(f"prepare {config.prepare_benchmark} did not create expected files under {output_dir}")
     return output_dir
 
 
 def ensure_repo_cache_prepared(config: E2EConfig) -> Path | None:
     """Warm the shared SWE-bench repo cache as root before a sudo-wrapped benchmark run."""
 
-    if config.prepare_dataset == "terminalbench" or not prepare_runs_as_root(config):
+    if config.prepare_benchmark == "terminalbench" or not prepare_runs_as_root(config):
         return None
 
+    from agentinfer.agentbench.benchkit.benchmark import load_tasks
     from agentinfer.agentbench.benchkit.config import load_config
-    from agentinfer.agentbench.benchkit.dataset import load_tasks
     from agentinfer.agentbench.benchkit.workspace import WorkspaceProcessOwner, ensure_repo_cache
 
     if not config.bench_config.exists():
@@ -227,11 +227,11 @@ def ensure_repo_cache_prepared(config: E2EConfig) -> Path | None:
 
     bench = load_config(config.bench_config)
     tasks = load_tasks(
-        bench.dataset.index_path,
-        bench.dataset.selection_path,
+        bench.benchmark.index_path,
+        bench.benchmark.selection_path,
         config.task_num,
     )
-    cache_dir = bench.dataset.cache_dir
+    cache_dir = bench.benchmark.cache_dir
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     prefix = f"[benchmark:{config.scenario.value}] "

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Discover trusted dataset declarations without importing their Python code."""
+"""Discover trusted benchmark declarations without importing their Python code."""
 
 from __future__ import annotations
 
@@ -110,9 +110,9 @@ def discover() -> dict[str, Path]:
         for path in sorted(root.glob("*/plugin.yaml")):
             name = path.parent.name
             if name == "swebench" or not re.fullmatch(ID_PATTERN, name):
-                raise ValueError(f"Invalid or reserved dataset ID: {name}")
+                raise ValueError(f"Invalid or reserved benchmark ID: {name}")
             if name in paths:
-                raise ValueError(f"Duplicate dataset ID {name}: {paths[name]} and {path}")
+                raise ValueError(f"Duplicate benchmark ID {name}: {paths[name]} and {path}")
             if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
                 raise ValueError(f"Expected local plugin declaration: {path}")
             paths[name] = path
@@ -122,7 +122,7 @@ def discover() -> dict[str, Path]:
 def declaration(name: str) -> tuple[PluginManifest, Path]:
     path = discover().get(name)
     if path is None:
-        raise ValueError(f"unsupported benchmark dataset: {name}")
+        raise ValueError(f"unsupported benchmark: {name}")
     try:
         manifest = PluginManifest.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except (yaml.YAMLError, ValueError) as exc:
