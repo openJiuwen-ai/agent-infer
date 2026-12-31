@@ -25,6 +25,7 @@ class ZCodeRuntime:
     agent_type = "zcode"
     required_endpoint = "/v1/chat/completions"
     supports_api_key_env = False
+    supports_plugins = False
     usage_observer_class = _OpenAISSEUsageObserver
 
     def get_profile(self, name: str) -> ZCodeProfile:

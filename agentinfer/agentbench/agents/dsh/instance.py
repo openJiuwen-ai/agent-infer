@@ -11,11 +11,14 @@ to the benchmark request proxy through an OpenAI-compatible provider route.
 
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
 
+from ..contracts import AgentPluginSpec
 from .bridge import AGENTBENCH_BRIDGE
+from .plugins import PLUGINS_DIR_NAME, ProvisionedPlugin, build_plugins_patch, provision_plugins
 
 HOME_DIR_NAME = "dsh-home"
 SETTINGS_FILENAME = "settings.yaml"
@@ -95,6 +98,7 @@ class DshInstance:
         enforce_plan_mode: bool = False,
         context_window: int = DEFAULT_CONTEXT_WINDOW,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        plugins: Sequence[AgentPluginSpec] = (),
     ) -> None:
         self.artifact_dir = artifact_dir
         self.api_base_url = api_base_url.rstrip("/")
@@ -103,12 +107,17 @@ class DshInstance:
         self.policy_patch = policy_patch
         self.permission_mode = permission_mode
         self.enforce_plan_mode = enforce_plan_mode
+        self.plugins = tuple(plugins)
         self.home_dir = artifact_dir / HOME_DIR_NAME
+        self.plugins_dir = self.home_dir / PLUGINS_DIR_NAME
+        self.provisioned_plugins: tuple[ProvisionedPlugin, ...] = ()
         # 0.2.1-rc.2 imports legacy settings.yaml asynchronously after boot.
         # The native home layer must already contain the provider at startup.
         self.provider_patch_path = self.home_dir / "cordis.patch.yml"
         self.policy_patch_path = self.home_dir / POLICY_PATCH_FILENAME
         self.bridge_path = self.home_dir / BRIDGE_FILENAME
+        self.required_plugins_path = self.home_dir / "agentbench-required-plugins.json"
+        self.plugin_load_status_path = artifact_dir / "dsh-plugin-load.json"
         self.artifact_settings_path = artifact_dir / SETTINGS_FILENAME
         self.snapshot_path = artifact_dir / "dsh-settings-snapshot.json"
         self.settings = build_dsh_settings(api_base_url, model, context_window=context_window, max_tokens=max_tokens)
@@ -118,6 +127,7 @@ class DshInstance:
 
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self.home_dir.mkdir(parents=True, exist_ok=True)
+        self.provisioned_plugins = provision_plugins(self.home_dir, self.plugins)
         serialized = yaml.safe_dump(self.settings, allow_unicode=True, sort_keys=False)
         self.provider_patch_path.write_text(
             yaml.safe_dump(
@@ -133,6 +143,12 @@ class DshInstance:
         # headless profile dir, which this task-local home is not. Forward
         # slashes keep the YAML scalar free of backslash escapes on Windows.
         bridge_name = str(self.bridge_path).replace("\\", "/")
+        plugin_guard_config = ""
+        if self.provisioned_plugins:
+            plugin_guard_config = (
+                f"        requiredPluginsPath: {json.dumps(str(self.required_plugins_path))}\n"
+                f"        pluginStatusPath: {json.dumps(str(self.plugin_load_status_path))}\n"
+            )
         bridge_patch = (
             "\n- insert:\n"
             "    - id: agentbench-bridge\n"
@@ -141,8 +157,13 @@ class DshInstance:
             f"        enforcePlanMode: {str(self.enforce_plan_mode).lower()}\n"
             f"        apiBaseURL: {json.dumps(self.api_base_url)}\n"
             f"        lineagePath: {json.dumps(str(self.artifact_dir / 'dsh-lineage.json'))}\n"
+            f"{plugin_guard_config}"
         )
-        self.policy_patch_path.write_text(_TITLE_PATCH + self.policy_patch + bridge_patch, encoding="utf-8")
+        plugins_patch = build_plugins_patch(self.provisioned_plugins)
+        self.policy_patch_path.write_text(
+            _TITLE_PATCH + self.policy_patch + bridge_patch + plugins_patch,
+            encoding="utf-8",
+        )
         self.artifact_settings_path.write_text(serialized, encoding="utf-8")
         environment = self.environment()
         snapshot = {
@@ -155,7 +176,8 @@ class DshInstance:
                     _ROOT_SESSION_ENV,
                 )
             },
-            "policy_patch": self.policy_patch + bridge_patch,
+            "policy_patch": self.policy_patch + bridge_patch + plugins_patch,
+            "plugins": [item.to_evidence() for item in self.provisioned_plugins],
         }
         self.snapshot_path.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
 

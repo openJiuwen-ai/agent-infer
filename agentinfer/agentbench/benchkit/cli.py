@@ -17,7 +17,7 @@ from types import UnionType
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, load_config, merge_config
+from .config import AgentBenchConfig, AgentPluginConfig, load_config, merge_config, resolve_plugin_config_paths
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
@@ -200,10 +200,25 @@ def _schema_override_payload(
     return payload
 
 
+def _run_override_payload(args: argparse.Namespace) -> dict[str, dict[str, object]]:
+    """Return explicit run CLI overrides, including cwd-resolved ``--agent-plugin`` specs."""
+
+    payload = _schema_override_payload(args, _OVERRIDES)
+    cli_plugins = getattr(args, "agent_plugins", None)
+    if cli_plugins is not None:
+        cwd = Path.cwd()
+        payload.setdefault("agent", {})["plugins"] = [
+            resolve_plugin_config_paths(AgentPluginConfig.model_validate(item), cwd).model_dump(mode="python")
+            for item in cli_plugins
+        ]
+    return payload
+
+
 def _apply_cli_overrides(args: argparse.Namespace, config: AgentBenchConfig) -> AgentBenchConfig:
     """Apply the same explicit overrides to an already loaded configuration."""
 
-    return typing.cast(AgentBenchConfig, _apply_schema_overrides(args, config, AgentBenchConfig, _OVERRIDES))
+    payload = merge_config(config.model_dump(mode="python"), _run_override_payload(args))
+    return AgentBenchConfig.model_validate(payload)
 
 
 def _apply_replay_cli_overrides(
@@ -265,6 +280,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--config", type=Path, default=None)
     run.add_argument("--with-correctness", action="store_true", help="Run the dataset's official correctness checks")
     run.add_argument("--evaluation-config", type=Path, help="SWE-bench evaluation YAML; requires --with-correctness")
+    run.add_argument(
+        "--agent-plugin",
+        dest="agent_plugins",
+        action="append",
+        default=None,
+        metavar="SPEC",
+        help="DSH plugin path, package name, or install spec (repeatable; overrides YAML agent.plugins)",
+    )
     _register_run_args(run)
 
     replay = commands.add_parser(
@@ -325,6 +348,9 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
             args,
             _REPLAY_OVERRIDES if args.command == "replay" else _OVERRIDES,
         )
+        if args.command == "run" and getattr(args, "agent_plugins", None) is not None:
+            overrides = typing.cast(dict[str, object], metadata["overrides"])
+            overrides["agent_plugins"] = list(args.agent_plugins)
         if args.command == "replay":
             _replay(args, metadata)
         else:
@@ -382,7 +408,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = load_config(args.config, overrides=_schema_override_payload(args, _OVERRIDES))
+    config = load_config(args.config, overrides=_run_override_payload(args))
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
         parser.error("--evaluation-config is only supported for SWE-bench")

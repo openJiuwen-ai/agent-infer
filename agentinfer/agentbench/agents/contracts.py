@@ -8,7 +8,7 @@ The runner and runtime boundary starts with ``AgentRunRequest`` and returns
 by later modules rather than this contract layer.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
@@ -58,6 +58,17 @@ class AgentPreflightReport:
 
 
 @dataclass(frozen=True)
+class AgentPluginSpec:
+    """Describe one plugin provisioned into a task-local agent instance."""
+
+    id: str
+    path: Path | None = None
+    package: str | None = None
+    install: str | None = None
+    config: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class AgentRunRequest:
     """Describe one task execution request passed to an agent runtime."""
 
@@ -80,6 +91,7 @@ class AgentRunRequest:
     cleanup_timeout_seconds: float = 10.0
     max_subagents: int = 1
     max_concurrent_subagents: int = 1
+    plugins: tuple[AgentPluginSpec, ...] = ()
 
 
 @dataclass
