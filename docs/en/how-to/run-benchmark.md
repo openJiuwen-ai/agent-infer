@@ -333,6 +333,17 @@ vllm bench serve --agentinfer compare \
   --candidate results/agentinfer/run1 results/agentinfer/run2
 ```
 
+Reinstalling upstream vLLM can overwrite the `vllm` script. In that case use the standalone
+[`agentinfer-bench`](../reference/benchmark-cli.md) entry point, which runs the same BenchKit subcommands: replace
+the `vllm bench serve --agentinfer` prefix with `agentinfer-bench`.
+
+```bash
+# Supplemental entry point, equivalent to the default command above:
+agentinfer-bench compare \
+  --baseline results/vllm/run1 results/vllm/run2 \
+  --candidate results/agentinfer/run1 results/agentinfer/run2
+```
+
 Export run summaries to CSV:
 
 ```bash

@@ -60,22 +60,23 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
     prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
     await asyncio.to_thread((request.artifact_dir / "prompt.txt").write_text, prompt, encoding="utf-8")
-    instance = JiuwenInstance(
-        executable=request.executable,
-        artifact_dir=request.artifact_dir,
-        workspace=request.workspace,
-        session_id=request.session_id,
-        api_base_url=request.api_base_url,
-        model=request.model,
-        completion_timeout_seconds=request.timeout_seconds,
-        profile_name=profile.name,
-        max_subagents=request.max_subagents,
-        max_concurrent_subagents=request.max_concurrent_subagents,
-        sandbox_python=request.sandbox_python,
-    )
+    instance: JiuwenInstance | None = None
     process: asyncio.subprocess.Process | None = None
     cancellation: asyncio.CancelledError | None = None
     try:
+        instance = JiuwenInstance(
+            executable=request.executable,
+            artifact_dir=request.artifact_dir,
+            workspace=request.workspace,
+            session_id=request.session_id,
+            api_base_url=request.api_base_url,
+            model=request.model,
+            completion_timeout_seconds=request.timeout_seconds,
+            profile_name=profile.name,
+            max_subagents=request.max_subagents,
+            max_concurrent_subagents=request.max_concurrent_subagents,
+            sandbox_python=request.sandbox_python,
+        )
         await asyncio.wait_for(instance.start(), _remaining(deadline))
         command = build_chat_command(
             request.executable,
@@ -124,7 +125,8 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
         cancellation = exc
         if process is not None:
             await asyncio.shield(_kill_cli_process_group(process))
-        await asyncio.shield(instance.interrupt())
+        if instance is not None:
+            await asyncio.shield(instance.interrupt())
     except (FileNotFoundError, PermissionError):
         result.termination_reason = TerminationReason.AGENT_STARTUP_FAILED
     except Exception:
@@ -133,10 +135,13 @@ async def run_jiuwenswarm(request: AgentRunRequest) -> AgentRunResult:
             traceback.format_exc(),
             encoding="utf-8",
         )
-        result.termination_reason = TerminationReason.HARNESS_ERROR
+        result.termination_reason = (
+            TerminationReason.AGENT_STARTUP_FAILED if instance is None else TerminationReason.HARNESS_ERROR
+        )
     finally:
         try:
-            await asyncio.shield(instance.stop())
+            if instance is not None:
+                await asyncio.shield(instance.stop())
         except Exception:
             logger.warning("JiuwenSwarm cleanup failed for %s", request.session_id, exc_info=True)
             if result.outcome is AgentRunOutcome.COMPLETED:
