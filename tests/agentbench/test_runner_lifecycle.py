@@ -362,6 +362,7 @@ def test_jiuwenswarm_preflight_does_not_require_tmux(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("agentinfer.agentbench.agents.jiuwenswarm.runtime.sys", SimpleNamespace(platform="linux"))
     config = AgentBenchConfig.model_validate(
         {
             **_run_config(tmp_path).model_dump(mode="python"),

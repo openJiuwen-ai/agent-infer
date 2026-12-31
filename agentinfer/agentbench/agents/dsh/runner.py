@@ -7,16 +7,19 @@ import asyncio
 import json
 import os
 import signal
+import tempfile
 import time
 import traceback
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
 
-from ...benchkit.workspace import WorkspaceProcessOwner, export_patch
+from ...benchkit.patch import export_task_patch, prepare_baseline
+from ...benchkit.workspace import WorkspaceProcessOwner
 from ..contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
-from .instance import DshInstance
+from .instance import DshInstance, dsh_command
 from .profiles import get_profile
 from .transcript import (
     DshStuckDetector,
@@ -39,6 +42,13 @@ class _ProfileInitializationError(Exception):
 async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     """Execute one task through one isolated headless DSH process."""
 
+    request = replace(request, workspace=request.workspace.resolve(), artifact_dir=request.artifact_dir.resolve())
+    request.artifact_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=request.artifact_dir, prefix="dsh-baseline-") as directory:
+        return await _run_dsh(request, Path(directory))
+
+
+async def _run_dsh(request: AgentRunRequest, baseline: Path) -> AgentRunResult:
     profile = get_profile(request.profile_name)
     started_clock = time.monotonic()
     deadline = started_clock + request.timeout_seconds
@@ -49,7 +59,6 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
         profile_name=profile.name,
         started_at=datetime.now(timezone.utc).isoformat(),
     )
-    request.artifact_dir.mkdir(parents=True, exist_ok=True)
     instance = DshInstance(
         artifact_dir=request.artifact_dir,
         api_base_url=request.api_base_url,
@@ -64,9 +73,18 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     status = {"phase": "initialization", "collection": "not_started", "patch": "not_started"}
     cancellation = None
     return_code = None
+    captured = False
     try:
+        setup = WorkspaceProcessOwner(deadline)
+        try:
+            await asyncio.to_thread(prepare_baseline, request.workspace, baseline, setup)
+            captured = True
+        finally:
+            setup.terminate_all()
         prompt = profile.build_prompt(request.task)
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+        instance.home_dir.mkdir(parents=True, exist_ok=True)
+        (request.artifact_dir / "dsh-lineage.json").touch()
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
         status["phase"] = "configuration"
@@ -156,12 +174,14 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
             await asyncio.wait_for(asyncio.sleep(flush_seconds), _remaining(cleanup_deadline))
         # The owner bounds and reaps the actual Git subprocesses, rather than
         # timing out only the Python future that waits for them.
-        patch = await asyncio.to_thread(export_patch, request.workspace, owner)
+        patch = (
+            await asyncio.to_thread(export_task_patch, request.workspace, baseline, None, owner) if captured else b""
+        )
         if patch:
-            (request.artifact_dir / "model.patch").write_text(patch, encoding="utf-8")
+            (request.artifact_dir / "model.patch").write_bytes(patch)
             result.has_patch = True
-            result.patch_bytes = len(patch.encode("utf-8"))
-        status["patch"] = "exported" if patch else "no_changes"
+            result.patch_bytes = len(patch)
+        status["patch"] = "exported" if patch else ("no_changes" if captured else "no_baseline")
     except Exception as exc:
         status["patch"] = f"failed: {type(exc).__name__}: {exc}"
         if result.outcome is AgentRunOutcome.COMPLETED:
@@ -231,8 +251,10 @@ async def _execute(
     prompt: str | None = None,
 ) -> int:
     _remaining(deadline)
+    lineage = request.artifact_dir / "dsh-lineage.json"
+    launch = [*dsh_command(Path(command[0]), request.workspace, instance.home_dir, writable=(lineage,)), *command[1:]]
     process = await asyncio.create_subprocess_exec(
-        *command,
+        *launch,
         cwd=request.workspace,
         env=instance.environment(),
         stdin=asyncio.subprocess.PIPE if prompt is not None else asyncio.subprocess.DEVNULL,
@@ -251,7 +273,7 @@ async def _execute(
     try:
         with (request.artifact_dir / "dsh-processes.jsonl").open("a") as handle:
             handle.write(
-                json.dumps({"pid": process.pid, "pgid": process.pid if os.name != "nt" else None, "command": command})
+                json.dumps({"pid": process.pid, "pgid": process.pid if os.name != "nt" else None, "command": launch})
                 + "\n"
             )
         await asyncio.wait_for(group, _remaining(deadline))

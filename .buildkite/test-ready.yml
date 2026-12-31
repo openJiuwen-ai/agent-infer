@@ -55,6 +55,10 @@ steps:
           - "!.buildkite/test-cpu.yml"
           - "!.buildkite/test-nightly.yml"
           - tests/*
+          - tests/agentbench/agents/claude/
+          - tests/agentbench/agents/dsh/
+          - tests/agentbench/agents/zcode/
+          - tests/agentbench/helpers/
           - tests/helpers/
           - tests/e2e/*
           - tests/e2e/helpers/
@@ -91,6 +95,19 @@ steps:
               fi
             done
           - bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+          - >-
+            sudo -H -u test-user env ZCODE_TEST_EXECUTABLE=/usr/local/bin/zcode-launcher
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache-zcode
+            tests/agentbench/agents/zcode/test_zcode_integration.py::test_serial_tasks_isolate_workspaces_and_patches
+          # The real CLI tests require user namespaces supplied by this service.
+          - |
+            sudo -H -u test-user env CLAUDE_TEST_EXECUTABLE=/usr/local/bin/claude DSH_TEST_EXECUTABLE=/usr/local/bin/dsh bash -eu <<'PYTEST'
+            python3 -m pytest -q -m "cpu and ready" -o cache_dir=/tmp/pytest-cache-workspace \
+              tests/agentbench/test_task_sandbox.py::test_export_uses_the_initial_tree_and_ignores_task_git_hooks \
+              tests/agentbench/agents/claude/test_workspace_isolation.py \
+              tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py \
+              tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py
+            PYTEST
           # Reuse the upstream runtime checks with a simulated model before loading vLLM.
           - |
             mkdir -p test-results/function/agentbench

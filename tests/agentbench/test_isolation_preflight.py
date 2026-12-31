@@ -9,6 +9,7 @@ hard-fails when one is missing.
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,13 +50,24 @@ def test_claude_preflight_passes_with_isolation_deps(
         lambda name: f"/usr/bin/{name}",
     )
 
+    monkeypatch.setattr(
+        "agentinfer.agentbench.agents.claude.runtime.task_cli_command",
+        lambda executable, workspace, state: ["bwrap", "--", str(executable)],
+    )
     asyncio.run(ClaudeRuntime().preflight(Path("claude")))
+
+
+def test_jiuwen_preflight_rejects_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentinfer.agentbench.agents.jiuwenswarm.runtime.sys", SimpleNamespace(platform="darwin"))
+    with pytest.raises(RuntimeError, match="JiuwenSwarm benchmark tasks require Linux"):
+        asyncio.run(JiuwenSwarmRuntime().preflight(Path("jiuwenswarm")))
 
 
 @pytest.mark.parametrize("missing", ["jiuwenbox-server", "bwrap"])
 def test_jiuwen_preflight_fails_closed_without_isolation_deps(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
 ) -> None:
+    monkeypatch.setattr("agentinfer.agentbench.agents.jiuwenswarm.runtime.sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(
         "agentinfer.agentbench.agents.jiuwenswarm.runtime.check_executable_output",
         _pass_through_check,
@@ -78,6 +90,7 @@ def test_jiuwen_preflight_fails_closed_without_isolation_deps(
 
 
 def test_jiuwen_preflight_resolves_server_beside_explicit_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("agentinfer.agentbench.agents.jiuwenswarm.runtime.sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(
         "agentinfer.agentbench.agents.jiuwenswarm.runtime.check_executable_output",
         _pass_through_check,

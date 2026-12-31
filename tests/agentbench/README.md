@@ -25,6 +25,8 @@ tmux, GPU, accelerator, or Internet:
 ```bash
 python -m pytest -q -m "cpu and ready" tests/agentbench \
   --ignore=tests/agentbench/test_benchmark_smoke.py \
+  --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py \
+  --deselect=tests/agentbench/test_task_sandbox.py::test_export_uses_the_initial_tree_and_ignores_task_git_hooks \
   --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py \
   --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
 python -m pytest -q tests/agentbench/test_benchmark_smoke.py
@@ -75,7 +77,8 @@ python -m pytest -q -m "cpu and ready" \
   tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
 ```
 
-The existing CPU CI collects the adapter tests. Real DSH tests skip when DSH is not installed;
-run them locally with the command above after installing the runtime.
+Buildkite runs both DSH modules as `test-user` in the Ready
+[agentbench local smoke job](../../.buildkite/test-ready.yml), which permits bubblewrap user namespaces.
+Ready `ut` and Nightly UT coverage exclude these modules. Local runs skip them when DSH is unavailable.
 Unit tests construct minimal session events in Python; integration tests validate freshly generated DSH v4 logs.
 Real model service runs remain separate from these deterministic tests.

@@ -11,10 +11,12 @@ to the benchmark request proxy through an OpenAI-compatible provider route.
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import yaml
 
+from ...benchkit.sandbox import task_cli_command
 from .bridge import AGENTBENCH_BRIDGE
 
 HOME_DIR_NAME = "dsh-home"
@@ -73,6 +75,13 @@ def build_dsh_settings(
             }
         },
     }
+
+
+def dsh_command(executable: Path, workspace: Path, home: Path, *, writable: tuple[Path, ...] = ()) -> list[str]:
+    node = shutil.which("node")
+    if not node:
+        raise FileNotFoundError("DSH requires node on PATH")
+    return task_cli_command(executable, workspace, home, runtime_paths=[Path(node)], writable=writable)
 
 
 class DshInstance:
