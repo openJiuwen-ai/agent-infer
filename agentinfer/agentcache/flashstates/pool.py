@@ -96,7 +96,6 @@ class FlashMambaManager(MambaManager):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.decode_boundary_scratch: dict[str, tuple[KVCacheBlock, int]] = {}
-        self._unwritten: dict[str, int] = {}
 
     def queue_block_copy(self, source: KVCacheBlock, target: KVCacheBlock) -> None:
         # Native take_kv_cache_block_copies drains this queue and defers both
@@ -104,50 +103,6 @@ class FlashMambaManager(MambaManager):
         source.ref_cnt += 1
         target.ref_cnt += 1
         self._pending_cow_copies.append((source, target))
-
-    def get_num_blocks_to_allocate(
-        self,
-        request_id: str,
-        num_tokens: int,
-        new_computed_blocks: Sequence[KVCacheBlock],
-        total_computed_tokens: int,
-        num_local_computed_tokens: int,
-        num_tokens_main_model: int,
-        apply_admission_cap: bool = False,
-        prefill_end: int = 0,
-    ) -> int:
-        count = super().get_num_blocks_to_allocate(
-            request_id,
-            num_tokens,
-            new_computed_blocks,
-            total_computed_tokens,
-            num_local_computed_tokens,
-            num_tokens_main_model,
-            apply_admission_cap,
-            prefill_end,
-        )
-        if not apply_admission_cap:
-            index, offset = divmod(total_computed_tokens, self.block_size)
-            if (
-                offset
-                and index >= self.num_cached_block.get(request_id, 0)
-                and num_tokens_main_model > (index + 1) * self.block_size
-            ):
-                self._unwritten[request_id] = index
-            else:
-                self._unwritten.pop(request_id, None)
-        return count
-
-    def _cache_partial_tail_block(self, request, num_tokens, retention_interval):
-        # A chunk crossing a boundary from a partial hit can leave the first
-        # column at its *start* state. Remove the full-block key before vLLM
-        # decides whether a dedicated prefill checkpoint actually wrote it.
-        index = self._unwritten.pop(request.request_id, None)
-        if index is not None and index < self.num_cached_block.get(request.request_id, 0):
-            block = self.req_to_blocks[request.request_id][index]
-            if not block.is_null and block.block_hash is not None:
-                self.block_pool._maybe_evict_cached_block(block)
-        return super()._cache_partial_tail_block(request, num_tokens, retention_interval)
 
     def cache_blocks(self, request: Request, num_tokens: int, retention_interval=None, *, replay_boundaries):
         previous = self.cached_blocks_this_step.copy()
@@ -158,7 +113,6 @@ class FlashMambaManager(MambaManager):
                 self.block_pool.checkpoints.state_cached(get_block_hash(key), block.block_hash_num_tokens, request)
 
     def pop_blocks_for_free(self, request_id: str) -> list[KVCacheBlock]:
-        self._unwritten.pop(request_id, None)
         blocks = super().pop_blocks_for_free(request_id)
         scratch = self.decode_boundary_scratch.pop(request_id, None)
         if scratch is not None:

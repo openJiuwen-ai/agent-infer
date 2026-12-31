@@ -517,7 +517,7 @@ class GreedyDualSizeEviction:
         while ready < num_blocks:
             blocks = self._pop()
             if blocks is None:
-                self._pool_order(num_blocks - ready)
+                self._pool_order(num_blocks)
                 break
             ready += len(blocks)
 
@@ -574,17 +574,26 @@ class GreedyDualSizeEviction:
         queue.prepend_n(moved)
 
     def _pool_order(self, n: int) -> None:
-        """No free unit is left: the next ``n`` keyed free blocks in the pool's
-        order, pinned ones last, the waiting queue's back first."""
+        """Preserve pool order across all n slots, deferring pinned pages.
+
+        Keyless pages already at the head or between cached pages count
+        toward the allocation. Only a pinned page needs a replacement.
+        """
+        if not self._pinned_blocks:
+            return
         queue = self.pool.free_block_queue
         end = queue.fake_free_list_tail
         node = queue.fake_free_list_head.next_free_block
         picked: list[KVCacheBlock] = []
         pinned: list[KVCacheBlock] = []
         while node is not None and node is not end and len(picked) < n:
-            if self._keyed(node):
-                (pinned if node.block_id in self._pinned_blocks else picked).append(node)
+            if node.block_id in self._pinned_blocks and self._keyed(node):
+                pinned.append(node)
+            else:
+                picked.append(node)
             node = node.next_free_block
+        if not pinned:
+            return
         if len(picked) < n:
             pinned.sort(key=lambda block: -self._pinned_blocks[block.block_id])
             picked += pinned[: n - len(picked)]

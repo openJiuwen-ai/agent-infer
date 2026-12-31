@@ -50,6 +50,11 @@ def copy_kv_cache_blocks_inplace(
     num_blocks: int,
     kv_cache_block_copies: Sequence[KVCacheBlockCopy],
 ) -> None:
+    """Adapt vllm.v1.worker.utils.copy_kv_cache_blocks_inplace for hybrid pages.
+
+    Deduplicate by view geometry as well as address so a narrow Mamba view
+    cannot suppress a wider attention copy over the same storage.
+    """
     if not kv_cache_block_copies:
         return
 

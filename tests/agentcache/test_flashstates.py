@@ -40,6 +40,7 @@ from agentinfer.agentcache.entrypoints.cli.serve_profile import (
 from agentinfer.agentcache.flashstates.config import WORKER_CLS, FlashSettings
 from agentinfer.agentcache.flashstates.pool import FlashBlockPool
 from agentinfer.agentcache.flashstates.scheduler import FlashStatesAsyncScheduler, FlashStatesScheduler
+from agentinfer.agentcache.flashstates.vllm_compat import bind_factories
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
@@ -60,13 +61,14 @@ def native_factories():
 
 @pytest.fixture
 def make_scheduler(tmp_path, monkeypatch):
-    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
     monkeypatch.delenv("AGENTCACHE_VLLM_LIFECYCLE_SOCKET", raising=False)
     OPTConfig(architectures=["OPTForCausalLM"]).save_pretrained(tmp_path)
     init_none_hash(sha256)
     engines = []
 
     def create(*, blocks=40, async_mode=True, batch=1024, pt="on", reserve_full_isl=True):
+        # Build a CPU config without requiring a real Triton model runner.
+        monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "0")
         config = VllmConfig(
             device_config=DeviceConfig(device="cpu"),
             parallel_config=ParallelConfig(distributed_executor_backend="uni"),
@@ -74,7 +76,7 @@ def make_scheduler(tmp_path, monkeypatch):
             scheduler_config=SchedulerConfig(
                 max_num_seqs=8,
                 max_num_batched_tokens=batch,
-                max_model_len=8192,
+                max_model_len=2048,
                 enable_chunked_prefill=True,
                 is_encoder_decoder=False,
                 watermark=0.0,
@@ -84,6 +86,10 @@ def make_scheduler(tmp_path, monkeypatch):
             cache_config=CacheConfig(block_size=BLOCK, enable_prefix_caching=True, mamba_cache_mode="align"),
             additional_config={"agentcache": {"progress_ttl": {"mode": pt}, "flashstates": flash_options()}},
         )
+        # The CPU platform disables async scheduling. Simulate the requested GPU
+        # scheduler settings here, without constructing a worker or a model runner.
+        monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
+        config.scheduler_config.async_scheduling = async_mode
         config.parallel_config.worker_cls = WORKER_CLS
         config.cache_config.num_gpu_blocks = blocks
         groups = [
@@ -145,6 +151,11 @@ def add(engine, rid, tokens, outputs=5, program=None, salt=None):
 
 def step(engine):
     out = engine.schedule()
+    finish_step(engine, out)
+    return out
+
+
+def finish_step(engine, out):
     ids = list(out.num_scheduled_tokens)
     engine.update_from_output(
         out,
@@ -157,7 +168,6 @@ def step(engine):
             pooler_output=[],
         ),
     )
-    return out
 
 
 def run(engine, request):
@@ -185,6 +195,14 @@ def test_real_bridge_lookups_and_reset(make_scheduler, pt, async_mode):
     assert hit == 128
     assert mgr.peek_frontier_tokens(second, blocks, hit, 199) == 159
     assert mgr.block_pool.get_num_free_blocks() == before
+    (entry,) = engine.mamba_checkpoints.frontiers.entries.values()
+    admitted, tokens, _ = mgr.get_computed_blocks(second)
+    assert tokens == 159
+    for group in engine.mamba_checkpoints.mamba_groups:
+        table = admitted.blocks[group]
+        assert len(table) == tokens // BLOCK + 1
+        assert all(block is mgr.block_pool.null_block for block in table[:-1])
+        assert table[-1] is entry.blocks[group]
     assert run(engine, second) == 159
     assert not engine.get_num_unfinished_requests()
     assert mgr.reset_prefix_cache()
@@ -249,13 +267,14 @@ def test_frontier_falls_back_only_if_copy_cannot_fit(make_scheduler, blocks, exp
     assert run(engine, add(engine, "following", [32] * 10, 1)) == 0
 
 
-def test_short_frontier_falls_back_to_cold_if_copies_cannot_fit(make_scheduler):
-    """A sub-block hit can cost more than recomputing a short prompt."""
-    engine = make_scheduler(blocks=6, pt="off")
+@pytest.mark.parametrize("blocks,expected", [(6, 0), (7, 36)])
+def test_short_frontier_same_column_capacity(make_scheduler, blocks, expected):
+    """One null block, two attention pages and two per Mamba group suffice in one column."""
+    engine = make_scheduler(blocks=blocks, pt="off")
     first = add(engine, "first", [10] * 33, 4)
     run(engine, first)
-    assert run(engine, add(engine, "second", list(first.all_token_ids) + [8] * 13, 1)) == 0
-    assert engine.mamba_checkpoints.frontiers.num_hits == 0
+    assert run(engine, add(engine, "second", list(first.all_token_ids) + [8] * 13, 1)) == expected
+    assert engine.mamba_checkpoints.frontiers.num_hits == int(expected > 0)
 
 
 def test_temporary_pressure_does_not_discard_feasible_frontier(make_scheduler):
@@ -286,6 +305,37 @@ def test_crossed_decode_boundary_survives_a_branch(make_scheduler):
     first = add(engine, "a", list(range(100)), 60)
     run(engine, first)
     assert run(engine, add(engine, "b", list(first.all_token_ids[:138]) + [11] * 40)) == 128
+
+
+def test_async_stop_with_work_in_flight_does_not_publish_a_frontier(make_scheduler):
+    engine = make_scheduler(pt="off")
+    req = add(engine, "stop", [7] * 33, outputs=5)
+    req.sampling_params.stop_token_ids = [9]
+    first = engine.schedule()
+    engine.schedule()
+    engine.schedule()
+    assert req.num_computed_tokens > req.num_tokens + 1
+    finish_step(engine, first)
+    assert req.is_finished()
+    assert engine.mamba_checkpoints.frontiers.num_published == 0
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_siblings_share_a_frontier_only_until_the_first_continuation_finishes(make_scheduler, concurrent):
+    engine = make_scheduler(blocks=80, pt="off")
+    seed = add(engine, "seed", [7] * 1100, 62)
+    run(engine, seed)
+    tokens = list(seed.all_token_ids)
+    first = add(engine, "a", tokens + [8] * 80, 1)
+    if concurrent:
+        second = add(engine, "b", tokens + [10] * 80, 1)
+        hits = {req.req_id: req.num_computed_tokens for req in step(engine).scheduled_new_reqs}
+        assert hits == {"a": 1161, "b": 1161}
+        step(engine)  # Complete the prefill after the shared tail boundary.
+        assert first.is_finished() and second.is_finished()
+    else:
+        assert run(engine, first) == 1161
+        assert run(engine, add(engine, "b", tokens + [10] * 80, 1)) == 1152
 
 
 def test_abort_and_losing_one_frontier_page(make_scheduler):
@@ -348,6 +398,48 @@ def test_gds_fresh_admission_respects_waiting_hit(make_scheduler):
     req = add(engine, "waiting", list(seed.all_token_ids) + [1] * 17, 1)
     engine.mamba_checkpoints.eviction._pinned_at = float("-inf")
     assert run(engine, req) == 21
+    assert engine.mamba_checkpoints.eviction._pinned_blocks
+
+
+def test_gds_evicts_only_the_low_gain_tail_before_its_base(make_scheduler):
+    engine = make_scheduler(blocks=80, pt="off")
+    seed = add(engine, "seed", [7] * 1100, 62)
+    run(engine, seed)
+    pool, policy = engine.mamba_checkpoints.pool, engine.mamba_checkpoints.eviction
+    policy.new_step()
+    units = {unit.num_tokens: unit for unit in policy.units.values()}
+    tail, base = units[1161], units[1152]
+    assert policy._gain(tail) == pytest.approx(policy.cost.seconds(1152, 1161))
+    score = policy._score(tail)
+    assert policy.clock < score < policy._score(base)
+    free = sum(block.block_hash is None for block in pool.free_block_queue.get_all_free_blocks())
+    before = policy.num_evicted_units
+    grabbed = pool.get_new_blocks(free + 2)
+    assert policy.num_evicted_units == before + 1
+    assert policy.clock == pytest.approx(score)
+    assert tail.key not in policy.units and base.key in policy.units
+    pool.free_blocks(grabbed)
+    assert run(engine, add(engine, "next", list(seed.all_token_ids) + [8] * 20, 1)) == 1152
+
+
+def test_pool_fallback_keeps_keyless_slots_and_skips_pins(make_scheduler):
+    engine = make_scheduler(blocks=20, pt="off")
+    run(engine, add(engine, "seed", [7] * 30, 4))
+    pool, policy = engine.mamba_checkpoints.pool, engine.mamba_checkpoints.eviction
+    policy.new_step()
+    queue = pool.free_block_queue
+    held = pool.get_new_blocks(15)
+    keyless, pinned, victim, other = queue.get_all_free_blocks()
+    assert keyless.block_hash is None and pinned.block_hash is not None
+    policy._pinned_blocks = {pinned.block_id: 0}
+    # Force a keyless slot between cached pages in the fallback path.
+    queue.remove(pinned)
+    queue.prepend_n([pinned])
+    assert policy._pop() is None
+    grabbed = pool.get_new_blocks(2)
+    assert grabbed == [keyless, victim]
+    assert {b.block_id for b in queue.get_all_free_blocks()} == {pinned.block_id, other.block_id}
+    pool.free_blocks(held + grabbed)
 
 
 def test_pinned_orphans_reenter_heap_after_refresh(make_scheduler):
@@ -435,6 +527,11 @@ def test_serve_mode_is_opt_in():
     assert ns.worker_cls == WORKER_CLS
     with pytest.raises(ValueError, match="prefill_cost_coefficients"):
         FlashSettings.parse({"mode": "frontier_gds"})
+
+
+def test_bind_factories_reports_missing_upstream_name():
+    with pytest.raises(RuntimeError, match="NotAName"):
+        bind_factories(sched.scheduler.KVCacheManager.__init__, NotAName=int)
 
 
 @pytest.mark.parametrize(

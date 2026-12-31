@@ -109,8 +109,9 @@ The policy rejects removed legacy keys instead of silently ignoring them. Replac
 
 ### Try the experimental FlashStates cache
 
-> **For experiments only.** Frontier changes prefill segmentation. Some probes produced different greedy outputs
-> with cache reuse and cold recomputation. Compare the generated token IDs for the same input under a fresh `cache_salt`.
+> **For experiments only.** Frontier changes prefill segmentation. Token-for-token agreement with cold
+> recomputation is not guaranteed. Greedy outputs have differed after GDS eviction, even with identical input.
+> Compare the generated token IDs against a cold run with a fresh `cache_salt`.
 
 This option targets upstream vLLM 0.31.0. AgentInfer injects a cache manager and GPU worker at startup through the
 Progress-TTL bridge. FlashStates overrides cache factories only in its own constructors and leaves vLLM module
@@ -126,6 +127,11 @@ Reusing a partial tail needs extra space for copy-on-write. If even an idle pool
 the scheduler falls back to an aligned prefix or recomputes from the start. Temporary contention follows normal
 vLLM scheduling. Allocations use free pages without cache keys first. GDS prefers to retain pages needed by waiting
 requests and restores a checkpoint's benefit only once all its missing attention pages are present again.
+
+Under pressure, GDS can evict a short tail before its aligned checkpoint, leaving only the aligned prefix.
+Concurrent branches can reuse the same tail, but a sibling arriving after the first continuation finishes
+may fall back to the aligned prefix. If asynchronous decoding has scheduled past the final token when an EOS
+arrives, the scheduler skips publishing that turn's frontier.
 
 Set `prefill_cost_coefficients` when using `frontier_gds` and omit it when FlashStates is off.
 The first value is the positive base time in seconds per token. The second is the
@@ -154,6 +160,15 @@ tokens. `evicted_units` counts GDS victims chosen to satisfy allocations.
 Use Model Runner V2 and a single local pool shared by full attention and Mamba, with equal scheduling, hashing
 and group block sizes. Disable speculation, ReplaySSM, external KV connectors, KV events, pipeline
 parallelism and context parallelism.
+
+With a local model and two L20 GPUs, run this check in a separate process with both devices free.
+It forces a GDS eviction, verifies a frontier hit and compares 16 greedy token IDs against a fresh-salt run.
+A match covers this input only.
+
+```bash
+AGENTINFER_FLASHSTATES_MODEL=/path/to/Qwen3-Coder-Next-FP8 \
+  python -m pytest -q tests/agentcache/test_flashstates_e2e.py
+```
 
 ## Understand CLI Delegation
 

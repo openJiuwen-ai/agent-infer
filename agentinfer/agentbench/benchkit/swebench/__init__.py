@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Prepare SWE-bench Verified metadata in the shared local dataset format."""
+"""SWE-bench dataset preparation plus container execution support.
+
+``prepare_swebench`` stays importable from this package so the public dataset
+command keeps working; image planning, Docker runtime, DSH injection, and patch
+collection live in the sibling modules.
+"""
 
 import json
 import tempfile
@@ -11,7 +16,7 @@ from typing import cast
 
 from filelock import FileLock
 
-from .dataset import PreparedDataset, _as_tuple
+from ..dataset import PreparedDataset, _as_tuple
 
 
 def prepare_swebench(output_dir: Path) -> PreparedDataset:
