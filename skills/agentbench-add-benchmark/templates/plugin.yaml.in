@@ -1,0 +1,15 @@
+id: @ID@
+api_version: 1
+version: "1.0.0"
+source: sample.jsonl
+revision: "fixture-1"
+fields: {instance_id: id, instruction: question, metadata: inputs}
+environments: [file_workspace]
+agents:
+  @AGENT@: [@PROFILE@]
+output:
+  type: files
+  directory: model_output
+  required_field: output_files
+evaluation:
+  mode: none

@@ -30,7 +30,9 @@ class ZCodeRuntime:
     def get_profile(self, name: str) -> ZCodeProfile:
         return get_profile(name)
 
-    async def preflight(self, executable: Path) -> AgentPreflightReport:
+    async def preflight(self, executable: Path, *, sandbox_command: tuple[str, ...] = ()) -> AgentPreflightReport:
+        if sandbox_command:
+            raise ValueError("ZCode does not support custom sandbox probes")
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             home = cwd / "zcode-home"
@@ -104,4 +106,6 @@ class ZCodeRuntime:
         )
 
     async def run(self, request: AgentRunRequest) -> AgentRunResult:
+        if request.sandbox_python is not None:
+            raise ValueError(f"{self.agent_type} does not support sandbox_python")
         return await run_zcode(request)

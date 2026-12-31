@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from ..artifacts.task_index import load_task_results
+from ..artifacts.task_result import TaskResultArtifact
 from ..common import atomic_write_json
 from ..compare import load_summary
 from ..dataset import Task
@@ -98,6 +99,22 @@ def _container_patch(task_dir: Path, base_commit: str, source_hashes: dict[str, 
         ):
             raise ValueError(f"container patch differs from generation evidence or lacks a digest: {iid}")
     return patch
+
+
+def _confirmed_empty_export(task_dir: Path, result: TaskResultArtifact, agent_type: str) -> bool:
+    if result.has_patch or result.patch_bytes != 0:
+        return False
+    if result.agent.type == "jiuwenswarm":
+        # Older JiuwenSwarm runs omitted empty diffs and failed the task on export errors.
+        return (
+            agent_type == "jiuwenswarm"
+            and result.outcome == "completed"
+            and result.termination_reason is None
+            and result.error is None
+            and not (task_dir / "jiuwenswarm-patch-error.log").exists()
+        )
+    status_path = task_dir / "dsh-run-status.json"
+    return status_path.is_file() and read_object(status_path).get("patch") == "no_changes"
 
 
 def prepare_inputs(run: Path) -> dict:
@@ -197,8 +214,7 @@ def prepare_inputs(run: Path) -> dict:
             elif path.exists():
                 patch = path.read_bytes()
             else:
-                status_path = task_dir / "dsh-run-status.json"
-                if not status_path.is_file() or read_object(status_path).get("patch") != "no_changes":
+                if not _confirmed_empty_export(task_dir, result, config["agent"]["type"]):
                     raise ValueError("missing_artifact")
                 patch = b""
             if len(patch) != result.patch_bytes or bool(patch) != result.has_patch:

@@ -33,19 +33,40 @@ agentinfer-bench compare --baseline DIR [DIR ...] --candidate DIR [DIR ...] [OPT
 准备基准数据集输入。
 
 ```text
-vllm bench serve --agentinfer prepare swebench --output-dir PATH
+vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 ```
 
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
-| `dataset` | 是 | 数据集类型：`swebench` 或 `terminalbench`。 |
-| `--output-dir PATH` | 否 | 写入任务数据的目录。Terminal-Bench 默认包内 `agentinfer/agentbench/data/terminalbench`；SWE-bench 仍为当前目录下 `data/swebench`。 |
+| `dataset` | 是 | 填写插件 ID，例如 `terminalbench` 或 `workspacebench`。别名 `swebench` 对应 `swebench_verified`。 |
+| `--config PATH` | 否 | Workspace-Bench 或标准插件的运行配置。命令行 `--output-dir` 优先于 `dataset.output_dir`。 |
+| `--output-dir PATH` | 否 | SWE-bench 默认使用当前目录下的 `data/swebench`，Terminal-Bench 和 Workspace-Bench 默认使用仓库根目录下的 `agentinfer/agentbench/data/<dataset>`。标准插件默认使用 `.cache/agentbench/<dataset>`。显式传入的相对路径按当前工作目录解析。 |
 | `--with-images` | 否 | 仅 Terminal-Bench：准备解题和评分镜像，支持在完整且版本匹配的数据目录上追加。 |
 | `--task-nums INT` | 否 | 仅 Terminal-Bench：累计准备 `all.txt` 中前 N 题的镜像，N ≥ 1，须搭配 `--with-images`。省略时准备全部，不裁剪索引。 |
 
 Terminal-Bench 可在原目录续传本工具标记的中断导出。加 `--with-images` 时可复用同版本的完整任务
 数据。首次导出使用空目录。新索引的任务路径相对索引文件解析，同时兼容已有绝对路径。
 运行时配置和结果说明见 [运行 Terminal-Bench](../how-to/run-benchmark.md#运行-terminal-bench-410)。
+
+## 评测基准插件
+
+在运行配置中将 `dataset.name` 设为插件 ID，或通过 `run --dataset-name ID` 覆盖。
+使用外部插件时，将 `AGENTBENCH_PLUGIN_ROOT` 设为包含 `ID/plugin.yaml` 的绝对目录。
+插件代码拥有运行评测的用户权限，请只使用可信目录。
+
+在声明文件中填写 `api_version: 1`、版本、支持的环境、Agent 与 Profile 组合、交付要求和评分模式。
+标准插件可在声明文件中映射 JSONL 字段。需要自定义数据准备、选题或交付规则时，
+在 `benchmark.py` 中继承 `BenchmarkPlugin`。具体方法见[插件接口说明](../../../skills/agentbench-add-benchmark/references/contract.md)。
+
+```bash
+export AGENTBENCH_PLUGIN_ROOT="$PWD/plugins"
+agentinfer-bench prepare notes_demo --config plugins/notes_demo/configs/run.yaml
+agentinfer-bench run --config plugins/notes_demo/configs/run.yaml --task-num 1 --result-dir ./run-notes
+```
+
+文件交付任务可以向 Claude Code 和 ZCode 传入插件提示词，并关闭 Git 补丁导出。这两个运行时拒绝自定义 `sandbox_python` 目录。
+缺失的交付物记录在 `tasks/<id>/delivery.json`。选择 `none` 时只检查交付情况，选择 `inline` 时在运行命令中加入
+`--with-correctness`。选择 `post_run` 时可使用 `agentinfer-bench evaluate --result-path ./run-notes --config EVAL_YAML` 进行后评测。
 
 ## `run`
 
@@ -59,14 +80,15 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | --- | --- | --- |
 | `--config PATH` | 文件路径，可选 | 配置文件 |
 | `--with-correctness` | 默认关闭 | 启用对应数据集的官方评分 |
-| `--evaluation-config PATH` | 文件路径，可选 | SWE-bench 评测配置，需同时指定 `--with-correctness` |
+| `--evaluation-config PATH` | 文件路径，可选 | SWE-bench 评测配置或 Workspace-Bench 裁判配置，需同时指定 `--with-correctness` |
 | `--task-num INT` | `>= 1` | `experiment.task_num` |
 | `--result-dir PATH` | 目录路径 | `experiment.result_dir` |
 | `--max-concurrency INT` | `>= 1` | `experiment.max_concurrency` |
 | `--timeout INT` | 秒，`>= 1` | `experiment.task_timeout_seconds` |
-| `--dataset-name swebench_verified` | 固定值 | `dataset.name` |
+| `--dataset-name NAME` | 数据集名称 | `dataset.name` |
 | `--index-path PATH` | 文件路径 | `dataset.index_path` |
-| `--selection-path PATH` | 文件路径 | `dataset.selection_path` |
+| `--output-dir PATH` | 目录路径 | `dataset.output_dir`，Workspace-Bench 准备好的数据目录。 |
+| `--selection-path PATH` | 文件路径 | `dataset.selection_path`。Workspace-Bench 始终使用 `task-lists/all.txt`，用 `--task-num N` 取前 N 个实例。 |
 | `--agent-type {claude,jiuwenswarm,dsh}` | 枚举 | `agent.type` |
 | `--agent-profile PROFILE` | 枚举 | `agent.profile` |
 | `--agent-executable PATH` | 路径或命令名 | `agent.executable` |
@@ -76,8 +98,10 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | 字符串 | `backend.model` |
 | `--endpoint PATH` | API 路径 | `backend.endpoint` |
 
-配置优先级为内置默认值、YAML、显式 CLI 覆盖。YAML 中的相对路径以 YAML 文件目录为基准；CLI 路径以当前
-工作目录为基准。未知 YAML 字段会被拒绝。Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
+配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `dataset.output_dir` 若为自定义相对路径，
+在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
+其他 YAML 相对路径以 YAML 文件目录为基准，CLI 相对路径以当前工作目录为基准。未知 YAML 字段会被拒绝。
+Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
 
 DSH 和 ZCode 会使用这些 Agent token 预算。`--context-window` 应与模型服务的上下文上限一致。
 未传入参数时沿用 YAML 值或内置默认值。Claude Code 通过自身环境变量配置 token 预算。
@@ -92,6 +116,17 @@ SWE-bench 开启 `--with-correctness` 后，评测配置在运行前校验，默
 运行异常或中断时跳过自动评测并保留原始失败；正常评分返回 0（含 unresolved），评测错误返回 1，
 配置错误返回 2，评测中断返回 130。部分任务失败不会阻止其余 completed 任务入评；无 completed 任务时返回 1。
 用法和环境要求见[验证 SWE-bench 精度](../how-to/run-benchmark.md#验证-swe-bench-verified-任务精度)。
+
+## Workspace-Bench 的 `evaluate`
+
+`evaluate --result-path RUN_DIR [--config YAML] [--output-dir DIR]` 根据 `manifest.json` 中的
+`config.dataset.name` 选择裁判。Workspace-Bench 裁判 YAML 支持 `baseUrl`、`model`、`apiKey`，以及可选的
+`model_name` 和 `timeout_seconds`（每题默认 3600 秒）。未传 YAML 时可以同时设置 `JUDGE_BASE_URL`、
+`JUDGE_MODEL` 和 `JUDGE_API_KEY` 提供连接配置。全部选中任务获评时退出码为 0，评分不完整时为 1。
+
+在其他机器上重新评测时，请将准备好的数据集挂载到运行时记录的绝对路径。只复制结果目录会导致裁判找不到原始任务输入。
+构建裁判镜像时可用 `--build-arg UPSTREAM_URL=<镜像仓库地址>` 指定 Workspace-Bench 镜像仓库。
+Dockerfile 仍按固定的提交版本拉取源码。
 
 ## `summarize`
 
@@ -136,8 +171,7 @@ JSON 中 `metadata.diagnostic_only=true`，每次运行的诊断信息分别位�
 
 ## 其他参数与 Replay
 
-`run` 可省略 `--config`，此时使用模型默认值。Terminal-Bench 默认数据目录为包内 `agentinfer/agentbench/data/terminalbench`；
-SWE-bench 的 prepare 默认仍为当前目录下的 `data/swebench`。
+`run` 可省略 `--config`，此时使用模型默认值。
 `run --metrics-url URL` 指定完整的 vLLM 指标端点。`summarize --output-figs-dir PATH` 输出分布图。
 
 ```bash

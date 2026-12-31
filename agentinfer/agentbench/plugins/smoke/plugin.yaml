@@ -1,0 +1,14 @@
+id: smoke
+api_version: 1
+version: "1.0.0"
+entrypoint: benchmark.Smoke
+environments: [git]
+agents:
+  claude: [single, plan-subagent]
+  dsh: [single, plan-subagent]
+  jiuwenswarm: [agent.code.normal, team.code.normal]
+  zcode: [single, plan-subagent]
+output:
+  type: patch
+evaluation:
+  mode: none

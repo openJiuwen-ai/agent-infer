@@ -28,15 +28,26 @@ class Task:
     """One task selected for a benchmark run."""
 
     instance_id: str
-    repo: str
-    base_commit: str
-    problem_statement: str
+    repo: str = ""
+    base_commit: str = ""
+    problem_statement: str = ""
     difficulty: str | None = None
     fail_to_pass: tuple[str, ...] = field(default_factory=tuple)
     pass_to_pass: tuple[str, ...] = field(default_factory=tuple)
     task_path: Path | None = None
+    metadata_path: Path | None = None
+    standard_path: Path | None = None
+    benchmark: str = ""
+    instruction: str = ""
+    metadata: dict[str, object] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.instance_id, str):
+            raise ValueError(f"Invalid benchmark instance_id: {self.instance_id!r}")
+        if not self.instruction:
+            object.__setattr__(self, "instruction", self.problem_statement)
+        if not self.problem_statement:
+            object.__setattr__(self, "problem_statement", self.instruction)
         stem = self.instance_id.split(".", 1)[0].upper()
         if not _INSTANCE_ID_RE.fullmatch(self.instance_id) or stem in _WINDOWS_RESERVED:
             raise ValueError(f"Invalid benchmark instance_id: {self.instance_id!r}")
@@ -97,6 +108,9 @@ def load_tasks(
     total: int | None = None,
     *,
     strict_selection: bool = False,
+    workspacebench: bool = False,
+    benchmark: str = "",
+    standard: bool = False,
 ) -> list[Task]:
     """Load selected tasks from a local JSONL index and task-list file.
 
@@ -129,18 +143,27 @@ def load_tasks(
             if not line:
                 continue
             row = json.loads(line)
+            if standard:
+                validate_row(row, benchmark)
             iid = row.get("instance_id")
             if not iid or iid not in instance_ids_set:
                 continue
 
             if strict_selection and iid in tasks_by_id:
                 raise ValueError(f"Duplicate benchmark index entry: {iid}")
+            if workspacebench and iid in tasks_by_id:
+                raise ValueError(f"Duplicate Workspace-Bench task: {iid}")
             tasks_by_id[iid] = Task(
                 instance_id=iid,
+                benchmark=benchmark or row.get("benchmark", ""),
+                instruction=row.get("instruction", "") if standard else row.get("problem_statement", ""),
+                metadata=row.get("metadata", {}) if standard else {},
                 repo=row.get("repo", ""),
                 base_commit=row.get("base_commit", ""),
                 problem_statement=row.get("problem_statement", ""),
                 difficulty=row.get("difficulty"),
+                metadata_path=dataset_path.parent / row["metadata_path"] if workspacebench else None,
+                standard_path=dataset_path.parent / row["standard_path"] if workspacebench else None,
                 fail_to_pass=_as_tuple(row.get("fail_to_pass", row.get("FAIL_TO_PASS", []))),
                 pass_to_pass=_as_tuple(row.get("pass_to_pass", row.get("PASS_TO_PASS", []))),
                 task_path=dataset_path.parent / row["task_path"] if row.get("task_path") else None,
@@ -151,6 +174,8 @@ def load_tasks(
         if missing:
             raise ValueError(f"Selected tasks missing from benchmark index: {', '.join(missing)}")
         return [tasks_by_id[iid] for iid in instance_ids]
+    if workspacebench and (not instance_ids or instance_ids_set != tasks_by_id.keys()):
+        raise ValueError(f"Empty or unknown Workspace-Bench selection: {sorted(instance_ids_set - tasks_by_id.keys())}")
     tasks = [tasks_by_id[instance_id] for instance_id in instance_ids if instance_id in tasks_by_id]
     if total is not None and total > 0:
         tasks = tasks[:total]
@@ -167,17 +192,30 @@ def prepare_dataset(
 ) -> PreparedDataset:
     """Prepare a named dataset using its specific implementation."""
 
-    if name == "swebench":
-        if with_images or task_nums is not None:
-            raise ValueError("Image preparation options are only supported for terminalbench")
-        from .swebench import prepare_swebench
+    from .plugin import PrepareConfig, load_plugin
 
-        return prepare_swebench(output_dir)
-    if name == "terminalbench":
-        from .terminalbench import prepare_terminalbench
+    plugin = load_plugin("swebench_verified" if name == "swebench" else name)
+    if (with_images or task_nums is not None) and not plugin.supports_image_prepare:
+        raise ValueError("Image preparation options are only supported for terminalbench")
+    return plugin.prepare(PrepareConfig(output_dir, with_images, task_nums))
 
-        return prepare_terminalbench(output_dir, with_images=with_images, task_nums=task_nums)
-    raise ValueError(f"unsupported benchmark dataset: {name}")
+
+def validate_row(row: object, benchmark: str) -> None:
+    """Standard indexes cannot supply code, choose another plugin or override visible fields."""
+    if not isinstance(row, dict) or row.get("benchmark") != benchmark:
+        raise ValueError(f"Expected a task for benchmark {benchmark!r}")
+    allowed = {"instance_id", "benchmark", "instruction", "difficulty", "metadata"}
+    if set(row) - allowed:
+        raise ValueError(f"Unexpected task fields: {sorted(set(row) - allowed)}")
+    if "instance_id" not in row:
+        raise ValueError("Missing benchmark instance_id")
+    Task(instance_id=row["instance_id"])
+    if not isinstance(row.get("instruction"), str) or not row["instruction"].strip():
+        raise ValueError("A nonempty task instruction is required")
+    if not isinstance(row.get("metadata", {}), dict):
+        raise ValueError("Task metadata must be an object")
+    if row.get("difficulty") is not None and not isinstance(row["difficulty"], str):
+        raise ValueError("Task difficulty must be a string")
 
 
 def _as_tuple(value: object) -> tuple[str, ...]:

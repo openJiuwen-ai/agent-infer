@@ -1,0 +1,14 @@
+id: swebench_verified
+api_version: 1
+version: "1.0.0"
+entrypoint: benchmark.Swebench
+environments: [git, swebench_container]
+agents:
+  claude: [single, plan-subagent]
+  dsh: [single, plan-subagent]
+  jiuwenswarm: [agent.code.normal, team.code.normal]
+  zcode: [single, plan-subagent]
+output:
+  type: patch
+evaluation:
+  mode: post_run

@@ -1,0 +1,13 @@
+id: terminalbench
+api_version: 1
+version: "1.0.0"
+entrypoint: benchmark.TerminalBench
+environments: [harbor]
+agents:
+  claude: [single]
+  dsh: [single, plan-subagent]
+  jiuwenswarm: [agent.code.normal]
+output:
+  type: trial
+evaluation:
+  mode: inline

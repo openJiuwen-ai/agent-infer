@@ -66,6 +66,7 @@ class SwebenchImagePlan:
     emulated: bool
     available: bool
     reason: str | None = None
+    prompt_override: str | None = None
 
 
 def _run(

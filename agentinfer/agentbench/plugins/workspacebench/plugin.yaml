@@ -1,0 +1,12 @@
+id: workspacebench
+api_version: 1
+version: "1.0.0"
+entrypoint: benchmark.WorkspaceBench
+environments: [file_workspace]
+agents:
+  jiuwenswarm: [agent.code.normal]
+  dsh: [single, plan-subagent]
+output:
+  type: files
+evaluation:
+  mode: post_run

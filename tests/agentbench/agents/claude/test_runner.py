@@ -13,6 +13,7 @@ import pytest
 from agentinfer.agentbench.agents import AgentRunOutcome, AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.claude import runner
 from agentinfer.agentbench.agents.claude.interaction import InteractionAction
+from agentinfer.agentbench.agents.dispatch import run_agent
 from agentinfer.agentbench.benchkit.dataset import Task
 from tests.helpers.marks import test_marks
 
@@ -338,3 +339,16 @@ def test_transcript_is_reparsed_only_when_changed(tmp_path: Path, monkeypatch: p
 
     assert result.outcome is AgentRunOutcome.COMPLETED
     assert loads == 3
+
+
+def test_file_delivery_uses_exact_prompt_without_git(tmp_path, monkeypatch):
+    _patch_runtime(
+        monkeypatch,
+        transcript=[{"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}}],
+    )
+    monkeypatch.setattr(runner, "export_patch", lambda *_: pytest.fail("unexpected Git export"))
+    request = replace(_request(tmp_path), prompt_override="只交付文件", collect_patch=False)
+    result = asyncio.run(run_agent(request))
+    assert result.outcome is AgentRunOutcome.COMPLETED
+    assert (request.artifact_dir / "prompt.txt").read_text() == request.prompt_override
+    assert not (request.artifact_dir / "model.patch").exists()

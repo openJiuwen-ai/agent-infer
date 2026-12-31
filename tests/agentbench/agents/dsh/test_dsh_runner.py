@@ -141,6 +141,25 @@ def test_runner_completes_and_exports_patch(request_factory):
     )
 
 
+@pytest.mark.parametrize("profile", ["single", "plan-subagent"])
+def test_prompt_override_is_delivered_verbatim_without_patch_export(request_factory, tmp_path, monkeypatch, profile):
+    request = request_factory(profile_name=profile)
+    workspace = tmp_path / "office"
+    workspace.mkdir()
+    prompt = "Create model_output/report.docx"
+    request = replace(request, workspace=workspace, prompt_override=prompt, collect_patch=False)
+    monkeypatch.setattr("agentinfer.agentbench.agents.dsh.runner.export_patch", lambda *_: pytest.fail("Git export"))
+    result = asyncio.run(run_dsh(request))
+    delivered = (request.artifact_dir / "stdin.bin").read_text()
+    assert delivered == prompt
+    if profile == "single":
+        assert result.outcome is AgentRunOutcome.COMPLETED
+    else:
+        assert result.termination_reason == TerminationReason.PLAN_NOT_APPROVED
+    assert not result.has_patch
+    assert json.loads((request.artifact_dir / "dsh-run-status.json").read_text())["patch"] == "not_requested"
+
+
 @pytest.mark.parametrize("budget,expected", [(0.01, TerminationReason.CLEANUP_TIMEOUT), (2.0, None)])
 def test_slow_collection_uses_configured_cleanup_budget(request_factory, monkeypatch, budget, expected):
     from agentinfer.agentbench.agents.dsh import runner

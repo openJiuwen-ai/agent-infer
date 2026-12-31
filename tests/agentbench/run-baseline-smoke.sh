@@ -3,7 +3,10 @@
 set -euo pipefail
 
 REPO=${REPO:-$(pwd)}
-CONFIG=${CONFIG:-$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml}
+config_args=(--config "${CONFIG:-$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml}")
+if [[ -z ${CONFIG:-} ]]; then
+  config_args+=(--agent-type claude --agent-profile plan-subagent --agent-executable claude --endpoint /v1/messages)
+fi
 VLLM_BASE_URL=${VLLM_BASE_URL:-http://127.0.0.1:8000}
 TASK_NUM=${TASK_NUM:-1}
 CONCURRENCY=${CONCURRENCY:-1}
@@ -17,7 +20,7 @@ curl -fsS "$VLLM_BASE_URL/v1/models" >/dev/null || {
 }
 
 exec vllm bench serve --agentinfer run \
-  --config "$CONFIG" \
+  "${config_args[@]}" \
   --base-url "$VLLM_BASE_URL" \
   --task-num "$TASK_NUM" \
   --max-concurrency "$CONCURRENCY" \

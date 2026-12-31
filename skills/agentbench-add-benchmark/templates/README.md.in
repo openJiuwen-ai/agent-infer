@@ -1,0 +1,16 @@
+# @ID@
+
+This local fixture exercises file delivery using @AGENT@ / @PROFILE@.
+Replace the sample, revision, mappings and assertions with the upstream case before publishing.
+No official evaluator is declared. File presence measures delivery only.
+
+From the checkout, with this directory under `plugins/`, run
+
+```bash
+export AGENTBENCH_PLUGIN_ROOT="$PWD/plugins"
+config=plugins/@ID@/configs/run.yaml
+agentinfer-bench prepare @ID@ --config "$config"
+agentinfer-bench run --config "$config" --task-num 1 --result-dir ./results-@ID@
+```
+
+Configure the model, endpoint and installed agent in the YAML first.

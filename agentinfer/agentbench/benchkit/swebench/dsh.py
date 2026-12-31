@@ -170,6 +170,7 @@ def prepare_home(
     session_id: str,
     context_window: int,
     max_tokens: int,
+    prompt_override: str | None = None,
     deadline: float | None = None,
 ) -> tuple[DshProfile, str]:
     """Write DSH settings, bridge, policy patch, and prompt into the container."""
@@ -196,10 +197,15 @@ def prepare_home(
         f"        lineagePath: {json.dumps(REMOTE_LINEAGE)}\n"
     )
     policy = _TITLE_PATCH + profile.policy_patch + bridge_patch
-    prompt = profile.build_prompt(task) + (
-        "- The official test environment is preinstalled at /opt/miniconda3/envs/testbed; "
-        "use its Python and the project's own test runner. Avoid installing packages; "
-        "network access may be unavailable.\n"
+    prompt = (
+        prompt_override
+        if prompt_override is not None
+        else profile.build_prompt(task)
+        + (
+            "- The official test environment is preinstalled at /opt/miniconda3/envs/testbed; "
+            "use its Python and the project's own test runner. Avoid installing packages; "
+            "network access may be unavailable.\n"
+        )
     )
 
     home = artifact_dir / "dsh-home"
