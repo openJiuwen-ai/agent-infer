@@ -22,6 +22,7 @@ from ..contracts import (
     AgentRunResult,
     TerminationReason,
 )
+from ..patch import write_patch_artifact
 from .bridge import ZCodeBridge
 from .instance import bootstrap
 from .profiles import explore_name, get_profile
@@ -153,12 +154,7 @@ async def _run_zcode(request: AgentRunRequest, baseline: Path) -> AgentRunResult
     try:
         if patch_base_commit:
             patch = await asyncio.to_thread(export_task_patch, request.workspace, baseline, bridge.plan_exclude, owner)
-            if patch:
-                staged_patch = baseline / "model.patch"
-                staged_patch.write_bytes(patch)
-                staged_patch.replace(request.artifact_dir / "model.patch")
-                result.has_patch = True
-                result.patch_bytes = len(patch)
+            await write_patch_artifact(request.artifact_dir, patch, result, staging_dir=baseline)
     except Exception:
         (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
         if result.outcome is AgentRunOutcome.COMPLETED:

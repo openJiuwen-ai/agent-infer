@@ -71,6 +71,9 @@ The equivalent repository example is available at [`examples/serve-progress-ttl.
 The installed `vllm` command delegates ordinary commands to upstream vLLM. Explicit
 `vllm bench serve --agentinfer` commands enter AgentBench; `vllm serve MODEL --agentinfer` activates the
 AgentInfer serving path; other commands are delegated unchanged.
+The installed `agentinfer-bench` command is a supplemental entry point to the same AgentBench subcommands, for when
+installing upstream vLLM overwrote the `vllm` script; replace the `vllm bench serve --agentinfer` prefix with
+`agentinfer-bench`. See the [Benchmark CLI](docs/en/reference/benchmark-cli.md) for the entry point rules.
 See the [vLLM Quickstart](https://docs.vllm.ai/en/latest/getting_started/quickstart/) for standard serving options.
 
 ## Router session affinity
