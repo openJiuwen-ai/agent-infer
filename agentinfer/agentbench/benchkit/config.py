@@ -13,6 +13,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ..proxy_headers import normalize_forward_headers
 
+DATA_DIR = Path("agentinfer/agentbench/data")
+
+
+def resolve_repo_path(path: Path) -> Path:
+    """Use the checkout root, falling back to package data only for built-in directories."""
+    if path.is_absolute():
+        return path
+    cwd = Path.cwd()
+    for root in (cwd, *cwd.parents):
+        if (root / "agentinfer/agentbench/benchkit/config.py").is_file():
+            return (root / path).resolve()
+    if path in (DATA_DIR / "terminalbench", DATA_DIR / "workspacebench"):
+        return (Path(__file__).resolve().parents[3] / path).resolve()
+    return (cwd / path).resolve()
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -30,12 +45,30 @@ class ExperimentConfig(StrictModel):
 
 
 class DatasetConfig(StrictModel):
-    name: Literal["swebench_verified", "smoke", "terminalbench"] = Field(
+    name: Literal["swebench_verified", "smoke", "terminalbench", "workspacebench"] = Field(
         "swebench_verified", json_schema_extra={"cli": {"flag": "--dataset-name"}}
     )
     index_path: Path = Field(Path("data/swebench/instances.jsonl"), json_schema_extra={"cli": True})
+    # The manifest stores the resolved index_path. Omitting this shorthand from
+    # serialization also lets a later --index-path override the YAML directory.
+    output_dir: Path | None = Field(
+        None, exclude=True, description="Workspace-Bench prepared data directory", json_schema_extra={"cli": True}
+    )
     selection_path: Path = Field(Path("data/swebench/task-lists/default.txt"), json_schema_extra={"cli": True})
     cache_dir: Path = Path("data/swebench/repo-cache")
+    workspacebench_python_packages: list[str] | None = None
+
+    @model_validator(mode="after")
+    def resolve_workspacebench_paths(self) -> "DatasetConfig":
+        if self.name == "workspacebench":
+            if self.output_dir is not None or "index_path" not in self.model_fields_set:
+                root = resolve_repo_path(self.output_dir or DATA_DIR / "workspacebench")
+                self.index_path = root / "instances.jsonl"
+            self.output_dir = self.index_path.parent
+            self.selection_path = self.output_dir / "task-lists" / "all.txt"
+        elif self.output_dir is not None:
+            raise ValueError("dataset.output_dir applies to Workspace-Bench")
+        return self
 
 
 class ContainerRegistryConfig(StrictModel):
@@ -234,13 +267,14 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     """Resolve filesystem paths relative to the configuration file directory."""
 
     for owner, name in (
+        (config.dataset, "output_dir"),
         (config.dataset, "index_path"),
         (config.dataset, "selection_path"),
         (config.dataset, "cache_dir"),
         (config.experiment, "result_dir"),
     ):
         value = getattr(owner, name)
-        if not value.is_absolute():
+        if value is not None and not value.is_absolute():
             setattr(owner, name, (base_dir / value).resolve())
     executable = config.agent.executable
     if not executable.is_absolute() and len(executable.parts) > 1:
@@ -270,7 +304,8 @@ def load_config(path: Path | None = None, *, overrides: dict | None = None) -> A
     When ``path`` is ``None``, build the config from model defaults and resolve
     relative paths against the current working directory. Passing a path keeps
     the YAML-anchored resolution where relative paths resolve from the file's
-    directory.
+    directory. Custom Workspace-Bench dataset.output_dir paths use the repository
+    root inside a checkout and the current directory elsewhere.
     """
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path is not None else None

@@ -258,7 +258,7 @@ def test_documentation_pr_only_uploads_single_gpu_tests(upload):
         (["agentbench/benchkit/metrics/router.py"], ALL_TWO_GPU),
         (["agentbench/request_proxy/server.py"], ALL_TWO_GPU),
         (["agentbench/configs/terminalbench_vllm.yaml"], ALL_ACCURACY),
-        (["agentbench/configs/swebench_vllm_jiuwenswarm.yaml"], ALL_ACCURACY),
+        (["agentbench/configs/swebench_vllm.yaml"], ALL_ACCURACY),
         (["agentbench/replay/runner.py"], ALL_TWO_GPU),
         (["agentbench/replay/converters/adapter.py"], set()),
         (["agentcache/entrypoints/bench.py"], ALL_TWO_GPU),

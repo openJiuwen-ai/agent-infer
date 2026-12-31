@@ -17,10 +17,11 @@ from types import UnionType
 from pydantic import BaseModel
 
 from ..replay.config import ReplayBenchConfig, ReplayTraceType, builtin_replay_config_path, load_replay_config
-from .config import AgentBenchConfig, load_config, merge_config
+from .config import DATA_DIR, AgentBenchConfig, load_config, merge_config, resolve_repo_path
 
 if typing.TYPE_CHECKING:
     from .evaluation.config import EvaluationConfig
+    from .workspacebench.evaluation import JudgeConfig
 
 logger = logging.getLogger(__name__)
 
@@ -244,11 +245,15 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     prepare = commands.add_parser("prepare", help="Prepare benchmark dataset inputs", allow_abbrev=False)
-    prepare.add_argument("dataset", choices=["swebench", "terminalbench"])
+    prepare.add_argument("dataset", choices=["swebench", "terminalbench", "workspacebench"])
+    prepare.add_argument("--config", type=Path, help="Workspace-Bench YAML used by run")
     prepare.add_argument(
         "--output-dir",
         type=Path,
-        help="Defaults to agentinfer/agentbench/data/terminalbench for Terminal-Bench, or data/swebench for SWE-bench",
+        help=(
+            "Defaults to data/swebench for SWE-bench and agentinfer/agentbench/data/<dataset> "
+            "for Terminal-Bench and Workspace-Bench."
+        ),
     )
     prepare.add_argument(
         "--with-images",
@@ -264,7 +269,11 @@ def _parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="Run one benchmark")
     run.add_argument("--config", type=Path, default=None)
     run.add_argument("--with-correctness", action="store_true", help="Run the dataset's official correctness checks")
-    run.add_argument("--evaluation-config", type=Path, help="SWE-bench evaluation YAML; requires --with-correctness")
+    run.add_argument(
+        "--evaluation-config",
+        type=Path,
+        help="SWE-bench or Workspace-Bench evaluation YAML. Requires --with-correctness",
+    )
     _register_run_args(run)
 
     replay = commands.add_parser(
@@ -285,7 +294,9 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--confidence", type=float, default=0.95)
     compare.add_argument("--json", action="store_true")
 
-    evaluate = commands.add_parser("evaluate", help="Evaluate completed SWE-bench tasks using the official harness")
+    evaluate = commands.add_parser(
+        "evaluate", help="Evaluate benchmark outputs with the dataset-specific official harness"
+    )
     evaluate.add_argument("--result-path", type=Path, required=True)
     evaluate.add_argument(
         "--config", type=Path, help="Optional evaluation YAML; defaults to the current Python environment"
@@ -307,6 +318,8 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
     if args.command == "prepare":
         if args.dataset != "terminalbench" and (args.with_images or args.task_nums is not None):
             parser.error("--with-images and --task-nums are only supported for terminalbench prepare")
+        if args.config is not None and args.dataset != "workspacebench":
+            parser.error("prepare --config applies to workspacebench")
         if args.task_nums is not None and args.task_nums < 1:
             parser.error("--task-nums must be positive")
         if args.task_nums is not None and not args.with_images:
@@ -340,7 +353,21 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
 
 def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.command == "evaluate":
-        return _evaluate(args.result_path, _evaluation_config(args.config, parser), args.output_dir)
+        manifest = args.result_path / "manifest.json"
+        try:
+            dataset = json.loads(manifest.read_text(encoding="utf-8"))["config"]["dataset"]["name"]
+        except FileNotFoundError:
+            logger.error("Run manifest not found: %s", manifest)
+            return 1
+        except (OSError, ValueError) as exc:
+            logger.error("Cannot read %s: %s", manifest, exc)
+            return 1
+        except (KeyError, TypeError):
+            dataset = None
+        if not isinstance(dataset, str) or not dataset.strip():
+            logger.error("%s must contain a nonempty string at config.dataset.name", manifest)
+            return 1
+        return _evaluate(args.result_path, _evaluation_config(args.config, parser, dataset), args.output_dir)
 
     from .evaluation.compare import compare_correctness
 
@@ -353,20 +380,32 @@ def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         return 1
 
 
-def _evaluation_config(path: Path | None, parser: argparse.ArgumentParser) -> "EvaluationConfig":
+def _evaluation_config(
+    path: Path | None, parser: argparse.ArgumentParser, dataset: str
+) -> "EvaluationConfig | JudgeConfig":
     from .evaluation.config import load_evaluation_config
 
     try:
+        if dataset == "workspacebench":
+            from .workspacebench.evaluation import load_judge_config
+
+            return load_judge_config(path)
         return load_evaluation_config(path)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
 
-def _evaluate(run_dir: Path, config: "EvaluationConfig", output_dir: Path | None = None) -> int:
+def _evaluate(run_dir: Path, config: "EvaluationConfig | JudgeConfig", output_dir: Path | None = None) -> int:
     from .evaluation.runner import evaluate
+    from .workspacebench.evaluation import JudgeConfig
 
     try:
-        output, code = evaluate(run_dir, config, output_dir)
+        if isinstance(config, JudgeConfig):
+            from .workspacebench.evaluation import evaluate as evaluate_workspacebench
+
+            output, code = evaluate_workspacebench(run_dir, config, output_dir)
+        else:
+            output, code = evaluate(run_dir, config, output_dir)
         logger.info("Correctness results: %s", output / "correctness.json")
         sys.stdout.write((output / "correctness.json").read_text(encoding="utf-8") + "\n")
         return code
@@ -382,12 +421,18 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
 
     if args.evaluation_config is not None and not args.with_correctness:
         parser.error("--evaluation-config requires --with-correctness")
-    config = load_config(args.config, overrides=_schema_override_payload(args, _OVERRIDES))
+    overrides = _schema_override_payload(args, _OVERRIDES)
+    if args.index_path is not None:
+        # An explicit index supersedes the Workspace-Bench directory shorthand in YAML.
+        overrides["dataset"].setdefault("output_dir", None)
+    config = load_config(args.config, overrides=overrides)
     terminalbench = config.dataset.name == "terminalbench"
     if terminalbench and args.evaluation_config is not None:
-        parser.error("--evaluation-config is only supported for SWE-bench")
+        parser.error("--evaluation-config is only supported for SWE-bench and Workspace-Bench")
     evaluation = (
-        _evaluation_config(args.evaluation_config, parser) if args.with_correctness and not terminalbench else None
+        _evaluation_config(args.evaluation_config, parser, config.dataset.name)
+        if args.with_correctness and not terminalbench
+        else None
     )
     options = {"with_correctness": args.with_correctness} if terminalbench else {}
     run_dir = asyncio.run(run_benchmark(config, cli_metadata=cli_metadata, **options))
@@ -458,13 +503,21 @@ def _prepare(args: argparse.Namespace) -> None:
 
     from .dataset import prepare_dataset
 
-    default_dir = (
-        Path(__file__).resolve().parent.parent / "data" / "terminalbench"
-        if args.dataset == "terminalbench"
-        else Path("data") / args.dataset
-    )
-    output_dir = (args.output_dir if args.output_dir is not None else default_dir).resolve()
-    if args.with_images:
+    if args.dataset == "swebench":
+        default_dir = load_config().dataset.index_path.parent
+    elif args.dataset == "workspacebench" and args.config is not None:
+        dataset = load_config(args.config).dataset
+        if dataset.name != "workspacebench":
+            raise ValueError("prepare workspacebench requires dataset.name: workspacebench in --config")
+        default_dir = dataset.index_path.parent
+    else:
+        default_dir = resolve_repo_path(DATA_DIR / args.dataset)
+    output_dir = _resolve_cli_path(args.output_dir) if args.output_dir is not None else default_dir
+    if args.dataset == "workspacebench":
+        from .workspacebench.prepare import prepare
+
+        prepared = prepare(output_dir)
+    elif args.with_images:
         prepared = prepare_dataset(args.dataset, output_dir, with_images=True, task_nums=args.task_nums)
     else:
         prepared = prepare_dataset(args.dataset, output_dir)

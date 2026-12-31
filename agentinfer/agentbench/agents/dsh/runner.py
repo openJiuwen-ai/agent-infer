@@ -65,7 +65,7 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     cancellation = None
     return_code = None
     try:
-        prompt = profile.build_prompt(request.task)
+        prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
         (request.artifact_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
         await _initialize_profile(request, instance, deadline)
         instance.bootstrap()
@@ -150,18 +150,23 @@ async def run_dsh(request: AgentRunRequest) -> AgentRunResult:
     try:
         # DSH already awaits child turns and durable writes before exiting.
         # Keep an optional flush delay within half the cleanup budget.
-        flush_seconds = min(request.patch_flush_seconds, request.cleanup_timeout_seconds / 2)
+        flush_seconds = (
+            min(request.patch_flush_seconds, request.cleanup_timeout_seconds / 2) if request.collect_patch else 0
+        )
         status["patch_flush_seconds"] = flush_seconds
         if flush_seconds:
             await asyncio.wait_for(asyncio.sleep(flush_seconds), _remaining(cleanup_deadline))
         # The owner bounds and reaps the actual Git subprocesses, rather than
         # timing out only the Python future that waits for them.
-        patch = await asyncio.to_thread(export_patch, request.workspace, owner)
-        if patch:
-            (request.artifact_dir / "model.patch").write_text(patch, encoding="utf-8")
-            result.has_patch = True
-            result.patch_bytes = len(patch.encode("utf-8"))
-        status["patch"] = "exported" if patch else "no_changes"
+        if request.collect_patch:
+            patch = await asyncio.to_thread(export_patch, request.workspace, owner)
+            if patch:
+                (request.artifact_dir / "model.patch").write_text(patch, encoding="utf-8")
+                result.has_patch = True
+                result.patch_bytes = len(patch.encode("utf-8"))
+            status["patch"] = "exported" if patch else "no_changes"
+        else:
+            status["patch"] = "not_requested"
     except Exception as exc:
         status["patch"] = f"failed: {type(exc).__name__}: {exc}"
         if result.outcome is AgentRunOutcome.COMPLETED:

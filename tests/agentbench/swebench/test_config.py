@@ -16,7 +16,7 @@ from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
-CONFIG = Path(__file__).resolve().parents[3] / "agentinfer" / "agentbench" / "configs" / "swebench_vllm_dsh.yaml"
+CONFIG = Path(__file__).resolve().parents[3] / "agentinfer" / "agentbench" / "configs" / "swebench_vllm.yaml"
 
 
 def payload(**container: object) -> dict:
@@ -61,6 +61,12 @@ def test_cli_container_flags_are_validated_and_merged_together(tmp_path):
             "run",
             "--config",
             str(CONFIG),
+            "--agent-type",
+            "dsh",
+            "--agent-profile",
+            "single",
+            "--agent-executable",
+            "dsh",
             "--agent-sandbox",
             "container",
             "--container-node-executable",

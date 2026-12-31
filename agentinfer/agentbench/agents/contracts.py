@@ -42,6 +42,7 @@ class TerminationReason(str, Enum):
     IDLE_AFTER_PATCH = "idle_after_patch"
     PROMPT_SUBMISSION_FAILED = "prompt_submission_failed"
     INTERRUPTED = "interrupted"
+    MISSING_DELIVERABLE = "missing_deliverable"
     HARNESS_ERROR = "harness_error"
     CANCELLED = "cancelled"
 
@@ -59,7 +60,11 @@ class AgentPreflightReport:
 
 @dataclass(frozen=True)
 class AgentRunRequest:
-    """Describe one task execution request passed to an agent runtime."""
+    """Describe one task execution request passed to an agent runtime.
+
+    File-delivery tasks can supply their own prompt and skip Git patch export
+    independently. A sandbox Python directory can be mounted by the runtime.
+    """
 
     agent_type: str
     task: Task
@@ -80,6 +85,17 @@ class AgentRunRequest:
     cleanup_timeout_seconds: float = 10.0
     max_subagents: int = 1
     max_concurrent_subagents: int = 1
+    prompt_override: str | None = None
+    collect_patch: bool = True
+    sandbox_python: Path | None = None
+
+    def require_patch_task(self) -> None:
+        """Reject file-delivery options on runtimes limited to Git patch tasks."""
+        if self.prompt_override is not None or not self.collect_patch or self.sandbox_python is not None:
+            raise ValueError(
+                f"{self.agent_type} requires a standard patch task and does not support "
+                "prompt_override, collect_patch=False or sandbox_python"
+            )
 
 
 @dataclass

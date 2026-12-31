@@ -1,0 +1,23 @@
+experiment:
+  result_dir: ../results/workspacebench-jiuwen  # Use a separate result directory for each run.
+  max_concurrency: 1
+  task_timeout_seconds: 3600
+
+dataset:
+  name: workspacebench
+  output_dir: agentinfer/agentbench/data/workspacebench
+
+agent:
+  type: jiuwenswarm
+  profile: agent.code.normal
+  executable: jiuwenswarm
+
+  # DeepSeek Harness (uncomment this block and comment out the three fields above).
+  # type: dsh
+  # profile: single  # single | plan-subagent
+  # executable: dsh
+
+backend:
+  base_url: http://127.0.0.1:8000
+  model: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+  endpoint: /v1/chat/completions

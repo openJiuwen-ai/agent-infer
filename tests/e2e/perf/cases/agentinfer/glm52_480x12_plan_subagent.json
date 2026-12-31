@@ -99,6 +99,8 @@
     "host": "127.0.0.1",
     "port": 8000,
     "model": "glm-5",
+    "agent-type": "claude",
+    "endpoint": "/v1/messages",
     "agent-executable": "/path/to/claude",
     "agent-profile": "plan-subagent",
     "benchmark-run-as-user": "test-user",

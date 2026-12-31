@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 from ...request_proxy.observers import _AnthropicSSEUsageObserver
+from ..contracts import AgentRunRequest, AgentRunResult
 from ..preflight import check_executable_output
 from ..runtime import AgentProfile
 from .profiles import REQUIRED_ENDPOINT, get_profile
@@ -24,7 +25,9 @@ class ClaudeRuntime:
     def get_profile(self, name: str) -> AgentProfile:
         return get_profile(name)
 
-    async def preflight(self, executable: Path) -> None:
+    async def preflight(self, executable: Path, *, sandbox_command: tuple[str, ...] = ()) -> None:
+        if sandbox_command:
+            raise ValueError("Claude Code does not support custom sandbox probes")
         await check_executable_output("tmux", ["-V"], label="tmux")
         await check_executable_output(str(executable), ["--version"], label="Agent")
         # bubblewrap is the Linux write-restricting sandbox backing Claude's
@@ -34,5 +37,6 @@ class ClaudeRuntime:
             if shutil.which(tool) is None:
                 raise RuntimeError(f"{tool} is required for Claude isolation but was not found on PATH")
 
-    async def run(self, request):  # type: ignore[no-untyped-def]
+    async def run(self, request: AgentRunRequest) -> AgentRunResult:
+        request.require_patch_task()
         return await run_claude(request)
