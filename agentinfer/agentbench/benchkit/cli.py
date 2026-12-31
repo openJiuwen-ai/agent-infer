@@ -360,7 +360,8 @@ def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
             logger.error("Run manifest not found: %s", manifest)
             return 1
         except (OSError, ValueError) as exc:
-            parser.error(f"Cannot read {manifest}: {exc}")
+            logger.error("Cannot read %s: %s", manifest, exc)
+            return 1
         except (KeyError, TypeError):
             dataset = None
         if not isinstance(dataset, str) or not dataset.strip():

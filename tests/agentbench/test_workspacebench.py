@@ -822,11 +822,12 @@ def test_judge_setup_saves_private_config_and_reuses_it(tmp_path, monkeypatch, c
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     terminal = Terminal()
-    monkeypatch.setattr(sys, "stdin", Terminal("https://judge.test\nfirst-model\n"))
-    monkeypatch.setattr(sys, "stderr", terminal)
-    monkeypatch.setattr(evaluation, "getpass", lambda prompt: "test-hidden-key")
-
-    initial = evaluation.load_judge_config(None)
+    # Restore the streams before capsys closes its capture buffers under pytest -s.
+    with monkeypatch.context() as prompt:
+        prompt.setattr(sys, "stdin", Terminal("https://judge.test\nfirst-model\n"))
+        prompt.setattr(sys, "stderr", terminal)
+        prompt.setattr(evaluation, "getpass", lambda prompt: "test-hidden-key")
+        initial = evaluation.load_judge_config(None)
     assert initial.model == "first-model"
     assert initial.apiKey.get_secret_value() == "test-hidden-key"
     saved = tmp_path / "agentinfer" / "workspacebench-judge.yaml"
