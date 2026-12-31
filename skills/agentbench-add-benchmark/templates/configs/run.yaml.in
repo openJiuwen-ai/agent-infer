@@ -1,4 +1,4 @@
-benchmark:
+dataset:
   name: @ID@
 agent:
   type: @AGENT@

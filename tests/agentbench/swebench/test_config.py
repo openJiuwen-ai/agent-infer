@@ -21,7 +21,7 @@ CONFIG = Path(__file__).resolve().parents[3] / "agentinfer" / "agentbench" / "co
 
 def payload(**container: object) -> dict:
     return {
-        "benchmark": {"name": "swebench_verified"},
+        "dataset": {"name": "swebench_verified"},
         "agent": {
             "type": "dsh",
             "sandbox": "container",
@@ -40,10 +40,10 @@ def test_container_mode_allows_paths_supplied_later():
     ("change", "message"),
     [
         ({"agent": {"type": "claude"}}, "only supported for agent.type=dsh"),
-        ({"benchmark": {"name": "terminalbench"}}, "only supported for benchmark.name=swebench_verified"),
+        ({"dataset": {"name": "terminalbench"}}, "only supported for dataset.name=swebench_verified"),
     ],
 )
-def test_container_mode_rejects_other_runtimes_and_benchmarks(change, message):
+def test_container_mode_rejects_other_runtimes_and_datasets(change, message):
     raw = payload()
     for section, values in change.items():
         raw[section] = {**raw[section], **values}

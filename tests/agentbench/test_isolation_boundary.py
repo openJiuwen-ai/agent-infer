@@ -22,7 +22,7 @@ import pytest
 
 from agentinfer.agentbench.agents import AgentRunOutcome, AgentRunRequest, TerminationReason, run_agent
 from agentinfer.agentbench.agents.claude.fence import _decide
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

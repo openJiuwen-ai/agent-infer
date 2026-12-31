@@ -47,7 +47,7 @@ def source(tmp_path, request):
     agent = getattr(request, "param", {"type": "dsh", "profile": "single"})
     manifest = json.loads((run / "manifest.json").read_bytes())
     manifest["config"] = {
-        "benchmark": {"name": "swebench_verified", "index_path": str(dataset / "instances.jsonl")},
+        "dataset": {"name": "swebench_verified", "index_path": str(dataset / "instances.jsonl")},
         "agent": agent,
         "backend": {"type": "vllm", "model": "org/model", "endpoint": "/v1/chat/completions"},
         "experiment": {"task_num": 3, "max_concurrency": 2},
@@ -936,14 +936,12 @@ def test_optional_config_defaults_and_relative_interpreter(tmp_path):
     ("manifest", "error"),
     [
         (None, "Run manifest not found"),
-        ({"config": {"dataset": {"name": "swebench_verified"}}}, "config.benchmark.name"),
-        ({"config": {"dataset": {}, "benchmark": {"name": "workspacebench"}}}, "obsolete config.dataset"),
-        ({"config": {"benchmark": {}}}, "config.benchmark.name"),
-        ({"config": {"benchmark": None}}, "config.benchmark.name"),
-        ({"config": {"benchmark": {"name": ""}}}, "config.benchmark.name"),
+        ({"config": {"dataset": {}}}, "config.dataset.name"),
+        ({"config": {"dataset": None}}, "config.dataset.name"),
+        ({"config": {"dataset": {"name": ""}}}, "config.dataset.name"),
     ],
 )
-def test_evaluate_requires_benchmark_in_run_manifest(tmp_path, caplog, manifest, error):
+def test_evaluate_requires_dataset_in_run_manifest(tmp_path, caplog, manifest, error):
     path = tmp_path / "manifest.json"
     if manifest is not None:
         atomic_write_json(path, manifest)

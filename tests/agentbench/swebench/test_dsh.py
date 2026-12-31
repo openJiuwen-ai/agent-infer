@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import dsh
 from agentinfer.agentbench.benchkit.swebench.container import ContainerRuntime, ContainerTimeout, ExecResult
 from tests.helpers.marks import test_marks

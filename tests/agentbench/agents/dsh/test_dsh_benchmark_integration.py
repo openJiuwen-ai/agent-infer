@@ -19,7 +19,7 @@ import yaml
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.dsh.runner import run_dsh
 from agentinfer.agentbench.agents.dsh.transcript import DshTranscriptNormalizer, load_session_log
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from tests.agentbench.helpers.dsh_mock_server import DshMockServer, seed_tasks
 from tests.helpers.marks import test_marks
 
@@ -57,7 +57,7 @@ def real_request(tmp_path, dsh_executable):
 
 @pytest.mark.parametrize("profile", ["single", "plan-subagent"])
 def test_real_dsh_benchmark_two_concurrent_tasks(tmp_path, dsh_executable, profile):
-    benchmark = seed_tasks(tmp_path, 2)
+    dataset = seed_tasks(tmp_path, 2)
     with DshMockServer(profile, concurrent_tasks=2) as server:
         config = {
             "experiment": {
@@ -67,7 +67,7 @@ def test_real_dsh_benchmark_two_concurrent_tasks(tmp_path, dsh_executable, profi
                 "run_timeout_seconds": 120,
                 "patch_flush_seconds": 0,
             },
-            "benchmark": benchmark,
+            "dataset": dataset,
             "agent": {"type": "dsh", "profile": profile, "executable": dsh_executable, "context_window": 32768},
             "backend": {"base_url": server.base_url, "model": "dsh-test", "endpoint": "/v1/chat/completions"},
         }

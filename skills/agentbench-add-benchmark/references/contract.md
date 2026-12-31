@@ -7,10 +7,10 @@ trusted code directories. The package also ships its own manifests under `agenti
 
 ## Selecting a benchmark
 
-Set `benchmark.name` in the run YAML to the plugin ID. The CLI equivalent is `run --benchmark-name <id>`.
-`AgentBenchConfig.benchmark` holds a `BenchmarkConfig`. Import `Task`, `prepare_benchmark` and `PreparedBenchmark`
-from `agentinfer.agentbench.benchkit.benchmark`. A prepared row must carry the same ID in `benchmark`.
-Keep upstream dataset names and third-party options unchanged.
+Set `dataset.name` in the run YAML to the benchmark plugin ID. Use `run --dataset-name <id>` for a CLI override.
+`AgentBenchConfig.dataset` holds a `DatasetConfig`. Import `Task`, `prepare_dataset` and `PreparedDataset`
+from `agentinfer.agentbench.benchkit.dataset`. Standard plugin rows carry the same ID in `benchmark`,
+which becomes `Task.benchmark`. Existing built-in indexes and archived runs keep their original formats.
 
 ## Declaration and task
 
@@ -51,7 +51,7 @@ manifest and directory. Inherit the default constructor and override only requir
 | `evaluate(context)` | Return `EvaluationResult` from `benchkit.plugin_evaluation` with an official finite score and JSON evidence. |
 
 Standard preparation publishes `instances.jsonl`, `task-lists/all.txt` and `manifest.json`.
-Preserve task-list order. Set `benchmark.selection_path` for a different list. Keep runtime secrets in environment
+Preserve task-list order. Set `dataset.selection_path` for a different list. Keep runtime secrets in environment
 variables. The benchmark records plugin and data versions, selected IDs, task plans and proxy requests.
 
 ## Execution and environments

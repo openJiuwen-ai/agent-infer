@@ -182,7 +182,7 @@ role snapshots and concurrent task copies.
 vllm bench serve --agentinfer prepare workspacebench --config agentinfer/agentbench/configs/workspacebench_vllm.yaml
 ```
 
-`prepare` and `run` share the YAML `benchmark.output_dir`. Custom relative paths resolve from the repository root
+`prepare` and `run` share the YAML `dataset.output_dir`. Custom relative paths resolve from the repository root
 inside a checkout and from the current working directory elsewhere.
 To override it for one invocation, pass `--output-dir PATH` to each command. The default is
 `agentinfer/agentbench/data/workspacebench/`. In each case, `prepare` puts the official source in
@@ -207,7 +207,7 @@ Workspace-Bench uses a system Python under `/usr` to prepare a separate environm
 `openpyxl`, and `python-pptx`. On the first run, `uv` fetches these packages during preflight. Set
 `UV_DEFAULT_INDEX` when using a package mirror.
 JiuwenBox mounts the environment read-only and checks it before starting the agent.
-Set `benchmark.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
+Set `dataset.workspacebench_python_packages` to a complete list of `name==version` pins to add or remove packages.
 Runs reuse the environment for the same interpreter and package list.
 Tools such as LibreOffice, Poppler, and Pandoc depend on the host installation.
 JiuwenSwarm calls file and Bash tools within JiuwenBox. DSH uses its native `workspace-write` sandbox and
@@ -253,7 +253,7 @@ docker build -t agentinfer/workspacebench:3fbd0f1 -f docker/workspacebench.Docke
 ```
 
 Run `vllm bench serve --agentinfer evaluate --result-path results/wsb-jiuwen-host` with a trusted Anthropic-compatible judge.
-Keep `manifest.json` in the run directory. The standalone `evaluate` command uses its `config.benchmark.name`
+Keep `manifest.json` in the run directory. The standalone `evaluate` command uses its `config.dataset.name`
 to select the evaluator.
 The first terminal invocation prompts for the judge base URL, model ID, and API key with hidden key input. It saves
 the settings to `~/.config/agentinfer/workspacebench-judge.yaml` with owner-only access and loads them on later runs.

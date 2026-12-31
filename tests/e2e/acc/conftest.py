@@ -57,9 +57,7 @@ def _artifact_root(config: pytest.Config) -> Path:
     if feature == "all" and selected_file:
         case = cases[0]
         feature = (
-            "terminalbench"
-            if case.benchmark_params.get("prepare_benchmark") == "terminalbench"
-            else case.scenario.value
+            "terminalbench" if case.benchmark_params.get("prepare_dataset") == "terminalbench" else case.scenario.value
         )
     bases = {case.deploy.result_root for case in cases} or {Path("tests/run/acc")}
     if len(bases) != 1:

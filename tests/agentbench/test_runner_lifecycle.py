@@ -10,8 +10,8 @@ import httpx
 import pytest
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunResult
-from agentinfer.agentbench.benchkit.benchmark import Task
 from agentinfer.agentbench.benchkit.config import AgentBenchConfig
+from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.runner import RunContext, _run_single_task, check_preflight
 from agentinfer.agentbench.request_proxy import RequestProxyCloseResult
 from tests.helpers.marks import test_marks
@@ -23,7 +23,7 @@ def _context(tmp_path: Path, *, router: bool = False) -> RunContext:
     config = AgentBenchConfig.model_validate(
         {
             "experiment": {"result_dir": str(tmp_path)},
-            "benchmark": {"cache_dir": str(tmp_path / "cache")},
+            "dataset": {"cache_dir": str(tmp_path / "cache")},
             "backend": {
                 "base_url": "http://router:8400" if router else "http://vllm:8000",
             },
@@ -88,7 +88,7 @@ def _run_config(tmp_path: Path) -> AgentBenchConfig:
     return AgentBenchConfig.model_validate(
         {
             "experiment": {"result_dir": str(tmp_path / "run")},
-            "benchmark": {"cache_dir": str(tmp_path / "cache")},
+            "dataset": {"cache_dir": str(tmp_path / "cache")},
             "backend": {"base_url": "http://router:8400", "metrics_url": "http://vllm:8000/metrics"},
         }
     )
@@ -142,7 +142,7 @@ def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeo
 
     _patch_successful_run(monkeypatch)
     config = _run_config(tmp_path)
-    config.benchmark.name = "terminalbench"
+    config.dataset.name = "terminalbench"
     config.experiment.run_timeout_seconds = 10
     selected = (_task(),)
     monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: selected)
@@ -185,7 +185,7 @@ def test_terminalbench_image_failure_finalizes_without_starting_model_collection
 
     _patch_successful_run(monkeypatch)
     config = _run_config(tmp_path)
-    config.benchmark.name = "terminalbench"
+    config.dataset.name = "terminalbench"
 
     def images(*_args, **_kwargs):
         raise RuntimeError("image download failed")

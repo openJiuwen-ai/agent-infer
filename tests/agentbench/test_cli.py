@@ -317,9 +317,9 @@ def test_run_without_config_uses_defaults_and_omits_config_path(
     assert main(["run", "--task-num", "2"]) == 0
     call = runner.run_benchmark.await_args
     assert call.args[0].experiment.task_num == 2
-    assert call.args[0].benchmark.index_path == tmp_path / "data/swebench/instances.jsonl"
-    assert call.args[0].benchmark.selection_path == tmp_path / "data/swebench/task-lists/default.txt"
-    assert call.args[0].benchmark.cache_dir == tmp_path / "data/swebench/repo-cache"
+    assert call.args[0].dataset.index_path == tmp_path / "data/swebench/instances.jsonl"
+    assert call.args[0].dataset.selection_path == tmp_path / "data/swebench/task-lists/default.txt"
+    assert call.args[0].dataset.cache_dir == tmp_path / "data/swebench/repo-cache"
     assert "config_path" not in call.kwargs["cli_metadata"]
     assert call.kwargs["cli_metadata"]["overrides"] == {"task_num": 2}
 
@@ -338,7 +338,7 @@ def mock_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncMock
 def test_terminalbench_run_uses_its_own_correctness_path(monkeypatch, mock_benchmark, with_correctness, scored, code):
     monkeypatch.setattr(cli, "_evaluation_config", lambda *_: pytest.fail("SWE-bench evaluation config loaded"))
     monkeypatch.setattr(cli, "_evaluate", lambda *_: pytest.fail("SWE-bench evaluator started"))
-    argv = ["run", "--benchmark-name", "terminalbench"]
+    argv = ["run", "--dataset-name", "terminalbench"]
     if with_correctness:
         argv.append("--with-correctness")
     if scored is not None:
@@ -690,27 +690,27 @@ def test_summarize_passes_figures_directory(tmp_path: Path, monkeypatch: pytest.
     ]
 
 
-@pytest.mark.parametrize("benchmark_name", ["swebench", "terminalbench", "workspacebench"])
+@pytest.mark.parametrize("dataset_name", ["swebench", "terminalbench", "workspacebench"])
 @pytest.mark.parametrize("custom_dir", [None, "custom-data"])
 def test_prepare_output_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, benchmark_name: str, custom_dir: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset_name: str, custom_dir: str | None
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    args = ["prepare", benchmark_name]
-    expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data" / benchmark_name
-    if benchmark_name == "swebench":
+    args = ["prepare", dataset_name]
+    expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data" / dataset_name
+    if dataset_name == "swebench":
         expected = tmp_path / "data/swebench"
     if custom_dir is not None:
         args.extend(["--output-dir", custom_dir])
         expected = tmp_path / custom_dir
 
     prepare = Mock(return_value=types.SimpleNamespace(rows=1, index_path=expected / "instances.jsonl"))
-    if benchmark_name == "workspacebench":
+    if dataset_name == "workspacebench":
         monkeypatch.setattr("agentinfer.agentbench.benchkit.workspacebench.prepare.prepare", prepare)
         expected_args: tuple[object, ...] = (expected,)
     else:
-        monkeypatch.setattr("agentinfer.agentbench.benchkit.benchmark.prepare_benchmark", prepare)
-        expected_args = (benchmark_name, expected)
+        monkeypatch.setattr("agentinfer.agentbench.benchkit.dataset.prepare_dataset", prepare)
+        expected_args = (dataset_name, expected)
 
     assert main(args) == 0
     prepare.assert_called_once_with(*expected_args)
@@ -733,7 +733,7 @@ def test_workspacebench_prepare_and_run_use_same_data_root(
     configs = tmp_path / "configs"
     configs.mkdir()
     yaml_path = configs / "wsb.yaml"
-    yaml_path.write_text("benchmark:\n  name: workspacebench\n  output_dir: custom-data\n")
+    yaml_path.write_text("dataset:\n  name: workspacebench\n  output_dir: custom-data\n")
     cwd = (checkout if inside_checkout else tmp_path) / "work"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -749,31 +749,31 @@ def test_workspacebench_prepare_and_run_use_same_data_root(
 
     assert main(["run", *flags]) == 0
     run = mock_benchmark.await_args.args[0]
-    assert run.benchmark.output_dir == expected
-    assert run.benchmark.index_path == expected / "instances.jsonl"
-    assert run.benchmark.selection_path == expected / "task-lists/all.txt"
+    assert run.dataset.output_dir == expected
+    assert run.dataset.index_path == expected / "instances.jsonl"
+    assert run.dataset.selection_path == expected / "task-lists/all.txt"
 
 
 def test_workspacebench_run_index_overrides_yaml_directory(tmp_path, mock_benchmark):
     config = tmp_path / "wsb.yaml"
-    config.write_text("benchmark:\n  name: workspacebench\n  output_dir: yaml-data\n")
+    config.write_text("dataset:\n  name: workspacebench\n  output_dir: yaml-data\n")
     index = tmp_path / "cli-data" / "instances.jsonl"
     assert main(["run", "--config", str(config), "--index-path", str(index)]) == 0
-    benchmark = mock_benchmark.await_args.args[0].benchmark
-    assert benchmark.index_path == index
-    assert benchmark.selection_path == index.parent / "task-lists/all.txt"
+    dataset = mock_benchmark.await_args.args[0].dataset
+    assert dataset.index_path == index
+    assert dataset.selection_path == index.parent / "task-lists/all.txt"
 
 
 def test_workspacebench_run_without_config_uses_package_data(tmp_path, monkeypatch, mock_benchmark):
     monkeypatch.chdir(tmp_path)
-    assert main(["run", "--benchmark-name", "workspacebench"]) == 0
+    assert main(["run", "--dataset-name", "workspacebench"]) == 0
     expected = Path(__file__).resolve().parents[2] / "agentinfer/agentbench/data/workspacebench"
-    assert mock_benchmark.await_args.args[0].benchmark.index_path == expected / "instances.jsonl"
+    assert mock_benchmark.await_args.args[0].dataset.index_path == expected / "instances.jsonl"
 
 
-def test_prepare_rejects_unsupported_benchmark() -> None:
-    with pytest.raises(ValueError, match="unsupported benchmark: other"):
-        _prepare(types.SimpleNamespace(benchmark="other", output_dir=Path("unused"), with_images=False, task_nums=None))
+def test_prepare_rejects_unsupported_dataset() -> None:
+    with pytest.raises(ValueError, match="unsupported benchmark dataset: other"):
+        _prepare(types.SimpleNamespace(dataset="other", output_dir=Path("unused"), with_images=False, task_nums=None))
 
 
 @pytest.mark.parametrize(
@@ -852,12 +852,12 @@ def test_terminalbench_example_config_matches_prepare_default(tmp_path: Path, mo
     root = Path(__file__).resolve().parents[2]
     config = load_config(root / "agentinfer/agentbench/configs/terminalbench_vllm.yaml")
     captured = []
-    benchmark = types.ModuleType("agentinfer.agentbench.benchkit.benchmark")
-    benchmark.prepare_benchmark = lambda name, output: (
+    dataset = types.ModuleType("agentinfer.agentbench.benchkit.dataset")
+    dataset.prepare_dataset = lambda name, output: (
         captured.append(output) or types.SimpleNamespace(rows=1, index_path=output / "instances.jsonl")
     )
-    monkeypatch.setitem(sys.modules, benchmark.__name__, benchmark)
+    monkeypatch.setitem(sys.modules, dataset.__name__, dataset)
     monkeypatch.chdir(tmp_path)
     assert main(["prepare", "terminalbench"]) == 0
-    assert captured == [config.benchmark.index_path.parent]
-    assert config.benchmark.selection_path == captured[0] / "task-lists/all.txt"
+    assert captured == [config.dataset.index_path.parent]
+    assert config.dataset.selection_path == captured[0] / "task-lists/all.txt"

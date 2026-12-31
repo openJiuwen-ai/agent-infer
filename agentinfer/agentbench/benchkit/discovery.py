@@ -122,7 +122,7 @@ def discover() -> dict[str, Path]:
 def declaration(name: str) -> tuple[PluginManifest, Path]:
     path = discover().get(name)
     if path is None:
-        raise ValueError(f"unsupported benchmark: {name}")
+        raise ValueError(f"unsupported benchmark dataset: {name}")
     try:
         manifest = PluginManifest.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except (yaml.YAMLError, ValueError) as exc:

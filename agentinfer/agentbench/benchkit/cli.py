@@ -242,15 +242,15 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AgentInfer benchmark harness")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    prepare = commands.add_parser("prepare", help="Prepare benchmark inputs", allow_abbrev=False)
-    prepare.add_argument("benchmark", help="Benchmark plugin ID (swebench is an alias for swebench_verified)")
-    prepare.add_argument("--config", type=Path, help="Benchmark YAML used by run")
+    prepare = commands.add_parser("prepare", help="Prepare benchmark dataset inputs", allow_abbrev=False)
+    prepare.add_argument("dataset", help="Benchmark plugin ID (swebench is an alias for swebench_verified)")
+    prepare.add_argument("--config", type=Path, help="Dataset YAML used by run")
     prepare.add_argument(
         "--output-dir",
         type=Path,
         help=(
-            "Defaults to data/swebench for SWE-bench and agentinfer/agentbench/data/<benchmark> "
-            "for Terminal-Bench and Workspace-Bench. Other plugins use .cache/agentbench/<benchmark>."
+            "Defaults to data/swebench for SWE-bench and agentinfer/agentbench/data/<dataset> "
+            "for Terminal-Bench and Workspace-Bench. Other plugins use .cache/agentbench/<dataset>."
         ),
     )
     prepare.add_argument(
@@ -266,7 +266,7 @@ def _parser() -> argparse.ArgumentParser:
 
     run = commands.add_parser("run", help="Run one benchmark")
     run.add_argument("--config", type=Path, default=None)
-    run.add_argument("--with-correctness", action="store_true", help="Run the benchmark's official correctness checks")
+    run.add_argument("--with-correctness", action="store_true", help="Run the dataset's official correctness checks")
     run.add_argument(
         "--evaluation-config",
         type=Path,
@@ -292,7 +292,9 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--confidence", type=float, default=0.95)
     compare.add_argument("--json", action="store_true")
 
-    evaluate = commands.add_parser("evaluate", help="Evaluate outputs with the official benchmark harness")
+    evaluate = commands.add_parser(
+        "evaluate", help="Evaluate benchmark outputs with the dataset-specific official harness"
+    )
     evaluate.add_argument("--result-path", type=Path, required=True)
     evaluate.add_argument(
         "--config", type=Path, help="Optional evaluation YAML; defaults to the current Python environment"
@@ -312,11 +314,11 @@ def main(argv: list[str] | None = None, *, cli_metadata: dict[str, object] | Non
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command == "prepare":
-        if args.benchmark not in (set(discover()) - {"smoke"}) | {"swebench"}:
-            parser.error(f"unsupported benchmark: {args.benchmark}")
-        if args.benchmark != "terminalbench" and (args.with_images or args.task_nums is not None):
+        if args.dataset not in (set(discover()) - {"smoke"}) | {"swebench"}:
+            parser.error(f"unsupported benchmark dataset: {args.dataset}")
+        if args.dataset != "terminalbench" and (args.with_images or args.task_nums is not None):
             parser.error("--with-images and --task-nums are only supported for terminalbench prepare")
-        if args.config is not None and args.benchmark in {"swebench", "swebench_verified", "terminalbench"}:
+        if args.config is not None and args.dataset in {"swebench", "swebench_verified", "terminalbench"}:
             parser.error("prepare --config applies to workspacebench and standard plugins")
         if args.task_nums is not None and args.task_nums < 1:
             parser.error("--task-nums must be positive")
@@ -354,22 +356,19 @@ def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         manifest = args.result_path / "manifest.json"
         try:
             saved = json.loads(manifest.read_text(encoding="utf-8"))["config"]
-            benchmark = saved["benchmark"]["name"]
-            if "dataset" in saved:
-                logger.error("%s contains obsolete config.dataset. Migrate to config.benchmark.", manifest)
-                return 1
+            dataset = saved["dataset"]["name"]
         except FileNotFoundError:
             logger.error("Run manifest not found: %s", manifest)
             return 1
         except (OSError, ValueError) as exc:
             parser.error(f"Cannot read {manifest}: {exc}")
         except (KeyError, TypeError):
-            benchmark = None
-        if not isinstance(benchmark, str) or not benchmark.strip():
-            logger.error("%s must contain a nonempty string at config.benchmark.name", manifest)
+            dataset = None
+        if not isinstance(dataset, str) or not dataset.strip():
+            logger.error("%s must contain a nonempty string at config.dataset.name", manifest)
             return 1
         try:
-            spec, _ = declaration(benchmark)
+            spec, _ = declaration(dataset)
         except ValueError as exc:
             logger.error("%s", exc)
             return 1
@@ -380,12 +379,12 @@ def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
             or recorded.get("version") != spec.version
             or recorded.get("api_version") != spec.api_version
         ):
-            logger.error("Archived plugin identity/version does not match %s", benchmark)
+            logger.error("Archived plugin identity/version does not match %s", dataset)
             return 1
         if spec.evaluation.mode != "post_run":
-            logger.error("%s does not support post-run evaluation", benchmark)
+            logger.error("%s does not support post-run evaluation", dataset)
             return 1
-        return _evaluate(args.result_path, _evaluation_config(args.config, parser, benchmark), args.output_dir)
+        return _evaluate(args.result_path, _evaluation_config(args.config, parser, dataset), args.output_dir)
 
     from .evaluation.compare import compare_correctness
 
@@ -399,10 +398,10 @@ def _correctness(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
 
 
 def _evaluation_config(
-    path: Path | None, parser: argparse.ArgumentParser, benchmark: str
+    path: Path | None, parser: argparse.ArgumentParser, dataset: str
 ) -> tuple[BenchmarkPlugin, object]:
     try:
-        plugin = load_plugin(benchmark)
+        plugin = load_plugin(dataset)
         return plugin, plugin.evaluation_config(path)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -421,7 +420,7 @@ def _evaluate(run_dir: Path, evaluation: tuple[BenchmarkPlugin, object], output_
 
 
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata: dict[str, object]) -> int:
-    """Dispatch benchmark execution and benchmark-specific correctness checks."""
+    """Dispatch benchmark execution and dataset-specific correctness checks."""
 
     from .runner import run_benchmark
 
@@ -430,9 +429,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
     overrides = _schema_override_payload(args, _OVERRIDES)
     if args.index_path is not None:
         # An explicit index supersedes the Workspace-Bench directory shorthand in YAML.
-        overrides["benchmark"].setdefault("output_dir", None)
+        overrides["dataset"].setdefault("output_dir", None)
     config = load_config(args.config, overrides=overrides)
-    spec, _ = declaration(config.benchmark.name)
+    spec, _ = declaration(config.dataset.name)
     mode = spec.evaluation.mode
     if mode != "post_run" and args.evaluation_config is not None:
         parser.error("--evaluation-config requires a post_run evaluator")
@@ -441,7 +440,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser, cli_metadata
     if mode == "none" and args.with_correctness:
         parser.error(f"{spec.id} has no official evaluator. Run without --with-correctness")
     evaluation = (
-        _evaluation_config(args.evaluation_config, parser, config.benchmark.name)
+        _evaluation_config(args.evaluation_config, parser, config.dataset.name)
         if args.with_correctness and mode == "post_run"
         else None
     )
@@ -510,22 +509,22 @@ def _compare(args: argparse.Namespace) -> None:
 
 
 def _prepare(args: argparse.Namespace) -> None:
-    """Prepare the selected benchmark."""
+    """Prepare the selected benchmark dataset."""
 
-    from .benchmark import prepare_benchmark
+    from .dataset import prepare_dataset
 
-    if args.benchmark in {"swebench", "swebench_verified"}:
-        default_dir = load_config().benchmark.index_path.parent
+    if args.dataset in {"swebench", "swebench_verified"}:
+        default_dir = load_config().dataset.index_path.parent
     elif getattr(args, "config", None) is not None:
-        benchmark = load_config(args.config).benchmark
-        if benchmark.name != args.benchmark:
-            raise ValueError(f"prepare {args.benchmark} requires benchmark.name: {args.benchmark} in --config")
-        default_dir = benchmark.index_path.parent
+        dataset = load_config(args.config).dataset
+        if dataset.name != args.dataset:
+            raise ValueError(f"prepare {args.dataset} requires dataset.name: {args.dataset} in --config")
+        default_dir = dataset.index_path.parent
     else:
-        default_dir = default_data_dir(args.benchmark)
+        default_dir = default_data_dir(args.dataset)
     output_dir = _resolve_cli_path(args.output_dir) if args.output_dir is not None else default_dir
     if args.with_images:
-        prepared = prepare_benchmark(args.benchmark, output_dir, with_images=True, task_nums=args.task_nums)
+        prepared = prepare_dataset(args.dataset, output_dir, with_images=True, task_nums=args.task_nums)
     else:
-        prepared = prepare_benchmark(args.benchmark, output_dir)
+        prepared = prepare_dataset(args.dataset, output_dir)
     logger.info("Prepared %s rows at %s", prepared.rows, prepared.index_path)

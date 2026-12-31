@@ -298,7 +298,7 @@ def evaluate(run: Path, config: JudgeConfig, output_dir: Path | None = None) -> 
     atomic_write_json(
         directory / "correctness.json",
         {
-            "benchmark": "workspacebench",
+            "dataset": "workspacebench",
             "source_run_id": run.name,
             "source": manifest["source"],
             "image_id": judge_image,

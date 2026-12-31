@@ -17,7 +17,7 @@ import pytest
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
 from agentinfer.agentbench.agents.dsh.runner import _classify, run_dsh
 from agentinfer.agentbench.agents.dsh.transcript import is_turn_complete, load_session_log
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready", timeout=20)

@@ -25,7 +25,7 @@
   "benchmark_params": [
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -40,7 +40,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -55,7 +55,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -70,7 +70,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -84,7 +84,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -99,7 +99,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -116,7 +116,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",
@@ -130,7 +130,7 @@
     },
     {
       "config": "tests/e2e/function/agentbench/smoke_vllm.yaml",
-      "prepare_benchmark": "smoke",
+      "prepare_dataset": "smoke",
       "prepare_output_dir": "test-results/function/smoke-inputs",
       "host": "127.0.0.1",
       "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8",

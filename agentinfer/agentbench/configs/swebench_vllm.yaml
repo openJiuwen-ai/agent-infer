@@ -16,7 +16,7 @@ experiment:
   prompt_delivery_timeout_seconds: 30  # wait for proof that agent received the prompt
 
 # === Dataset: which tasks to run ===
-benchmark:
+dataset:
   name: swebench_verified
   index_path: ../data/swebench/instances.jsonl  # local SWE-bench task metadata index
   selection_path: ../data/swebench/task-lists/default.txt  # ordered task IDs

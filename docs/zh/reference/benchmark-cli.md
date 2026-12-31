@@ -38,9 +38,9 @@ vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
-| `benchmark` | 是 | 已发现的插件 ID，`smoke` 除外。`swebench` 表示 `swebench_verified`。 |
-| `--config PATH` | 否 | Workspace-Bench 或标准插件的运行配置。命令行 `--output-dir` 优先于 `benchmark.output_dir`。 |
-| `--output-dir PATH` | 否 | SWE-bench 默认使用当前目录下的 `data/swebench`，Terminal-Bench 和 Workspace-Bench 使用 `agentinfer/agentbench/data/<benchmark>`，外部插件使用 `.cache/agentbench/<benchmark>`。显式传入的相对路径按当前工作目录解析。 |
+| `dataset` | 是 | 可选 `swebench`、`terminalbench`、`workspacebench`。 |
+| `--config PATH` | 否 | Workspace-Bench 的运行配置。命令行 `--output-dir` 优先于 `dataset.output_dir`。 |
+| `--output-dir PATH` | 否 | SWE-bench 默认使用当前目录下的 `data/swebench`，其余数据集默认使用仓库根目录下的 `agentinfer/agentbench/data/<dataset>`。显式传入的相对路径按当前工作目录解析。 |
 | `--with-images` | 否 | 仅 Terminal-Bench：准备解题和评分镜像，支持在完整且版本匹配的数据目录上追加。 |
 | `--task-nums INT` | 否 | 仅 Terminal-Bench：累计准备 `all.txt` 中前 N 题的镜像，N ≥ 1，须搭配 `--with-images`。省略时准备全部，不裁剪索引。 |
 
@@ -65,10 +65,10 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--result-dir PATH` | 目录路径 | `experiment.result_dir` |
 | `--max-concurrency INT` | `>= 1` | `experiment.max_concurrency` |
 | `--timeout INT` | 秒，`>= 1` | `experiment.task_timeout_seconds` |
-| `--benchmark-name NAME` | 评测基准 ID | `benchmark.name` |
-| `--index-path PATH` | 文件路径 | `benchmark.index_path` |
-| `--output-dir PATH` | 目录路径 | `benchmark.output_dir`，Workspace-Bench 或标准插件准备好的数据目录。 |
-| `--selection-path PATH` | 文件路径 | `benchmark.selection_path`。Workspace-Bench 始终使用 `task-lists/all.txt`，用 `--task-num N` 取前 N 个实例。 |
+| `--dataset-name NAME` | 数据集名称 | `dataset.name` |
+| `--index-path PATH` | 文件路径 | `dataset.index_path` |
+| `--output-dir PATH` | 目录路径 | `dataset.output_dir`，Workspace-Bench 准备好的数据目录。 |
+| `--selection-path PATH` | 文件路径 | `dataset.selection_path`。Workspace-Bench 始终使用 `task-lists/all.txt`，用 `--task-num N` 取前 N 个实例。 |
 | `--agent-type {claude,jiuwenswarm,dsh}` | 枚举 | `agent.type` |
 | `--agent-profile PROFILE` | 枚举 | `agent.profile` |
 | `--agent-executable PATH` | 路径或命令名 | `agent.executable` |
@@ -78,7 +78,7 @@ vllm bench serve --agentinfer run --config PATH [OVERRIDES]
 | `--model NAME` | 字符串 | `backend.model` |
 | `--endpoint PATH` | API 路径 | `backend.endpoint` |
 
-配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `benchmark.output_dir` 若为自定义相对路径，
+配置优先级为内置默认值、YAML、显式 CLI 覆盖。Workspace-Bench 的 `dataset.output_dir` 若为自定义相对路径，
 在代码仓内以仓库根目录为基准，在仓库外以当前工作目录为基准。
 其他 YAML 相对路径以 YAML 文件目录为基准，CLI 相对路径以当前工作目录为基准。未知 YAML 字段会被拒绝。
 Router 使用 `--base-url` 指向透明转发端点，`--metrics-url` 指向 vLLM 指标端点。
@@ -100,7 +100,7 @@ SWE-bench 开启 `--with-correctness` 后，评测配置在运行前校验，默
 ## Workspace-Bench 的 `evaluate`
 
 `evaluate --result-path RUN_DIR [--config YAML] [--output-dir DIR]` 根据 `manifest.json` 中的
-`config.benchmark.name` 选择裁判。Workspace-Bench 裁判 YAML 支持 `baseUrl`、`model`、`apiKey`，以及可选的
+`config.dataset.name` 选择裁判。Workspace-Bench 裁判 YAML 支持 `baseUrl`、`model`、`apiKey`，以及可选的
 `model_name` 和 `timeout_seconds`（每题默认 3600 秒）。未传 YAML 时可以同时设置 `JUDGE_BASE_URL`、
 `JUDGE_MODEL` 和 `JUDGE_API_KEY` 提供连接配置。全部选中任务获评时退出码为 0，评分不完整时为 1。
 

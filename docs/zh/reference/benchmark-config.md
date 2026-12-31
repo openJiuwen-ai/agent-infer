@@ -16,7 +16,7 @@ experiment:
   cleanup_timeout_seconds: 10.0
   prompt_delivery_timeout_seconds: 30
 
-benchmark:
+dataset:
   name: swebench_verified
   index_path: data/swebench/instances.jsonl
   selection_path: data/swebench/task-lists/default.txt
@@ -59,17 +59,11 @@ request_proxy:
 
 DSH 将清理预算耗尽记录为 `cleanup_timeout`，保留已有的任务超时或取消原因，并将清理详情写入 `dsh-run-status.json`。日志较大或存储较慢时可增大预算；任务成功仍要求会话证据通过校验。
 
-## `benchmark`
-
-运行配置使用顶层 `benchmark`，可通过 `run --benchmark-name` 覆盖基准名称。
-旧配置节 `dataset` 和参数 `--dataset-name` 已移除。升级时在空目录重新准备数据。
-对比或重评旧运行前，请先迁移运行清单和索引的副本，或使用原版本复核。
-`AGENTBENCH_PLUGIN_ROOT` 用于指定可信的外部插件根目录，须为绝对路径。
-外部插件默认使用 `.cache/agentbench/<id>` 存放数据。
+## `dataset`
 
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
-| `name` | `swebench_verified` | 已发现的插件 ID。内置插件包括 `swebench_verified`、`terminalbench`、`workspacebench`、`smoke`。 |
+| `name` | `swebench_verified` | 支持 `swebench_verified`、`terminalbench`、`workspacebench`、`smoke`。 |
 | `index_path` | `data/swebench/instances.jsonl` | JSONL 格式的任务索引。 |
 | `output_dir` | `agentinfer/agentbench/data/workspacebench/` | Workspace-Bench 的 `prepare` 和 `run` 共用的数据目录，包含 `instances.jsonl`、`task-lists/all.txt` 和 `upstream/`。已有配置也可通过 `index_path` 定位数据目录。 |
 | `selection_path` | `data/swebench/task-lists/default.txt` | 按行排列、保持顺序的任务 ID。 |
@@ -83,7 +77,7 @@ Workspace-Bench 始终读取索引同级目录中的 `task-lists/all.txt`，通�
 | 字段 | 默认值 | 约束和含义 |
 | --- | --- | --- |
 | `type` | `claude` | `claude`、`jiuwenswarm`、`dsh` 或 `zcode`。 |
-| `sandbox` | `local` | `local` 或 `container`。`container` 目前仅支持 `benchmark.name: swebench_verified` 且 `type: dsh`。 |
+| `sandbox` | `local` | `local` 或 `container`。`container` 目前仅支持 `dataset.name: swebench_verified` 且 `type: dsh`。 |
 | `profile` | `single` | Claude/DSH/ZCode：`single` 或 `plan-subagent`；JiuwenSwarm：`agent.code.normal` 或 `team.code.normal`（兼容 `code.normal`、`code.team`）。 |
 | `executable` | `claude` | Agent CLI 命令名或路径。 |
 | `tmux_startup_seconds` | `2.0` | tmux 会话启动等待时间，必须 `>= 0`。 |
@@ -149,7 +143,7 @@ Claude Code 或 JiuwenSwarm 配置了 `backend.api_key_env` 时，BenchKit 读�
 
 ## 路径解析
 
-YAML 中 Workspace-Bench 的 `benchmark.output_dir` 相对于代码仓根目录解析。
+YAML 中 Workspace-Bench 的 `dataset.output_dir` 相对于代码仓根目录解析。
 在仓库外运行时，默认目录仍位于已安装的包中，自定义相对路径以当前工作目录为基准。
 其他数据集路径、`result_dir` 和包含目录的 `agent.executable` 相对于 YAML 文件所在目录解析。仅包含命令名
 的 `agent.executable` 由 `PATH` 查找。CLI 覆盖中的路径相对于调用命令时的当前目录解析。

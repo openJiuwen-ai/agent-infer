@@ -13,8 +13,8 @@ from agentinfer.agentbench.agents import AgentRunOutcome, AgentRunRequest, Agent
 from agentinfer.agentbench.agents.dispatch import run_agent
 from agentinfer.agentbench.agents.preflight import check_agent_preflight
 from agentinfer.agentbench.agents.registry import RUNTIMES, get_runtime
-from agentinfer.agentbench.benchkit.benchmark import Task
 from agentinfer.agentbench.benchkit.config import AgentConfig
+from agentinfer.agentbench.benchkit.dataset import Task
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

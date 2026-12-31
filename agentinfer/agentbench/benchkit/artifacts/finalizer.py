@@ -134,20 +134,20 @@ class RunFinalizer:
             "reason": capture.reason if capture else "collection failed",
             "metadata": {},
         }
-        benchmark = self._ctx.manifest.config.get("benchmark")
+        dataset = self._ctx.manifest.config.get("dataset")
         plugin = self._ctx.manifest.config.get("plugin")
         inline = isinstance(plugin, dict) and plugin.get("evaluation_mode") == "inline"
         if (
-            not isinstance(benchmark, dict)
-            or (benchmark.get("name") != "terminalbench" and not inline)
+            not isinstance(dataset, dict)
+            or (dataset.get("name") != "terminalbench" and not inline)
             or not capture
             or not capture.available
         ):
             return legacy
         source = capture.metadata
         keys = (
+            "dataset",
             "benchmark",
-            "source",
             "scope",
             "planned_trials",
             "scored_trials",

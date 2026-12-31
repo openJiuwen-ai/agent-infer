@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 
 from ..agents import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
 from ..agents.instructions import profile_instruction
-from .benchmark import Task
 from .common import atomic_write_json
+from .dataset import Task
 from .plugin import BenchmarkPlugin, EnvironmentSpec, OutputSpec, TaskInstruction
 
 if TYPE_CHECKING:
@@ -220,7 +220,7 @@ class Environment:
                     await asyncio.gather(worker, return_exceptions=True)
                     raise
         elif context.plan.spec.kind == "file_workspace":
-            root = context.config.benchmark.index_path.parent.resolve()
+            root = context.config.dataset.index_path.parent.resolve()
             await _file_operation(_copy_inputs, root, context.plan.spec.input_dir, context.workspace)
         else:
             raise ValueError(f"Unsupported workspace: {context.plan.spec.kind}")

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from ..benchkit.benchmark import Task
+from ..benchkit.dataset import Task
 
 if TYPE_CHECKING:
     from .contracts import AgentPreflightReport, AgentRunRequest, AgentRunResult

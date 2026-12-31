@@ -7,7 +7,7 @@ experiment:
   patch_flush_seconds: 3
   prompt_delivery_timeout_seconds: 30
 
-benchmark:
+dataset:
   name: smoke
   index_path: ../data/smoke/instances.jsonl
   selection_path: ../data/smoke/task-lists/default.txt

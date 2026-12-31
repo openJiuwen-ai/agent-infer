@@ -14,8 +14,8 @@ import httpx
 import uvicorn
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest, AgentRunResult, TerminationReason
-from agentinfer.agentbench.benchkit.benchmark import Task
 from agentinfer.agentbench.benchkit.common import utc_now
+from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.workspace import export_patch
 from agentinfer.agentbench.request_proxy.observers import _OpenAISSEUsageObserver
 from agentinfer.agentbench.request_proxy.process import ProcessExit

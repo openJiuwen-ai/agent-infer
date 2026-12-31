@@ -11,8 +11,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from .benchmark import Task
 from .common import atomic_write_json
+from .dataset import Task
 
 if TYPE_CHECKING:
     from .environment import TaskContext

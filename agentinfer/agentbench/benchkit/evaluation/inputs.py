@@ -10,9 +10,9 @@ from pathlib import Path
 
 from ..artifacts.task_index import load_task_results
 from ..artifacts.task_result import TaskResultArtifact
-from ..benchmark import Task
 from ..common import atomic_write_json
 from ..compare import load_summary
+from ..dataset import Task
 from ..swebench.images import ARCHES, image_key
 
 
@@ -122,7 +122,7 @@ def prepare_inputs(run: Path) -> dict:
     summary = load_summary(run)
     manifest = read_object(run / "manifest.json")
     config = manifest["config"]
-    if config["benchmark"]["name"] != "swebench_verified":
+    if config["dataset"]["name"] != "swebench_verified":
         raise ValueError("evaluate supports swebench_verified only")
     index = read_object(run / "task_index.json")
     if index.get("run_id") != manifest["run_id"] or index.get("schema_version") != "1":
@@ -151,7 +151,7 @@ def prepare_inputs(run: Path) -> dict:
     if not selected:
         raise ValueError("no_completed_tasks")
     container_mode = (config.get("agent") or {}).get("sandbox") == "container"
-    dataset_path = Path(config["benchmark"]["index_path"])
+    dataset_path = Path(config["dataset"]["index_path"])
     if not dataset_path.is_absolute():
         raise ValueError("source dataset index_path must be absolute for reproducible evaluation")
     dataset_manifest = read_object(dataset_path.with_name("manifest.json"))

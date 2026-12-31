@@ -5,20 +5,20 @@
 生成独立目录。BenchKit 负责并发、会话、超时、请求代理和结果归档。
 运行时无需调用编程助手。Replay 和服务端调度配置保持独立。
 
-## 从旧接口迁移
+## 如何选择插件
 
-Benchmark 表示一套评测基准，包含任务、环境要求、交付规则和官方评分。Dataset 仅指原始数据。
-本次改名不提供兼容别名。
+运行配置仍使用 `dataset.name`，命令行仍使用 `run --dataset-name <id>`。
+同一个 ID 贯穿插件声明、任务和运行记录。
 
-| 调用位置 | 迁移方式 |
+| 位置 | 以 `notes_demo` 为例 |
 | --- | --- |
-| Python | 从 `benchkit.benchmark` 导入 `Task`、`PreparedBenchmark` 和 `prepare_benchmark`，使用 `BenchmarkPlugin`、`BenchmarkConfig` 和 `config.benchmark` |
-| 插件 | 在 `plugin.yaml` 中声明 `entrypoint: benchmark.类名`，实现放在 `benchmark.py`。纯字段映射无需 Python 入口 |
-| 运行 | YAML 顶层的 `dataset` 改为 `benchmark`，`run --dataset-name` 改为 `run --benchmark-name` |
-| 任务与结果 | 标准 JSONL 使用 `benchmark`，运行清单使用 `config.benchmark.name`，值与插件 ID 一致 |
+| 运行配置 | `dataset.name` 选择 `notes_demo`，由 `DatasetConfig` 读取 |
+| 插件 | `plugin.yaml` 中的 `id` 为 `notes_demo`，自定义实现可在 `benchmark.py` 中继承 `BenchmarkPlugin` |
+| 标准任务 | 标准 JSONL 的 `benchmark` 写入 `Task.benchmark`，值为 `notes_demo` |
+| 运行清单 | `config.dataset.name` 保留原字段，新增 `config.plugin` 记录插件版本、来源和评分模式 |
 
-请用新的空目录执行 `prepare`。需要对比或重评旧运行时，先迁移副本中的清单和关联索引，或用原版本复核。
-保留原始数据、Git 缓存和历史运行目录。第三方工具的原生参数保持不变。
+`Task`、`PreparedDataset` 和 `prepare_dataset` 仍从 `agentinfer.agentbench.benchkit.dataset` 导入。
+内置基准沿用各自的索引格式，已有配置和历史运行清单无需改名。
 
 ## 用一个新评测基准验证接入
 
@@ -38,7 +38,7 @@ python "$skill/scripts/validate.py" "$plugin"
 
 默认准备目录是 `.cache/agentbench/notes_demo/`。
 `instances.jsonl` 存题面和元数据，`task-lists/all.txt` 控制选题顺序，`manifest.json` 记录来源和版本。
-更换数据版本时请在 YAML 中指定新的 `benchmark.output_dir`。
+更换数据版本时请在 YAML 中指定新的 `dataset.output_dir`。
 
 配置好实际模型、服务地址和可执行程序后，运行一题并核对证据。
 

@@ -3,7 +3,7 @@
 
 """SWE-bench dataset preparation plus container execution support.
 
-``prepare_swebench`` stays importable from this package so the public benchmark
+``prepare_swebench`` stays importable from this package so the public dataset
 command keeps working; image planning, Docker runtime, DSH injection, and patch
 collection live in the sibling modules.
 """
@@ -16,10 +16,10 @@ from typing import cast
 
 from filelock import FileLock
 
-from ..benchmark import PreparedBenchmark, _as_tuple
+from ..dataset import PreparedDataset, _as_tuple
 
 
-def prepare_swebench(output_dir: Path) -> PreparedBenchmark:
+def prepare_swebench(output_dir: Path) -> PreparedDataset:
     """Download SWE-bench Verified metadata and write benchkit local inputs.
 
     The command writes `instances.jsonl`, `task-lists/default.txt`, and
@@ -35,7 +35,7 @@ def prepare_swebench(output_dir: Path) -> PreparedBenchmark:
         return _prepare_swebench(output_dir)
 
 
-def _prepare_swebench(output_dir: Path) -> PreparedBenchmark:
+def _prepare_swebench(output_dir: Path) -> PreparedDataset:
     allowed = {".prepare.lock", "repo-cache", "instances.jsonl", "task-lists", "manifest.json"}
     if any(path.name not in allowed and not path.name.startswith(".prepare-") for path in output_dir.iterdir()):
         raise FileExistsError(f"Output path already exists and is not an empty directory: {output_dir}")
@@ -49,9 +49,9 @@ def _prepare_swebench(output_dir: Path) -> PreparedBenchmark:
 
     if all(path.is_file() for path in (index_path, selection_path, manifest_path)):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("benchmark") != "swebench_verified" or manifest.get("variant") != "verified":
-            raise ValueError(f"Incompatible SWE-bench manifest: {manifest_path}")
-        return PreparedBenchmark(index_path, selection_path, manifest_path, manifest["rows"])
+        if manifest.get("dataset") != "swebench" or manifest.get("variant") != "verified":
+            raise ValueError(f"Incompatible SWE-bench dataset manifest: {manifest_path}")
+        return PreparedDataset(index_path, selection_path, manifest_path, manifest["rows"])
 
     dataset = _load_swebench_verified()
     rows = [_normalize_swebench_row(row) for row in dataset]
@@ -67,7 +67,7 @@ def _prepare_swebench(output_dir: Path) -> PreparedBenchmark:
         manifest.write_text(
             json.dumps(
                 {
-                    "benchmark": "swebench_verified",
+                    "dataset": "swebench",
                     "variant": "verified",
                     "source": "princeton-nlp/SWE-bench_Verified",
                     "split": "test",
@@ -82,7 +82,7 @@ def _prepare_swebench(output_dir: Path) -> PreparedBenchmark:
         selection.replace(selection_path)
         manifest.replace(manifest_path)
 
-    return PreparedBenchmark(
+    return PreparedDataset(
         index_path=index_path,
         selection_path=selection_path,
         manifest_path=manifest_path,

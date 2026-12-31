@@ -17,7 +17,7 @@ import pytest
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunRequest
 from agentinfer.agentbench.agents.dsh.runner import run_dsh
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from tests.agentbench.helpers.dsh_mock_server import write_chat_completion_stream
 from tests.helpers.marks import test_marks
 

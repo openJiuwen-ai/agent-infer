@@ -57,7 +57,7 @@ def create_smoke_task(config: E2EConfig) -> E2EConfig:
     selection.write_text(TASK_ID + "\n", encoding="utf-8")
     # The benchmark command supplies the shared vLLM address after it starts.
     bench = load_config(config.bench_config).model_dump(mode="json", exclude={"backend": {"base_url"}})
-    bench["benchmark"] = {
+    bench["dataset"] = {
         "name": "smoke",
         "index_path": str(inputs / "instances.jsonl"),
         "selection_path": str(selection),
@@ -68,13 +68,13 @@ def create_smoke_task(config: E2EConfig) -> E2EConfig:
     params = {
         **config.case.benchmark_params,
         "config": str(generated_config),
-        "prepare_benchmark": "smoke",
+        "prepare_dataset": "smoke",
         "prepare_output_dir": str(inputs),
     }
     return replace(
         config,
         case=replace(config.case, benchmark_params=params),
         bench_config=generated_config,
-        prepare_benchmark="smoke",
+        prepare_dataset="smoke",
         dataset_output_dir=inputs,
     )

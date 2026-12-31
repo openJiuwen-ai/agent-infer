@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from agentinfer.agentbench.benchkit import terminalbench, terminalbench_images
-from agentinfer.agentbench.benchkit.benchmark import Task, load_tasks
 from agentinfer.agentbench.benchkit.cli import main
+from agentinfer.agentbench.benchkit.dataset import Task, load_tasks
 from tests.helpers.marks import test_marks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")

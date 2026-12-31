@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agentinfer.agentbench.benchkit.benchmark import Task
+from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.workspace import (
     WorkspaceProcessOwner,
     _run_command,

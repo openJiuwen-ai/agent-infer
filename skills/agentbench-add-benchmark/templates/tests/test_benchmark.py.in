@@ -3,13 +3,13 @@
 
 from pathlib import Path
 
-from agentinfer.agentbench.benchkit.benchmark import load_tasks, prepare_benchmark
+from agentinfer.agentbench.benchkit.dataset import load_tasks, prepare_dataset
 from agentinfer.agentbench.benchkit.discovery import PLUGIN_ROOT
 
 
 def test_prepared_sample(tmp_path, monkeypatch):
     monkeypatch.setenv(PLUGIN_ROOT, str(Path(__file__).resolve().parents[2]))
-    prepared = prepare_benchmark("@ID@", tmp_path)
+    prepared = prepare_dataset("@ID@", tmp_path)
     tasks = load_tasks(
         prepared.index_path, prepared.selection_path, benchmark="@ID@", standard=True, strict_selection=True
     )

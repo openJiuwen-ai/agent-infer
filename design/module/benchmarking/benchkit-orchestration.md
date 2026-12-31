@@ -16,7 +16,7 @@ depends_on:
   - artifacts-and-evaluation.md
 validation_paths:
   - tests/agentbench/test_config.py
-  - tests/agentbench/test_benchmark.py
+  - tests/agentbench/test_dataset.py
   - tests/agentbench/test_cli.py
   - tests/agentbench/test_runner_lifecycle.py
 upstream_refs:

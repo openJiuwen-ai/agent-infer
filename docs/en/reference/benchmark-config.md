@@ -16,7 +16,7 @@ experiment:
   cleanup_timeout_seconds: 10.0
   prompt_delivery_timeout_seconds: 30
 
-benchmark:
+dataset:
   name: swebench_verified
   index_path: data/swebench/instances.jsonl
   selection_path: data/swebench/task-lists/default.txt
@@ -61,17 +61,11 @@ DSH records an exhausted cleanup budget as `cleanup_timeout` and preserves exist
 Cleanup details remain in `dsh-run-status.json`. Increase the budget for large session logs or slow storage;
 successful completion still requires validated session evidence.
 
-## `benchmark`
-
-Use `benchmark` as the top-level section and `run --benchmark-name` to override its name.
-The former `dataset` section and `--dataset-name` are rejected. Prepare a fresh data directory.
-Migrate a copy of old run manifests and indexes before evaluation or comparison, or use the original release.
-External plugins are discovered under trusted absolute directories in `AGENTBENCH_PLUGIN_ROOT`.
-Their default data directory is `.cache/agentbench/<id>`.
+## `dataset`
 
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
-| `name` | `swebench_verified` | A discovered plugin ID. Built-ins include `swebench_verified`, `terminalbench`, `workspacebench`, and `smoke`. |
+| `name` | `swebench_verified` | `swebench_verified`, `terminalbench`, `workspacebench`, or `smoke`. |
 | `index_path` | `data/swebench/instances.jsonl` | Task metadata in JSONL format. |
 | `output_dir` | `agentinfer/agentbench/data/workspacebench/` for Workspace-Bench | Workspace-Bench data directory used by `prepare` and `run`. Supplies `instances.jsonl`, `task-lists/all.txt`, and `upstream/`. Existing configs can use `index_path` to locate the directory. |
 | `selection_path` | `data/swebench/task-lists/default.txt` | Ordered task IDs, one per line. |
@@ -86,7 +80,7 @@ Set `experiment.task_num` to run its first N entries.
 | Field | Default | Constraint and meaning |
 | --- | --- | --- |
 | `type` | `claude` | `claude`, `jiuwenswarm`, `dsh`, or `zcode`. |
-| `sandbox` | `local` | `local` or `container`. `container` currently supports only `benchmark.name: swebench_verified` with `type: dsh`. |
+| `sandbox` | `local` | `local` or `container`. `container` currently supports only `dataset.name: swebench_verified` with `type: dsh`. |
 | `profile` | `single` | Claude/DSH/ZCode: `single` or `plan-subagent`; JiuwenSwarm: `agent.code.normal` or `team.code.normal` (aliases: `code.normal`, `code.team`). |
 | `executable` | `claude` | Agent CLI command name or path. |
 | `tmux_startup_seconds` | `2.0` | tmux session startup wait; must be `>= 0`. |
@@ -161,7 +155,7 @@ to streaming and buffered responses.
 
 ## Path Resolution
 
-Workspace-Bench resolves relative YAML `benchmark.output_dir` paths from the AgentInfer repository root.
+Workspace-Bench resolves relative YAML `dataset.output_dir` paths from the AgentInfer repository root.
 Outside a checkout, the default directory uses the installed package and custom paths use the current working directory.
 Other dataset paths, `result_dir`, and an `agent.executable` containing directories resolve relative to the YAML file.
 A bare executable name is found through `PATH`. Paths supplied as CLI overrides resolve from the invocation directory.

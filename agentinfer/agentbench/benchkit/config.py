@@ -52,20 +52,20 @@ class ExperimentConfig(StrictModel):
     prompt_delivery_timeout_seconds: int = Field(30, ge=1)
 
 
-class BenchmarkConfig(StrictModel):
-    name: str = Field("swebench_verified", json_schema_extra={"cli": {"flag": "--benchmark-name"}})
+class DatasetConfig(StrictModel):
+    name: str = Field("swebench_verified", json_schema_extra={"cli": {"flag": "--dataset-name"}})
     index_path: Path = Field(Path("data/swebench/instances.jsonl"), json_schema_extra={"cli": True})
     # The manifest stores the resolved index_path. Omitting this shorthand from
     # serialization also lets a later --index-path override the YAML directory.
     output_dir: Path | None = Field(
-        None, exclude=True, description="Prepared data directory", json_schema_extra={"cli": True}
+        None, exclude=True, description="Prepared dataset directory", json_schema_extra={"cli": True}
     )
     selection_path: Path = Field(Path("data/swebench/task-lists/default.txt"), json_schema_extra={"cli": True})
     cache_dir: Path = Path("data/swebench/repo-cache")
     workspacebench_python_packages: list[str] | None = None
 
     @model_validator(mode="after")
-    def resolve_benchmark_paths(self) -> "BenchmarkConfig":
+    def resolve_workspacebench_paths(self) -> "DatasetConfig":
         declaration(self.name)
         if self.name == "workspacebench":
             if self.output_dir is not None or "index_path" not in self.model_fields_set:
@@ -81,7 +81,7 @@ class BenchmarkConfig(StrictModel):
                 self.selection_path = self.index_path.parent / "task-lists" / "all.txt"
             self.output_dir = self.index_path.parent
         elif self.output_dir is not None:
-            raise ValueError("benchmark.output_dir applies to Workspace-Bench and standard plugins")
+            raise ValueError("dataset.output_dir applies to Workspace-Bench and standard plugins")
         return self
 
 
@@ -249,7 +249,7 @@ class RequestProxyConfig(StrictModel):
 
 class AgentBenchConfig(StrictModel):
     experiment: ExperimentConfig = Field(default_factory=ExperimentConfig)
-    benchmark: BenchmarkConfig = Field(default_factory=BenchmarkConfig)
+    dataset: DatasetConfig = Field(default_factory=DatasetConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     backend: BackendConfig = Field(default_factory=BackendConfig)
     request_proxy: RequestProxyConfig = Field(default_factory=RequestProxyConfig)
@@ -272,11 +272,11 @@ class AgentBenchConfig(StrictModel):
                 f"agent.type {self.agent.type!r} does not yet support backend.api_key_env; "
                 "use an unauthenticated local backend"
             )
-        spec, directory = declaration(self.benchmark.name)
+        spec, directory = declaration(self.dataset.name)
         if directory.parent != BUILTINS:
             spec.check_agent(self.agent)
         if self.agent.sandbox == "container" and "swebench_container" not in spec.environments:
-            raise ValueError("agent.sandbox=container is only supported for benchmark.name=swebench_verified")
+            raise ValueError("agent.sandbox=container is only supported for dataset.name=swebench_verified")
         return self
 
 
@@ -284,10 +284,10 @@ def resolve_config_paths(config: AgentBenchConfig, base_dir: Path) -> AgentBench
     """Resolve filesystem paths relative to the configuration file directory."""
 
     for owner, name in (
-        (config.benchmark, "output_dir"),
-        (config.benchmark, "index_path"),
-        (config.benchmark, "selection_path"),
-        (config.benchmark, "cache_dir"),
+        (config.dataset, "output_dir"),
+        (config.dataset, "index_path"),
+        (config.dataset, "selection_path"),
+        (config.dataset, "cache_dir"),
         (config.experiment, "result_dir"),
     ):
         value = getattr(owner, name)
@@ -316,22 +316,22 @@ def merge_config(base: dict, overrides: dict) -> dict:
 
 
 def load_config(
-    path: Path | None = None, *, overrides: dict | None = None, benchmark_name: str | None = None
+    path: Path | None = None, *, overrides: dict | None = None, dataset_name: str | None = None
 ) -> AgentBenchConfig:
     """Load, validate, and resolve a benchmark YAML configuration.
 
     When ``path`` is ``None``, build the config from model defaults and resolve
     relative paths against the current working directory. Passing a path keeps
     the YAML-anchored resolution where relative paths resolve from the file's
-    directory. Custom Workspace-Bench benchmark.output_dir paths use the repository
+    directory. Custom Workspace-Bench dataset.output_dir paths use the repository
     root inside a checkout and the current directory elsewhere.
     """
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path is not None else None
     if raw is None:
         raw = {}
-    if benchmark_name is not None and isinstance(raw, dict):
-        raw = merge_config(raw, {"benchmark": {"name": benchmark_name}})
+    if dataset_name is not None and isinstance(raw, dict):
+        raw = merge_config(raw, {"dataset": {"name": dataset_name}})
     if overrides and isinstance(raw, dict):
         raw = merge_config(raw, overrides)
     config = AgentBenchConfig.model_validate(raw)

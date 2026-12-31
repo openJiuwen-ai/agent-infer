@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Literal
 import yaml
 from filelock import FileLock
 
-from .benchmark import PreparedBenchmark, Task, validate_row
 from .common import atomic_write_json
+from .dataset import PreparedDataset, Task, validate_row
 from .discovery import PluginManifest, declaration, resolve_entry
 
 if TYPE_CHECKING:
@@ -75,7 +75,7 @@ class TaskInstruction:
 
 def prepare_rows(
     config: PrepareConfig, benchmark: str, rows: Iterable[dict], *, source: str, revision: str
-) -> PreparedBenchmark:
+) -> PreparedDataset:
     """Stage a standard index, preserving upstream order. Publish its manifest last."""
     root = config.output_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -107,7 +107,7 @@ def prepare_rows(
         (staged / "instances.jsonl").replace(index)
         (staged / "all.txt").replace(selection)
         atomic_write_json(manifest, {"benchmark": benchmark, "source": source, "revision": revision, "rows": len(ids)})
-    return PreparedBenchmark(index, selection, manifest, len(ids))
+    return PreparedDataset(index, selection, manifest, len(ids))
 
 
 class BenchmarkPlugin:
@@ -131,7 +131,7 @@ class BenchmarkPlugin:
         ):
             raise ValueError(f"{manifest.id} declares scoring without an official evaluator")
 
-    def prepare(self, config: PrepareConfig) -> PreparedBenchmark:
+    def prepare(self, config: PrepareConfig) -> PreparedDataset:
         name = self.manifest.id
         if not self.manifest.source or not self.manifest.revision:
             raise ValueError(f"{name} requires a local JSONL source and revision or a prepare() adapter")
@@ -149,11 +149,11 @@ class BenchmarkPlugin:
         return prepare_rows(config, name, rows(), source=self.manifest.source, revision=self.manifest.revision)
 
     def select_tasks(self, config, output_dir, loader) -> tuple[Task, ...]:
-        benchmark = config.benchmark
+        dataset = config.dataset
         return tuple(
             loader(
-                benchmark.index_path,
-                benchmark.selection_path,
+                dataset.index_path,
+                dataset.selection_path,
                 config.experiment.task_num,
                 strict_selection=self.standard or config.agent.sandbox == "container",
                 benchmark=self.manifest.id,
@@ -170,7 +170,7 @@ class BenchmarkPlugin:
             return EnvironmentSpec(kind)
         if not isinstance(source, str):
             raise ValueError("input_dir must be a relative directory")
-        return EnvironmentSpec(kind, config.benchmark.index_path.parent / relative_path(source))
+        return EnvironmentSpec(kind, config.dataset.index_path.parent / relative_path(source))
 
     def get_output_spec(self, task: Task) -> OutputSpec:
         output = self.manifest.output

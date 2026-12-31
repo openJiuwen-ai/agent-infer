@@ -137,7 +137,7 @@ def test_terminalbench_compare_marks_scoring_sensitive_metrics(
         write_run(path)
         manifest_path = path / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["config"]["benchmark"] = {"name": "terminalbench"}
+        manifest["config"]["dataset"] = {"name": "terminalbench"}
         if mode is not None:
             manifest["config"]["with_correctness"] = mode
         manifest_path.write_text(json.dumps(manifest))
@@ -521,14 +521,3 @@ def test_compare_requires_prefix_query_evidence_for_cold_confirmation(tmp_path: 
 
     assert result["metadata"]["baseline_cold_confirmed"] is False
     assert result["metadata"]["candidate_cold_confirmed"] is False
-
-
-def test_compare_rejects_obsolete_benchmark_configuration(tmp_path):
-    run = tmp_path / "old"
-    write_run(run)
-    path = run / "manifest.json"
-    manifest = json.loads(path.read_text())
-    manifest["config"] = {"dataset": {"name": "terminalbench"}}
-    path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="Migrate.*benchmark"):
-        load_summary(run)
