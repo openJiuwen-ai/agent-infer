@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
 from agentinfer.agentcache.mori.ipc import (
@@ -23,6 +23,7 @@ from agentinfer.scheduling.domain import ProgramRef
 from agentinfer.scheduling.identity import AgentIdentity, JsonMapping
 from agentinfer.scheduling.mori import MoriConfig, build_mori_strategy
 from agentinfer.scheduling.mori.config import parse_mori_program_config
+from agentinfer.scheduling.mori.layout import MoriHybridKVLayout
 from agentinfer.scheduling.runtime import ProgramScheduler
 from agentinfer.scheduling.transitions import ProgramPlacement, TransitionKind, TransitionRequest
 
@@ -38,7 +39,7 @@ class InvalidMoriAdmission(ValueError):
 
 @dataclass(frozen=True)
 class BackendObservation:
-    """Effective capacities and health already computed by the host."""
+    """Usable capacities in Dense tokens or Hybrid slots, excluding each pool's null page."""
 
     healthy: bool
     hbm_capacity_tokens: int | None
@@ -108,15 +109,25 @@ class MoriProgramAdmissionController:
             on_transition=self._on_transition,
             on_atomic_transition=self._on_atomic_transition if config.relief_enabled else None,
         )
+        if config.kv_layout is not None:
+            factors = self.runtime.strategy_factors.global_factors
+            factors.full_attachments = getattr(cache, "full_attachments", None)
+            factors.retained_sections = getattr(cache, "retained_sections", None)
 
     @classmethod
     def from_settings(
-        cls, cache: ProgramCacheAdapter, settings: JsonMapping, backend_id: str
+        cls,
+        cache: ProgramCacheAdapter,
+        settings: JsonMapping,
+        backend_id: str,
+        *,
+        kv_layout: MoriHybridKVLayout | None = None,
     ) -> MoriProgramAdmissionController:
         strategy = settings.get("strategy", "mori")
         if strategy != "mori":
             raise ValueError(f"Unknown MORI bridge Program strategy {strategy!r}")
-        return cls(cache, parse_mori_program_config(settings.get("mori", {})), backend_id)
+        config = parse_mori_program_config(settings.get("mori", {}))
+        return cls(cache, replace(config, kv_layout=kv_layout) if kv_layout is not None else config, backend_id)
 
     def _backend_pool(self) -> BackendPoolInfo:
         facts = self.observation
@@ -149,8 +160,8 @@ class MoriProgramAdmissionController:
     def add_request(self, request: Request, native_add: Callable[[Request], None]) -> None:
         params = request.sampling_params
         extra = (params.extra_args or {}) if params is not None else {}
-        request._mori_program_ref = None
         if ATTEMPT_ARG not in extra:
+            request._mori_program_ref = None
             native_add(request)
             return
         attempt = extra[ATTEMPT_ARG]
@@ -176,13 +187,17 @@ class MoriProgramAdmissionController:
         group = self._attempts.get(attempt)
         if group is None:
             waiting: dict[str, tuple[Request, Callable[[Request], None]]] = {}
-            estimates = ()
-            if self.config.relief_enabled:
-                estimates = (("mori_safe_first_step_tokens", self.cache.first_step_tokens(request)),)
+            prompt = request.num_prompt_tokens
+            first_step = self.cache.first_step_tokens(request) if self.config.relief_enabled else None
+            estimates: tuple[tuple[str, int | str], ...] = ()
+            if first_step is not None:
+                estimates = (("mori_safe_first_step_tokens", first_step),)
+            if self.config.kv_layout is not None:
+                estimates += (("mori_native_request_id", request.request_id),)
             admitted = self.runtime.on_request_arrival(
                 attempt,
                 AgentIdentity(program_id),
-                request.num_prompt_tokens,
+                prompt,
                 self._backend,
                 waiting,
                 context_chars=context_chars,
@@ -208,11 +223,18 @@ class MoriProgramAdmissionController:
         ):
             raise InvalidMoriAdmission("Inconsistent or duplicate MORI sampling child")
 
-        group.seen.add(request.request_id)
         if group.cancelled:
             raise InvalidMoriAdmission("MORI sampling group was cancelled before admission")
+        request._mori_program_ref = group.program
+        group.seen.add(request.request_id)
+        if self.config.kv_layout is not None:
+            program = self.runtime.strategy_factors.for_program(group.program)
+            # A sibling can arrive after release of an admitted Chat's generation.
+            # Dispatch it with its original ref and leave a reused Program ID untouched.
+            if program is not None:
+                program.native_requests.add(request.request_id)
+                program.prefill_pending.setdefault(request.request_id, request.num_prompt_tokens)
         if group.admitted:
-            request._mori_program_ref = group.program
             native_add(request)
             return
         group.waiting[request.request_id] = (request, native_add)
@@ -221,7 +243,23 @@ class MoriProgramAdmissionController:
     def progress(self, attempt: str, delta: int) -> None:
         if delta <= 0:
             raise ValueError("MORI progress must be positive")
-        self.runtime.on_response_progress(attempt, delta)
+        if self.config.kv_layout is None:
+            self.runtime.on_response_progress(attempt, delta)
+
+    def native_output(self, request: Request, delta: int) -> None:
+        """Settle prefill on the first native output, including non-streaming Chat."""
+        program = self.runtime.strategy_factors.for_program(getattr(request, "_mori_program_ref", None))
+        if program is not None and request.request_id in program.native_requests:
+            program.prefill_pending.pop(request.request_id, None)
+            program.tokens += delta
+
+    def _clear_native_requests(self, group: _Admission) -> None:
+        if self.config.kv_layout is not None:
+            program = self.runtime.strategy_factors.for_program(group.program)
+            if program is not None:
+                program.native_requests.difference_update(group.seen)
+                for request_id in group.seen:
+                    program.prefill_pending.pop(request_id, None)
 
     def finish(self, attempt: str, total: int | None, prompt: int, cached: int) -> None:
         group = self._attempts.get(attempt)
@@ -231,12 +269,14 @@ class MoriProgramAdmissionController:
             self.cancel(attempt)
             return
         del self._attempts[attempt]
+        self._clear_native_requests(group)
         self.runtime.on_reported_completion(attempt, total, prompt, cached)
         self._flush_and_publish()
 
     def _cancel_waiting(self, attempt: str, group: _Admission) -> None:
-        self._admitted.pop(attempt, None)
+        self._clear_native_requests(group)
         group.cancelled = True
+        self._admitted.pop(attempt, None)
         self._aborted.extend(request for request, _ in group.waiting.values())
         group.waiting.clear()
 
@@ -256,15 +296,19 @@ class MoriProgramAdmissionController:
         """Return native children the engine cannot find in its own waiting/running queues."""
         ids = None if request_ids is None else {request_ids} if isinstance(request_ids, str) else set(request_ids)
         finished = []
-        for attempt, group in self._attempts.items():
+        for attempt, group in tuple(self._attempts.items()):
             children = tuple(group.waiting) if ids is None else group.waiting.keys() & ids
             for request_id in children:
                 request, _ = group.waiting.pop(request_id)
+                if self.config.kv_layout is not None:
+                    program = self.runtime.strategy_factors.for_program(group.program)
+                    if program is not None:
+                        program.prefill_pending.pop(request_id, None)
+                        program.native_requests.discard(request_id)
                 request.status = finished_status
                 finished.append(request)
             if (ids is None or children) and not group.waiting and not group.cancelled and not group.admitted:
-                group.cancelled = True
-                self._admitted.pop(attempt, None)
+                self._cancel_waiting(attempt, group)
                 self.runtime.cancel_request(attempt)
         self._flush_and_publish()
         return finished

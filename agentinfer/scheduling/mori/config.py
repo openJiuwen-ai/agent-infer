@@ -6,12 +6,19 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+# Keep the original import paths for callers constructing layouts directly.
+from agentinfer.scheduling.mori.layout import (
+    BUFFER_PER_PROGRAM as BUFFER_PER_PROGRAM,
+    MoriHybridKVLayout as MoriHybridKVLayout,
+)
+
 
 @dataclass(frozen=True)
 class MoriConfig:
     interval_seconds: float = 5.0
     policy: Literal["mori", "safe"] = "mori"
     aging_threshold_s: float | None = None
+    kv_layout: MoriHybridKVLayout | None = None
 
     @property
     def relief_enabled(self) -> bool:
@@ -23,6 +30,8 @@ class MoriConfig:
         if self.relief_enabled and type(self.interval_seconds) not in (int, float):
             raise ValueError("agentcache.mori.interval_seconds must be numeric")
         age = self.aging_threshold_s
+        if self.kv_layout is not None and age is not None:
+            raise ValueError("Hybrid MORI requires aging_threshold_s=None")
         if age is not None and not self.relief_enabled:
             raise ValueError("agentcache.mori.aging_threshold_s requires policy='safe'")
         if not math.isfinite(self.interval_seconds) or self.interval_seconds <= 0:

@@ -139,3 +139,28 @@ holder 时，如果 Program 已退出 `REASONING`，或首步安全需求超过�
 `safe` 先执行常规 MORI 准入。必要时，符合条件的 ACTING Program 可以让位。
 如果还有就绪请求但活跃的 REASONING Program 为零，ACTING Program 可以立即让位。
 放置成功后才派发请求，成功释放 Program 后立即再做一次调度检查。
+
+## Hybrid 准入的内部计量方式
+
+当前服务入口仍要求单个 Dense Full Attention 组。下面的多组账本用于独立验证准入策略。
+它从 vLLM 的分组信息推导 Full + SWA 或 Full + Mamba 布局，无需用户填写每组的容量。
+
+- Dense 按 token 计量。Hybrid 的 HBM 和 Host 分别按可用物理槽计量，一页占用所在层的一个槽。
+  适配器需要提供已扣除保留空页的容量。沿用的容量字段 `hbm_capacity_tokens` 和 `dram_capacity_tokens`
+  与诊断指标 `total_tokens_capacity`、`cpu_total_tokens_capacity` 都沿用这一计量方式。
+  上下文长度和生成进度仍以 token 表示。
+- REASONING 按下一步估算工作集，另留至少一页的余量，相当于将 100 个 token 向上取整到页。
+  首步需求是准入下界。SWA 临时页按批次边界限制，只计加入新请求后的增量。
+  ACTING 有观测时按保留页计费，缺少观测时使用布局估算。生成上限不参与准入排序。
+- 每个 SWA 组分别记录原生准入上限、恢复命中所需的尾部窗口和稳态估算。稳态估算为窗口错位和下一步增长
+  最多额外预留两页，受原生上限约束。首个输出前，每个采样子请求的额外预填需求计入该组共享的临时预算。
+  多个预填步骤交叠时，实际持有页数可能超过估算。
+- 异步 Mamba 为容纳交叠步骤，将每组状态页预算上限提高到至少三页。短序列仍按较小的页数计，
+  额外保留的检查点另计。
+- 活跃的 Hybrid Program 重入时若容量不足，只有尚未完成的请求都在准入池等待时才允许因此暂停。
+  Dense 沿用已有准入资格。
+- 共享页按身份去重。例如 A、B 都引用第 7 槽，只移走 A 不会释放这个槽。
+  置换时要重新核算等待者与剩余 Program 的交集，Host 也要能容纳新增的保留页。
+- Hybrid Safe 保留常规压力缓解。即使全部活跃 Program 都在 ACTING，候选仍须满足
+  `acting_ratio >= 0.5` 等条件。Hybrid 配置要求省略 `aging_threshold_s` 或设为 `null`。
+  Dense 仍支持立即让位和可选账龄预约。

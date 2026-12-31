@@ -139,3 +139,31 @@ Safe MORI tries regular admission first, then can make an eligible ACTING
 Program yield its HBM reservation. If ready work remains and zero active
 Programs are REASONING, an ACTING Program can yield immediately. Placement
 commits before dispatch, and a successful Program release triggers a check.
+
+## Internal accounting for hybrid admission
+
+Serving still requires a single dense full-attention group. The admission policy can be tested
+independently with a Full + SWA or Full + Mamba layout derived from vLLM cache groups.
+
+- Dense budgets use tokens. Hybrid budgets count physical slots separately for HBM and host memory.
+  Each page occupies one slot in its tier. The adapter must exclude reserved null pages from capacity.
+  The legacy capacity fields `hbm_capacity_tokens` and `dram_capacity_tokens` use the same units
+  as the budget. This also applies to the `total_tokens_capacity` and `cpu_total_tokens_capacity`
+  diagnostic metrics. Context length and generation progress remain token counts.
+- For REASONING, estimate the next forward pass and add a buffer of 100 tokens rounded up to whole
+  pages, with a minimum of one page. Use the first step as a lower bound. Charge only the increase
+  in the bounded SWA prefill reserve. For ACTING, count retained pages when observed and use a layout
+  estimate otherwise. The generation limit does not determine admission order.
+- Each SWA group has a native admission limit, a trailing window for restoring a hit, and a steady
+  estimate. The estimate includes up to two pages for window misalignment and forward growth, capped
+  at the native limit. Each sampling child awaiting its first output contributes excess prefill
+  demand to a shared per-group reserve. Overlapping prefill steps can exceed the estimate.
+- Async Mamba scheduling raises each group's state page limit to at least three to allow overlapping
+  steps. Short sequences still use the smaller page count. Retained checkpoints are charged separately.
+- If an active Hybrid Program needs more capacity on reentry, MORI can park it only while all its
+  outstanding requests are still waiting in the admission pool. Dense keeps its existing admission.
+- Count shared pages by identity. If A and B both hold slot 7, displacing A alone frees no space in
+  that slot. Recheck the waiter's overlap with the remaining Programs and the extra host commitment.
+- Hybrid Safe keeps the usual relief rules, including `acting_ratio >= 0.5`, even when all active
+  Programs are ACTING. Omit `aging_threshold_s` or set it to `null` for a hybrid layout.
+  Dense Safe retains immediate displacement and optional age reservations.
