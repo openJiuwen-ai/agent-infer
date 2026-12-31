@@ -642,6 +642,7 @@ def test_invalid_compressed_payload_remains_transparent(tmp_path: Path):
         ("/v1/chat/completions", [(0.15, {"reasoning_content": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
         ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"}), (0.40, {"content": "text"})], 0.15, 0.40),
         ("/v1/chat/completions", [(0.15, {"reasoning": "thinking"})], 0.15, None),
+        ("/v1/chat/completions", [(0.10, {"reasoning": ""}), (0.30, {"content": "text"})], 0.30, 0.30),
         ("/v1/chat/completions", [(0.25, {"content": "text"})], 0.25, 0.25),
         ("/v1/chat/completions", [(0.20, {"tool_calls": [{"function": {"arguments": "{"}}]})], 0.20, None),
         (
@@ -658,6 +659,8 @@ def test_invalid_compressed_payload_remains_transparent(tmp_path: Path):
             "/v1/messages",
             [
                 (0.10, {"type": "content_block_delta", "delta": {"text": ""}}),
+                (0.15, {"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "abc"}}),
+                (0.20, {"type": "content_block_delta", "delta": {"partial_json": ""}}),
                 (0.30, {"type": "content_block_delta", "delta": {"thinking": "reason"}}),
             ],
             0.30,

@@ -86,7 +86,7 @@ token 总数，代入 `ttft_content_seconds`。缺少首个有效输出观测的
 | 文件 | 内容 |
 | --- | --- |
 | `result.json` | Agent 结果、终止原因、拓扑和补丁状态。 |
-| `model.patch` | Agent 生成的补丁；未生成补丁时可能不存在。 |
+| `model.patch` | Claude、ZCode 和 JiuwenSwarm 在导出成功后都会写入此文件。工作区无改动时，文件为零字节（`has_patch=false`、`patch_bytes=0`），SWE-bench 评分器将此类已完成任务记为 `empty_patch`。DSH 可省略此文件并在 `dsh-run-status.json` 中记录 `patch=no_changes`。 |
 | `transcript.jsonl` | 标准化的 Agent 对话事件。 |
 | `claude-settings.json` | 本次任务使用的非敏感 Claude Code 设置。 |
 | `claude-launch-command.txt` | 已脱敏的启动命令。 |
@@ -101,6 +101,9 @@ token 总数，代入 `ttft_content_seconds`。缺少首个有效输出观测的
 
 这些错误日志仅在对应步骤失败时生成。Claude 的执行超时在任务期限已耗尽时归为 `timeout`；独立终端操作
 超时若未耗尽任务总期限，仍归为 `harness_error`。补丁导出失败会将原先完成的任务改为失败，并保留已有的任务失败原因。
+
+Claude 助手事件带有 `isApiErrorMessage: true` 时，即使停止原因为 `end_turn` 或 `stop_sequence`，也不会判定任务完成。
+后续正常结束的助手轮次仍可使任务完成。若运行结束时仍未恢复，可结合运行器的终止原因和 `transcript.jsonl` 中的 API 错误排查。
 
 凭据通过启动环境传入，不得出现在设置、命令或日志产物中。发现敏感值时，不应共享该结果目录，并应立即
 轮换相关凭据。
