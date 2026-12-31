@@ -315,9 +315,7 @@ def merge_config(base: dict, overrides: dict) -> dict:
     return merged
 
 
-def load_config(
-    path: Path | None = None, *, overrides: dict | None = None, dataset_name: str | None = None
-) -> AgentBenchConfig:
+def load_config(path: Path | None = None, *, overrides: dict | None = None) -> AgentBenchConfig:
     """Load, validate, and resolve a benchmark YAML configuration.
 
     When ``path`` is ``None``, build the config from model defaults and resolve
@@ -330,8 +328,6 @@ def load_config(
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path is not None else None
     if raw is None:
         raw = {}
-    if dataset_name is not None and isinstance(raw, dict):
-        raw = merge_config(raw, {"dataset": {"name": dataset_name}})
     if overrides and isinstance(raw, dict):
         raw = merge_config(raw, overrides)
     config = AgentBenchConfig.model_validate(raw)

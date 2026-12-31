@@ -213,7 +213,7 @@ def test_benchmark_plugin_uses_existing_dataset_api(tmp_path, external):
     from agentinfer.agentbench.benchkit.dataset import PreparedDataset
     from agentinfer.agentbench.benchkit.plugin import BenchmarkPlugin
 
-    config = load_config(dataset_name="notes")
+    config = load_config(overrides={"dataset": {"name": "notes"}})
     assert isinstance(config.dataset, DatasetConfig)
     plugin = load_plugin(config.dataset.name)
     assert isinstance(plugin, BenchmarkPlugin)

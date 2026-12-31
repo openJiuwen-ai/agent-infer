@@ -42,9 +42,9 @@ vllm bench serve --agentinfer prepare swebench [--output-dir PATH]
 
 | Argument | Required | Description |
 | --- | --- | --- |
-| `dataset` | Yes | `swebench`, `terminalbench`, or `workspacebench`. |
-| `--config PATH` | No | Workspace-Bench run YAML. An explicit `--output-dir` takes precedence over `dataset.output_dir`. |
-| `--output-dir PATH` | No | SWE-bench defaults to `data/swebench` under the current directory. Other datasets default to `agentinfer/agentbench/data/<dataset>` under the repository root. Explicit relative paths resolve from the current directory. |
+| `dataset` | Yes | Plugin ID, such as `terminalbench` or `workspacebench`. The `swebench` alias selects `swebench_verified`. |
+| `--config PATH` | No | Workspace-Bench or standard plugin run YAML. An explicit `--output-dir` takes precedence over `dataset.output_dir`. |
+| `--output-dir PATH` | No | SWE-bench defaults to `data/swebench` under the current directory. Terminal-Bench and Workspace-Bench default to `agentinfer/agentbench/data/<dataset>` under the repository root. Standard plugins default to `.cache/agentbench/<dataset>`. Explicit relative paths resolve from the current directory. |
 | `--with-images` | No | Terminal-Bench only. Prepare task and verifier images, including for an existing complete export of the pinned version. |
 | `--task-nums INT` | No | Terminal-Bench only. Target the first N tasks in `all.txt`, N ≥ 1, with `--with-images`. Defaults to all tasks and preserves indexes. |
 
@@ -52,6 +52,28 @@ Terminal-Bench can resume its own interrupted export in the same directory. Add 
 reuse a complete export of the pinned version. New exports use empty destinations. Newly generated
 indexes store paths relative to the index. Existing absolute paths are still accepted.
 See [Run Terminal-Bench](../how-to/run-benchmark.md#run-terminal-bench-410) for runtimes and results.
+
+## Benchmark plugins
+
+Set `dataset.name` in the run YAML to the plugin ID or override it with `run --dataset-name ID`.
+For an external plugin, set `AGENTBENCH_PLUGIN_ROOT` to an absolute directory containing `ID/plugin.yaml`.
+Only use trusted directories. Plugin code runs with the benchmark user's permissions.
+
+The declaration sets `api_version: 1`, the version, supported environments, agent profiles, output and
+evaluation mode. A standard plugin can map JSONL fields in the declaration. For custom preparation,
+selection or delivery rules, extend `BenchmarkPlugin` in `benchmark.py`.
+See the [plugin contract](../../../skills/agentbench-add-benchmark/references/contract.md).
+
+```bash
+export AGENTBENCH_PLUGIN_ROOT="$PWD/plugins"
+agentinfer-bench prepare notes_demo --config plugins/notes_demo/configs/run.yaml
+agentinfer-bench run --config plugins/notes_demo/configs/run.yaml --task-num 1 --result-dir ./run-notes
+```
+
+For file delivery, Claude Code and ZCode accept the plugin prompt and can skip Git patch export.
+They reject a custom `sandbox_python` directory. Check `tasks/<id>/delivery.json` for missing outputs.
+The `none` mode records delivery only. With `inline`, pass `--with-correctness` during the run.
+For `post_run`, use `agentinfer-bench evaluate --result-path ./run-notes --config EVAL_YAML`.
 
 ## `run`
 
@@ -116,6 +138,11 @@ for examples and environment requirements.
 optional `model_name` and `timeout_seconds` (default 3600 per task). A complete set of `JUDGE_BASE_URL`,
 `JUDGE_MODEL` and `JUDGE_API_KEY` can supply the credentials and model when no YAML is passed.
 The exit code is 0 when all selected tasks were scored and 1 for an incomplete evaluation.
+
+When regrading on another host, mount the prepared dataset at the absolute path recorded in the run.
+Copying only the result directory leaves the judge without the original task inputs.
+For a mirror of the Workspace-Bench repository, pass `--build-arg UPSTREAM_URL=<mirror-url>` when building
+the judge image. The Dockerfile still fetches the pinned revision.
 
 ## `summarize`
 

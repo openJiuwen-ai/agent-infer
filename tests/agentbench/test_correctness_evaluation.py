@@ -950,6 +950,17 @@ def test_evaluate_requires_dataset_in_run_manifest(tmp_path, caplog, manifest, e
     assert error in caplog.text
 
 
+@pytest.mark.parametrize("is_directory", [False, True], ids=["malformed-json", "unreadable-file"])
+def test_evaluate_reports_manifest_read_errors(tmp_path, caplog, is_directory):
+    path = tmp_path / "manifest.json"
+    if is_directory:
+        path.mkdir()
+    else:
+        path.write_text("{", encoding="utf-8")
+    assert main(["evaluate", "--result-path", str(tmp_path)]) == 1
+    assert f"Cannot read {path}" in caplog.text
+
+
 def test_optional_config_still_rejects_unknown_fields(tmp_path, source):
     config = tmp_path / "evaluation.yaml"
     config.write_text("unknown_setting: true\n")

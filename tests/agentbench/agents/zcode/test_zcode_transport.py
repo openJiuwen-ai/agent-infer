@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from agentinfer.agentbench.agents.dispatch import run_agent
 from agentinfer.agentbench.agents.zcode import stream
 from agentinfer.agentbench.agents.zcode.runner import run_zcode
 from tests.agentbench.agents.zcode.test_zcode_integration import ZCodeMockServer
@@ -211,7 +212,7 @@ def test_file_delivery_uses_exact_prompt_without_git(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "agentinfer.agentbench.agents.zcode.runner.export_patch", lambda *_: pytest.fail("unexpected Git export")
     )
-    result = asyncio.run(run_zcode(request))
+    result = asyncio.run(run_agent(request))
     assert result.outcome.value == "completed"
     assert (request.artifact_dir / "prompt.txt").read_text() == request.prompt_override
     assert not (request.artifact_dir / "model.patch").exists()

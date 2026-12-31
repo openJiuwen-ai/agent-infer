@@ -20,7 +20,7 @@ from ..common import atomic_write_json, utc_now
 from ..config import AgentBenchConfig
 from ..dataset import Task, load_tasks
 from . import FILES_REVISION, REVISION, TASK_REVISION
-from .worker import missing_deliverables
+from .worker import WorkerPayload, missing_deliverables
 
 WORKER = "agentinfer.agentbench.benchkit.workspacebench.worker"
 logger = logging.getLogger(__name__)
@@ -180,19 +180,19 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
     # Send the instruction, output contract, and source workbooks visible in the task workspace.
     public = {key: meta[key] for key in ("task", "language", "file_system", "output_files")}
     public["id"] = str(meta["absolute_id"])
-    payload = {
-        "agent": {**agent.model_dump(mode="json"), "executable": evidence["executable"]},
-        "task": public,
-        "model": config.backend.model,
-        "proxy": proxy,
-        "session_id": session,
-        "timeout": config.experiment.task_timeout_seconds,
-        "cleanup_timeout": config.experiment.cleanup_timeout_seconds,
-        "prompt_timeout": config.experiment.prompt_delivery_timeout_seconds,
-        "sandbox_python": evidence["installation"]["office_python"],
-        "office_python_packages": evidence["installation"]["office_python_packages"],
-        "input_spreadsheets": await asyncio.to_thread(_spreadsheet_paths, task, meta),
-    }
+    payload = WorkerPayload(
+        agent={**agent.model_dump(mode="json"), "executable": evidence["executable"]},
+        task=public,
+        model=config.backend.model,
+        proxy=proxy,
+        session_id=session,
+        timeout=config.experiment.task_timeout_seconds,
+        cleanup_timeout=config.experiment.cleanup_timeout_seconds,
+        prompt_timeout=config.experiment.prompt_delivery_timeout_seconds,
+        sandbox_python=evidence["installation"]["office_python"],
+        office_python_packages=evidence["installation"]["office_python_packages"],
+        input_spreadsheets=await asyncio.to_thread(_spreadsheet_paths, task, meta),
+    )
     command = [
         sys.executable,
         "-m",
@@ -207,7 +207,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         if key in {"PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "PYTHONPATH"}
     }
     if agent.type == "dsh":
-        environment["PATH"] = os.pathsep.join([str(Path(payload["sandbox_python"]) / "bin"), os.environ["PATH"]])
+        environment["PATH"] = os.pathsep.join([str(Path(payload.sandbox_python) / "bin"), os.environ["PATH"]])
     artifact = case / public["id"]
     started_at, started = utc_now().isoformat(), time.monotonic()
     timed_out = False
@@ -217,7 +217,7 @@ async def run_case(config: AgentBenchConfig, task: Task, proxy: str, output: Pat
         )
         try:
             await asyncio.wait_for(
-                proc.communicate(json.dumps(payload).encode()),
+                proc.communicate(payload.model_dump_json().encode()),
                 config.experiment.task_timeout_seconds + config.experiment.cleanup_timeout_seconds,
             )
         except asyncio.TimeoutError:

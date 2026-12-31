@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 from ...request_proxy.observers import _AnthropicSSEUsageObserver
+from ..contracts import AgentRunRequest, AgentRunResult
 from ..preflight import check_executable_output
 from ..runtime import AgentProfile
 from .profiles import REQUIRED_ENDPOINT, get_profile
@@ -36,5 +37,7 @@ class ClaudeRuntime:
             if shutil.which(tool) is None:
                 raise RuntimeError(f"{tool} is required for Claude isolation but was not found on PATH")
 
-    async def run(self, request):  # type: ignore[no-untyped-def]
+    async def run(self, request: AgentRunRequest) -> AgentRunResult:
+        if request.sandbox_python is not None:
+            raise ValueError(f"{self.agent_type} does not support sandbox_python")
         return await run_claude(request)

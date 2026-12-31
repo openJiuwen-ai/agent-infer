@@ -106,4 +106,6 @@ class ZCodeRuntime:
         )
 
     async def run(self, request: AgentRunRequest) -> AgentRunResult:
+        if request.sandbox_python is not None:
+            raise ValueError(f"{self.agent_type} does not support sandbox_python")
         return await run_zcode(request)
