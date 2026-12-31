@@ -7,6 +7,8 @@ a versioned section.
 
 ### Added
 
+- Added AgentBench `--measure-first-tasks K` to measure the first K admitted tasks while later tasks
+  keep workers busy. Comparisons across different measurement windows are diagnostic only.
 - Added Terminal-Bench 4.1.0 support in AgentBench with Harbor task containers, optional official scoring,
   and per-task model request traces.
 - Added `ReplayPlan.from_dict` / `ReplayPlan.load` and `validate_loaded_plan` so a written

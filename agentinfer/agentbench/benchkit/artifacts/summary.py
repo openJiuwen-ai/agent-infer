@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+from ..measurement import MeasurementSummary
 from ..metrics.request import RequestMetrics
 from ..metrics.schema import SourceHealth
 from ..metrics.task import TaskMetrics
@@ -24,7 +25,7 @@ class CorrectnessSummary:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LifecycleSummary:
-    status: Literal["completed", "failed", "summarized"]
+    status: Literal["finalizing", "completed", "failed", "summarized"]
     error: str | None
     finalization_errors: tuple[str, ...] = ()
     proxy_close: dict[str, object] | None = None
@@ -58,14 +59,18 @@ class RunSummary:
     source_health: SourceHealth
     lifecycle: LifecycleSummary
     run_wall_time_seconds: float
-    request_throughput_per_second: float
-    input_token_throughput_per_second: float
-    output_token_throughput_per_second: float
+    request_throughput_per_second: float | None
+    input_token_throughput_per_second: float | None
+    output_token_throughput_per_second: float | None
     execution: ExecutionSummary | None = None
     cli: dict[str, object] | None = None
+    measurement: MeasurementSummary | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        data = asdict(self)
+        if self.measurement is None:
+            data.pop("measurement")
+        return data
 
 
 def _coerce_execution(
@@ -95,7 +100,10 @@ def build_run_summary(
     run_wall_time_seconds: float,
     execution: ExecutionSummary | dict[str, object] | None = None,
     router_prediction: dict[str, object] | None = None,
+    *,
+    measurement: MeasurementSummary | None = None,
 ) -> RunSummary:
+    duration = measurement.duration_seconds if measurement else run_wall_time_seconds
     return RunSummary(
         schema_version="1",
         run_id=run_id,
@@ -107,8 +115,9 @@ def build_run_summary(
         source_health=health,
         lifecycle=lifecycle if isinstance(lifecycle, LifecycleSummary) else LifecycleSummary(**lifecycle),
         run_wall_time_seconds=run_wall_time_seconds,
-        request_throughput_per_second=requests.requests / run_wall_time_seconds,
-        input_token_throughput_per_second=requests.input_tokens / run_wall_time_seconds,
-        output_token_throughput_per_second=requests.output_tokens / run_wall_time_seconds,
+        request_throughput_per_second=requests.requests / duration if duration is not None else None,
+        input_token_throughput_per_second=requests.input_tokens / duration if duration is not None else None,
+        output_token_throughput_per_second=requests.output_tokens / duration if duration is not None else None,
         execution=_coerce_execution(execution),
+        measurement=measurement,
     )

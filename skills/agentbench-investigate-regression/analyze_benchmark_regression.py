@@ -24,6 +24,7 @@ _OPTIONAL_EVIDENCE_SOURCES = (
 )
 _COMPARE_CONFIG_PATHS = (
     ("experiment", "task_num"),
+    ("experiment", "measure_first_tasks"),
     ("experiment", "max_concurrency"),
     ("experiment", "task_timeout_seconds"),
     ("dataset", "name"),
@@ -198,6 +199,13 @@ def load_run(run_dir: Path) -> dict[str, Any]:
             if session_value != expected[field]:
                 raise ValueError(f"sessions/task result fields differ for {instance_id}: {field}")
         task_results[instance_id] = task
+    window = summary.get("measurement")
+    if window:
+        task_index = {k: row for k, row in task_index.items() if row.get("measured") is True}
+        if len(task_index) != window["first_tasks"] or window.get("duration_seconds") is None:
+            raise ValueError(f"Incomplete measurement window: {run_dir}")
+        sessions = {k: sessions[k] for k in task_index}
+        task_results = {k: task_results[k] for k in task_index}
     return {
         "path": str(run_dir),
         "manifest": manifest,
@@ -277,6 +285,16 @@ def _config_checks(baseline: dict[str, Any], candidate: dict[str, Any]) -> list[
                 "match": base_value == candidate_value,
             }
         )
+    base_k = _nested(baseline["summary"], ("measurement", "first_tasks"))
+    candidate_k = _nested(candidate["summary"], ("measurement", "first_tasks"))
+    checks.append(
+        {
+            "field": "measurement.first_tasks",
+            "baseline": base_k,
+            "candidate": candidate_k,
+            "match": base_k == candidate_k,
+        }
+    )
     return checks
 
 
@@ -417,6 +435,8 @@ def summary_deltas(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[
         "failed_tasks": ("tasks", "failed"),
         "tasks_with_patch": ("tasks", "with_patch"),
         "run_wall_time_seconds": ("run_wall_time_seconds",),
+        "measurement_first_tasks": ("measurement", "first_tasks"),
+        "measurement_duration_seconds": ("measurement", "duration_seconds"),
         "requests": ("requests", "requests"),
         "successful_requests": ("requests", "successful_requests"),
         "failed_requests": ("requests", "failed_requests"),
@@ -539,7 +559,8 @@ def log_evidence(path: Path | None) -> dict[str, Any]:
 
 
 def _classify(comparable: dict[str, Any], deltas: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
-    wall = deltas["run_wall_time_seconds"]["delta_percent"]
+    measured = deltas["measurement_first_tasks"]["baseline"] is not None
+    wall = deltas["measurement_duration_seconds" if measured else "run_wall_time_seconds"]["delta_percent"]
     inputs = deltas["input_tokens"]["delta_percent"]
     requests = deltas["requests"]["delta_percent"]
     latency = deltas["latency_mean_seconds"]["delta_percent"]
@@ -556,7 +577,7 @@ def _classify(comparable: dict[str, Any], deltas: dict[str, Any]) -> tuple[str, 
         findings.append(
             {
                 "confidence": "PROVEN",
-                "claim": "Wall time increased while input-token work increased materially and mean request latency improved.",
+                "claim": "Sample duration increased while input-token work increased materially and mean request latency improved.",
             }
         )
     elif (
@@ -571,7 +592,7 @@ def _classify(comparable: dict[str, Any], deltas: dict[str, Any]) -> tuple[str, 
         findings.append(
             {
                 "confidence": "SUPPORTED",
-                "claim": "Wall time and mean latency regressed under approximately matched token work.",
+                "claim": "Sample duration and mean latency regressed under approximately matched token work.",
             }
         )
     else:
@@ -706,6 +727,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
     for key in (
         "run_wall_time_seconds",
+        "measurement_first_tasks",
+        "measurement_duration_seconds",
         "completed_tasks",
         "requests",
         "input_tokens",

@@ -5,8 +5,10 @@
 
 import asyncio
 import json
+import os
+from pathlib import Path
 
-from harbor.environments.docker.docker import DockerEnvironment
+from harbor.environments.docker.docker import DockerEnvironment, _sanitize_docker_compose_project_name
 from harbor.environments.docker.utils import default_docker_platform
 from harbor.models.task.config import EnvironmentConfig
 from harbor.utils.container_cache import docker_build_context_hash
@@ -50,6 +52,11 @@ class PreparedDockerEnvironment(DockerEnvironment):
 
     async def _run_docker_compose_command(self, command: list[str], *args, **kwargs):
         if command[0] == "up":
+            projects_dir = os.environ.get("AGENTBENCH_HARBOR_PROJECTS_DIR")
+            if projects_dir:
+                # Record the exact host-side Compose project before any resources exist.
+                project = _sanitize_docker_compose_project_name(self.session_id)
+                (Path(projects_dir) / project).touch()
             command = ["up", "--pull", "never", "--no-build", *command[1:]]
         if command[0] == "down" and "--rmi" in command:
             index = command.index("--rmi")
