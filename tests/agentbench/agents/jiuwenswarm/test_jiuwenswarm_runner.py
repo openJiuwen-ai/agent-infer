@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -233,6 +234,31 @@ def test_runner_passes_prompt_on_stdin_and_exports_patch(
     assert state["prompt"].decode().startswith("You are an AI coding agent.")
     assert "--trusted-dir" not in state["command"]
     assert state["command"][-2:] == ("--timeout", "10")
+
+
+def test_workspacebench_passes_sandbox_and_prompt_without_exporting_patch(tmp_path, monkeypatch):
+    from agentinfer.agentbench.agents.jiuwenswarm import runner
+
+    request = replace(
+        _request(tmp_path), prompt_override="生成月报", sandbox_python=tmp_path / "office", collect_patch=False
+    )
+    instance = Mock(start=AsyncMock(), stop=AsyncMock(), gateway_url="ws://localhost/tui", environment={})
+    constructor = Mock(return_value=instance)
+    communicate = AsyncMock(return_value=(b"", b"", False, None))
+    export_patch = Mock()
+    monkeypatch.setattr(runner, "JiuwenInstance", constructor)
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", AsyncMock())
+    monkeypatch.setattr(runner, "_communicate_with_timeout", communicate)
+    monkeypatch.setattr(runner, "export_patch", export_patch)
+
+    result = asyncio.run(runner.run_jiuwenswarm(request))
+
+    assert result.outcome is AgentRunOutcome.COMPLETED
+    constructor.assert_called_once()
+    assert constructor.call_args.kwargs["sandbox_python"] == request.sandbox_python
+    assert communicate.await_args.args[1].decode() == request.prompt_override
+    instance.stop.assert_awaited_once()
+    export_patch.assert_not_called()
 
 
 def test_runner_timeout_interrupts_before_instance_stop(

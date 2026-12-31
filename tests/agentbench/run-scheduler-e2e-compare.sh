@@ -14,10 +14,9 @@ VLLM_ENV_SCRIPT=${VLLM_ENV_SCRIPT:-}
 VLLM_PORT=${VLLM_PORT:-8000}
 VLLM_TMUX=${VLLM_TMUX:-agentinfer-scheduler-e2e-vllm}
 LOG_DIR=${LOG_DIR:-$REPO/benchkit-logs}
-agent_args=()
+config_args=(--config "${CONFIG:-$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml}")
 if [[ -z ${CONFIG:-} ]]; then
-  CONFIG="$REPO/agentinfer/agentbench/configs/swebench_vllm.yaml"
-  agent_args=(--agent-type claude --agent-profile plan-subagent --endpoint /v1/messages)
+  config_args+=(--agent-type claude --agent-profile plan-subagent --endpoint /v1/messages)
 fi
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BASELINE_DIR=${BASELINE_DIR:-$REPO/agentinfer/agentbench/results/scheduler-baseline-$TIMESTAMP}
@@ -108,8 +107,7 @@ start_candidate() {
 run_arm() {
   local result_dir=$1
   vllm bench serve --agentinfer run \
-    --config "$CONFIG" \
-    "${agent_args[@]}" \
+    "${config_args[@]}" \
     --base-url "http://127.0.0.1:$VLLM_PORT" \
     --agent-executable "$AGENT_BIN" \
     --task-num "$TASK_NUM" \
