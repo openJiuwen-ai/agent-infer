@@ -145,12 +145,13 @@ class ReplayExecutor:
         emit(self.observer, self.clock, "task_admitted", task, at=started)
         error = None
         nodes: list[NodeExecution] = []
+        release_errors: list[str] = []
         try:
             if self.config.experiment.task_timeout_seconds is None:
-                await self._execute_graph(task, nodes)
+                await self._execute_graph(task, nodes, release_errors)
             else:
                 await asyncio.wait_for(
-                    self._execute_graph(task, nodes),
+                    self._execute_graph(task, nodes, release_errors),
                     self.config.experiment.task_timeout_seconds,
                 )
         except Exception as exc:
@@ -161,6 +162,9 @@ class ReplayExecutor:
                 await release_task(task)
             for node in task.requests:
                 self._preparation.pop(node.runtime_request_id, None)
+        if release_errors:
+            release_error = "RuntimeError: " + " | ".join(sorted(release_errors))
+            error = f"{error.rstrip()} | {release_error}" if error else release_error
         failed_nodes = any(node.status != "success" for node in nodes)
         finished = self.clock.monotonic()
         emit(self.observer, self.clock, "task_finished", task, at=finished)
@@ -177,6 +181,7 @@ class ReplayExecutor:
         self,
         task: ReplayTaskPlan,
         results: list[NodeExecution],
+        release_errors: list[str],
     ) -> None:
         roots = (
             []
@@ -196,6 +201,28 @@ class ReplayExecutor:
             asyncio.create_task(self._execute_node(task, node, started, root_prompts, completions, results, inflight))
             for node in task.requests
         ]
+        if self.config.replay.program_release_path is not None:
+            programs: dict[str, list[str]] = {}
+            for node in task.requests:
+                if node.node_type == "request":
+                    programs.setdefault(node.actor_id, []).append(node.source_key)
+
+            async def release_when_finished(actor_id: str, request_keys: list[str]) -> None:
+                # An actor's last planned request may finish before another request of that actor.
+                # Observe all outcomes without changing the graph's send or context dependencies.
+                outcomes = await asyncio.gather(*(completions[key] for key in request_keys))
+                if outcomes[-1].status != "success":
+                    return
+                try:
+                    await self.transport.release_program(task, actor_id)
+                except RuntimeError as exc:
+                    logger.warning("%s", exc)
+                    release_errors.append(str(exc))
+
+            running.extend(
+                asyncio.create_task(release_when_finished(actor_id, request_keys))
+                for actor_id, request_keys in programs.items()
+            )
         try:
             await asyncio.gather(*running)
         finally:
