@@ -8,6 +8,20 @@ vllm bench serve --agentinfer
 
 未列出的 `vllm` 命令会原样委托给上游 vLLM CLI。
 
+AgentInfer 同时安装 `agentinfer-bench` 作为同一组 BenchKit 子命令的补充入口。当 `vllm` 脚本不可靠时使用它：
+上游 vLLM 也声明了名为 `vllm` 的 console script，两个包中后安装的一方会覆盖先安装的脚本。以下示例保留默认的
+`vllm bench serve --agentinfer` 前缀；补充入口只需把该前缀替换为 `agentinfer-bench`：
+
+```text
+# 默认入口
+vllm bench serve --agentinfer compare --baseline DIR [DIR ...] --candidate DIR [DIR ...] [OPTIONS]
+# 补充入口
+agentinfer-bench compare --baseline DIR [DIR ...] --candidate DIR [DIR ...] [OPTIONS]
+```
+
+只有隐式 `run` 不同。经 `agentinfer-bench` 时参数不会被改写，因此必须显式给出 `run`；
+`vllm bench serve --agentinfer` 在 `--agentinfer` 后没有 BenchKit 命令时仍会补上 `run`。其他子命令两个入口行为一致。
+
 运行后的精度评测使用 `evaluate --result-path RUN_DIR [--config YAML] [--output-dir DIR]`；
 逐题回归比较使用 `compare-correctness --baseline JSON --candidate JSON`，不允许任务退化。
 省略 `--output-dir` 时，在源运行的 `evaluations/` 下创建唯一目录；已有目标目录不覆盖。

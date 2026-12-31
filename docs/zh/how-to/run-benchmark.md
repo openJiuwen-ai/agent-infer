@@ -201,6 +201,17 @@ vllm bench serve --agentinfer compare \
   --candidate results/agentinfer/run1 results/agentinfer/run2
 ```
 
+重装上游 vLLM 可能覆盖 `vllm` 脚本；此时使用独立的
+[`agentinfer-bench`](../reference/benchmark-cli.md) 入口，它执行同一组 BenchKit 子命令：把
+`vllm bench serve --agentinfer` 前缀替换为 `agentinfer-bench`。
+
+```bash
+# 补充入口，等价于上面的默认命令：
+agentinfer-bench compare \
+  --baseline results/vllm/run1 results/vllm/run2 \
+  --candidate results/agentinfer/run1 results/agentinfer/run2
+```
+
 将运行摘要导出为 CSV：
 
 ```bash
@@ -355,6 +366,13 @@ N 统计整个任务累计成功启动的子执行实例，包含团队成员和
 排队、空闲和纯等待不占槽位。团队动态组队、成员可以继续委派；队员共享任务工作区，关闭独立 worktree。
 登记团队成员时先预留启动名额，启动失败则释放名额。配额耗尽会返回给调用工具，便于 Agent 调整剩余工作安排。
 子 Agent 构造模型请求时会记录父 Agent 是否正在等待且没有其他工作，也会标记队员和异步子 Agent 能否继续接收工作。
+
+在 `team.code.normal` 模式下，新队员收到首条普通点对点消息后，启动阶段的 `ready` 只表示已就绪。
+AgentBench 会等队员进入 `busy` 并完成本次工作，再接受基于 Leader 回复或团队空闲状态推断的结束信号。
+仅创建队员不会触发等待。每名队员有独立的 30 秒启动等待时间，从首次推迟结束时开始计算。
+此后才收到首条普通点对点消息的队员从收到消息时起算，重复消息不会重置计时。
+超时只解除对该队员的启动等待。如果团队恢复工作，AgentBench 会丢弃旧的结束信号，等待新的结束信号。
+任务超时和取消机制仍然生效。
 
 DSH live run 固定支持 **0.2.1-rc.2**，Node 要求为 `^22.19.0 || >=24`。
 先将受支持的 Node 加入 `PATH`；激活 Python 虚拟环境不会自动切换 Node。

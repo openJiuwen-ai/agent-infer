@@ -175,6 +175,7 @@ def test_compare_measurement_windows(tmp_path, limits, mixed):
     report = json.loads(compare(*paths, as_json=True))
     metric = report["metrics"]["request_throughput_per_second"]
     assert report["metadata"]["diagnostic_only"] is mixed
+    assert metric.get("diagnostic_only", False) is mixed
     assert (metric["significant"] is None) is mixed
     assert (metric["delta_ci"] is None) is mixed
     assert any("Measurement windows differ" in w for w in report["warnings"]) is mixed

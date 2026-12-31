@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -889,6 +890,56 @@ def test_measured_run_keeps_refilling_and_excludes_filler_facts(tmp_path, monkey
         correctness = json.loads((output / "correctness.json").read_text())
         assert correctness["task_ids"] == ["A", "B"]
         assert summary["correctness"]["metadata"]["planned_trials"] == 2
+
+    skill = Path(__file__).resolve().parents[2] / "skills/agentbench-investigate-regression"
+    load_run = runpy.run_path(str(skill / "analyze_benchmark_regression.py"))["load_run"]
+    run = load_run(output)
+    for key in ("sessions", "task_index", "task_results"):
+        assert set(run[key]) == {"A", "B"}
+    summary_path = output / "summary.json"
+    saved = json.loads(summary_path.read_text())
+    for field, value in (("first_tasks", 3), ("duration_seconds", None)):
+        invalid = {**saved, "measurement": {**saved["measurement"], field: value}}
+        summary_path.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError, match="Incomplete measurement window"):
+            load_run(output)
+
+
+def test_cutoff_includes_refill_warnings_once(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from agentinfer.agentbench.benchkit import runner
+
+    _patch_successful_run(monkeypatch)
+    config = _run_config(tmp_path)
+    config.experiment.measure_first_tasks = 1
+    tasks = [_task(), replace(_task(), instance_id="extra")]
+    monkeypatch.setattr(runner, "load_tasks", lambda *args, **kwargs: tasks)
+    path = config.experiment.result_dir / "summary.json"
+    warning = "Refill extra: RuntimeError: startup failed"
+
+    async def run_tasks(context, _url, results, _owner):
+        context.trace_path.touch()
+        refill = asyncio.Event()
+
+        async def execute(_task, position):
+            if position:
+                refill.set()
+                raise RuntimeError("startup failed")
+            await refill.wait()
+            results.append(_agent_result("session"))
+
+        await context.measurement.run(context.tasks, 2, execute)
+        early = json.loads(path.read_text())
+        assert early["lifecycle"]["status"] == "finalizing"
+        assert early["source_health"]["reasons"].count(warning) == 1
+
+    monkeypatch.setattr(runner, "_run_tasks", run_tasks)
+    asyncio.run(runner.run_benchmark(config))
+    final = json.loads(path.read_text())
+    assert final["lifecycle"]["status"] == "completed"
+    assert final["source_health"]["reasons"].count(warning) == 1
+    assert sum(item["reason"] == warning for item in _manifest(tmp_path)["evidence"]) == 1
 
 
 @pytest.mark.parametrize("flush_error", [False, True])

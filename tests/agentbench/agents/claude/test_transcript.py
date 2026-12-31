@@ -131,6 +131,32 @@ def test_transcript_is_complete_for_finished_assistant_turn(stop_reason: str) ->
     assert is_transcript_complete([{"type": "assistant", "message": {"stop_reason": stop_reason, "content": []}}])
 
 
+@pytest.mark.parametrize("stop_reason", ["end_turn", "stop_sequence"])
+def test_api_error_does_not_complete_a_turn(stop_reason: str) -> None:
+    error = {
+        "type": "assistant",
+        "isApiErrorMessage": True,
+        "error": "invalid_request",
+        "message": {"stop_reason": stop_reason},
+    }
+
+    assert not is_transcript_complete([error])
+
+
+def test_api_error_with_trailing_metadata_supersedes_an_earlier_finished_turn() -> None:
+    finished = {"type": "assistant", "stop_reason": "end_turn"}
+    error = {"type": "assistant", "isApiErrorMessage": True, "stop_reason": "end_turn"}
+
+    assert not is_transcript_complete([finished, error, {"type": "system", "subtype": "turn_duration"}])
+
+
+def test_transcript_can_complete_after_an_api_error() -> None:
+    error = {"type": "assistant", "isApiErrorMessage": True, "stop_reason": "stop_sequence"}
+    finished = {"type": "assistant", "isApiErrorMessage": False, "message": {"stop_reason": "end_turn"}}
+
+    assert is_transcript_complete([error, finished])
+
+
 def test_transcript_is_complete_with_trailing_metadata() -> None:
     assert is_transcript_complete(
         [

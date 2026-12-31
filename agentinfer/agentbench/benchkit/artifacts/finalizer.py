@@ -69,6 +69,11 @@ class RunFinalizer:
         self._ctx = ctx
         self._errors: list[str] = list(ctx.prior_finalization_errors)
         self._captured: list[EvidenceCapture] = list(ctx.captures)
+        # Snapshot the warnings known at cutoff or finalization without mutating shared evidence.
+        if ctx.measurement is not None:
+            self._captured.extend(
+                EvidenceCapture("measurement", None, False, warning, {}) for warning in ctx.measurement.warnings
+            )
         self._status: Literal["completed", "failed"] = "failed" if ctx.run_exception or self._errors else "completed"
 
     def finalize(self) -> RunFinalizationResult:
