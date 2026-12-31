@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -1080,7 +1081,7 @@ def test_measurement_duration_starts_at_first_admission(monkeypatch):
 
 
 @pytest.mark.parametrize("teardown", [False, True])
-def test_refill_exception_preserves_the_measured_window(teardown):
+def test_refill_exception_preserves_the_measured_window(teardown, caplog):
     from dataclasses import replace
 
     from agentinfer.agentbench.benchkit.measurement import TaskMeasurement
@@ -1105,6 +1106,12 @@ def test_refill_exception_preserves_the_measured_window(teardown):
         assert window.cutoff_at and window.admissions["extra"].ended_at
         message = "cleanup failed" if teardown else "startup failed"
         assert window.warnings == [f"Refill extra: RuntimeError: {message}"]
+        assert (
+            caplog.record_tuples.count(
+                ("agentinfer.agentbench.benchkit.measurement", logging.WARNING, window.warnings[0])
+            )
+            == 1
+        )
 
     asyncio.run(run())
 

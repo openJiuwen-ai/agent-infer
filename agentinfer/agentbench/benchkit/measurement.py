@@ -4,6 +4,7 @@
 """Measure the first tasks admitted to a concurrent benchmark."""
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,8 @@ from itertools import islice
 
 from .common import utc_now
 from .dataset import Task
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -75,7 +78,9 @@ class TaskMeasurement:
             except Exception as exc:
                 if entry.measured:
                     raise
-                self.warnings.append(f"Refill {task.instance_id}: {type(exc).__name__}: {exc}")
+                warning = f"Refill {task.instance_id}: {type(exc).__name__}: {exc}"
+                self.warnings.append(warning)
+                logger.warning("%s", warning)
             finally:
                 entry.ended_at = utc_now().isoformat()
             if entry.measured:
