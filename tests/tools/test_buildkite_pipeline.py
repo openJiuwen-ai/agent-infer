@@ -21,13 +21,13 @@ BUILDKITE = ROOT / ".buildkite"
 FUNCTION = "function-agentbench"
 SWE = "ready-accuracy-jiuwenswarm"
 TERMINAL = "ready-accuracy-terminalbench-jiuwenswarm"
-TWO_GPU = {FUNCTION, SWE, TERMINAL}
+FOUR_NPU = {FUNCTION, SWE, TERMINAL}
 BASELINE = "nightly-accuracy-baseline"
 AGENTINFER = "nightly-accuracy-agentinfer"
 NIGHTLY_JOBS = {BASELINE, AGENTINFER}
 ALL_ACCURACY = {SWE, TERMINAL} | NIGHTLY_JOBS
-ALL_TWO_GPU = TWO_GPU | NIGHTLY_JOBS
-ONE_GPU = {"smoke: agentinfer serve", "mori-tests"}
+ALL_FOUR_NPU = FOUR_NPU | NIGHTLY_JOBS
+SINGLE_CARD = {"smoke: agentinfer serve", "mori-tests"}
 PR_ENV = {"BUILDKITE_PULL_REQUEST": "7", "BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main"}
 
 
@@ -70,9 +70,9 @@ def upload(monkeypatch, uploader):
             keys.append("upload-cpu-pipeline")
         else:
             if "ready" in labels.split(","):
-                keys.append("upload-ready-pipeline")
+                keys.extend(["upload-cuda-ready-pipeline", "upload-npu-ready-pipeline"])
             if "nightly-test" in labels.split(",") or not labels:
-                keys.append("upload-nightly-pipeline")
+                keys.append("upload-npu-nightly-pipeline")
         monkeypatch.setenv("BUILDKITE_PULL_REQUEST_LABELS", labels)
         git_calls = []
         uploads = []
@@ -101,8 +101,8 @@ def upload(monkeypatch, uploader):
             assert (python, script) == ("python3", ".buildkite/upload_pipeline.py")
             git_calls.clear()
             uploader.main(args)
-            assert bool(git_calls) == expect_diff
-            if expect_diff and changed_files is not None:
+            assert bool(git_calls) == (expect_diff and key.startswith("upload-npu-"))
+            if git_calls and changed_files is not None:
                 assert git_calls.count("diff") == 1
         if not uploads:
             return None
@@ -116,34 +116,35 @@ def upload(monkeypatch, uploader):
 @pytest.mark.parametrize(
     ("changed_files", "expected"),
     [
-        (None, TWO_GPU),
-        ([], TWO_GPU),
+        (None, FOUR_NPU),
+        ([], FOUR_NPU),
         (["README.md", "docs/zh/explanation/benchmark-methodology.md"], set()),
         (["tests/agentbench/test_correctness_ci.py"], set()),
         (["tests/tools/test_buildkite_pipeline.py"], set()),
-        (["tests/helpers/test_marks.py"], TWO_GPU),
+        (["tests/helpers/test_marks.py"], FOUR_NPU),
         (["tests/e2e/perf/run_benchmark.py"], set()),
-        ([".buildkite/test-nightly.yml"], set()),
+        ([".buildkite/npu/test-nightly.yml"], set()),
+        ([".buildkite/cuda/test-ready.yml"], set()),
         ([".buildkite/test-cpu.yml"], set()),
         (["agentinfer/agentcache/core/scheduler.py"], {SWE}),
-        (["agentinfer/agentbench/agents/jiuwenswarm/runtime.py"], TWO_GPU),
-        (["agentinfer/scheduling/runtime.py"], TWO_GPU),
+        (["agentinfer/agentbench/agents/jiuwenswarm/runtime.py"], FOUR_NPU),
+        (["agentinfer/scheduling/runtime.py"], FOUR_NPU),
         (["agentinfer-other/file.py"], set()),
         (["setup.py.bak"], set()),
-        (["docker/Dockerfile"], TWO_GPU),
-        (["docker/docker-compose.yml"], TWO_GPU),
-        ([".dockerignore"], TWO_GPU),
-        (["pyproject.toml"], TWO_GPU),
-        (["setup.py"], TWO_GPU),
-        ([".buildkite/upload_pipeline.py"], TWO_GPU),
-        ([".buildkite/test-ready.yml"], TWO_GPU),
-        ([".buildkite/pipeline.yml"], TWO_GPU),
-        ([".buildkite/hooks/pre-command"], TWO_GPU),
-        (["tests/conftest.py"], TWO_GPU),
-        (["tests/helpers/marks.py"], TWO_GPU),
-        (["tests/e2e/conftest.py"], TWO_GPU),
-        (["tests/e2e/helpers/server.py"], TWO_GPU),
-        (["tests/e2e/helpers/benchmark.py"], TWO_GPU),
+        (["docker/Dockerfile"], FOUR_NPU),
+        (["docker/docker-compose.yml"], FOUR_NPU),
+        ([".dockerignore"], FOUR_NPU),
+        (["pyproject.toml"], FOUR_NPU),
+        (["setup.py"], FOUR_NPU),
+        ([".buildkite/upload_pipeline.py"], FOUR_NPU),
+        ([".buildkite/npu/test-ready.yml"], FOUR_NPU),
+        ([".buildkite/pipeline.yml"], FOUR_NPU),
+        ([".buildkite/hooks/pre-command"], FOUR_NPU),
+        (["tests/conftest.py"], FOUR_NPU),
+        (["tests/helpers/marks.py"], FOUR_NPU),
+        (["tests/e2e/conftest.py"], FOUR_NPU),
+        (["tests/e2e/helpers/server.py"], FOUR_NPU),
+        (["tests/e2e/helpers/benchmark.py"], FOUR_NPU),
         (["tests/e2e/acc/__init__.py"], {SWE, TERMINAL}),
         (["tests/e2e/function/__init__.py"], {FUNCTION}),
         (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], {FUNCTION}),
@@ -153,22 +154,24 @@ def upload(monkeypatch, uploader):
         (["tests/e2e/function/agentbench/cases/qwen3_coder_agents_1x1.json"], {FUNCTION}),
         (["tests/e2e/function/agentbench/smoke_task/addition.py"], {FUNCTION}),
         (["tests/e2e/acc/test_correctness.py"], {SWE, TERMINAL}),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], {SWE}),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], {SWE}),
+        (["tests/e2e/acc/cases/qwen3_coder_bf16_2x1_agentinfer_correctness.json"], {SWE}),
+        (["tests/e2e/acc/cases/qwen3_coder_bf16_2x1_baseline_correctness.json"], {SWE}),
         (["tests/e2e/acc/conftest.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/output.py"], {SWE, TERMINAL}),
         (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], {TERMINAL}),
-        (["tests/e2e/acc/terminalbench/cases/qwen3_coder_fp8_1x1_jiuwenswarm.json"], {TERMINAL}),
-        (["tests/e2e/function/agentbench/conftest.py", "tests/e2e/acc/test_correctness.py"], TWO_GPU),
+        (["tests/e2e/acc/terminalbench/cases/qwen3_coder_bf16_1x1_jiuwenswarm.json"], {TERMINAL}),
+        (["tests/e2e/function/agentbench/conftest.py", "tests/e2e/acc/test_correctness.py"], FOUR_NPU),
     ],
 )
-def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expected):
+def test_ready_upload_selects_four_npu_jobs(upload, uploader, changed_files, expected):
     selected = list(leaf_steps(upload("ready", changed_files)["steps"]))
-    full = yaml.safe_load(uploader.render(BUILDKITE / "test-ready.yml", BUILDKITE / "hardware.yml"))
-    omitted = TWO_GPU - expected
+    full = yaml.safe_load(uploader.render(BUILDKITE / "npu/test-ready.yml", BUILDKITE / "hardware.yml"))
+    cuda = yaml.safe_load(uploader.render(BUILDKITE / "cuda/test-ready.yml", BUILDKITE / "hardware.yml"))
+    full["steps"] = cuda["steps"] + full["steps"]
+    omitted = FOUR_NPU - expected
     assert selected == [step for step in leaf_steps(full["steps"]) if step.get("key") not in omitted]
-    assert {step["key"] for step in selected if step.get("key") in TWO_GPU} == expected
-    assert all(step["agents"]["queue"] == "L20-2-small" for step in selected if step.get("key") in TWO_GPU)
+    assert {step["key"] for step in selected if step.get("key") in FOUR_NPU} == expected
+    assert all(step["agents"]["queue"] == "Ascend-910B4" for step in selected if step.get("key") in FOUR_NPU)
 
 
 @pytest.mark.parametrize(
@@ -177,17 +180,17 @@ def test_ready_upload_selects_two_gpu_jobs(upload, uploader, changed_files, expe
         (None, NIGHTLY_JOBS),
         ([], NIGHTLY_JOBS),
         (["README.md", "docs/guide.md"], set()),
-        ([".buildkite/test-ready.yml", ".buildkite/test-cpu.yml"], set()),
+        ([".buildkite/npu/test-ready.yml", ".buildkite/test-cpu.yml"], set()),
         (["tests/e2e/function/agentbench/jiuwenswarm/test_native_runtime.py"], set()),
         (["tests/e2e/acc/terminalbench/test_terminalbench_accuracy.py"], set()),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_baseline_correctness.json"], NIGHTLY_JOBS),
-        (["tests/e2e/acc/cases/qwen3_coder_fp8_2x1_agentinfer_correctness.json"], NIGHTLY_JOBS),
+        (["tests/e2e/acc/cases/qwen3_coder_bf16_2x1_baseline_correctness.json"], NIGHTLY_JOBS),
+        (["tests/e2e/acc/cases/qwen3_coder_bf16_2x1_agentinfer_correctness.json"], NIGHTLY_JOBS),
         (["tests/e2e/acc/test_correctness.py"], NIGHTLY_JOBS),
         (["tests/e2e/acc/conftest.py"], NIGHTLY_JOBS),
         (["tests/e2e/helpers/ci_artifacts.py"], NIGHTLY_JOBS),
         (["agentinfer/agentcache/core/scheduler.py"], {AGENTINFER}),
         (["docker/Dockerfile"], NIGHTLY_JOBS),
-        ([".buildkite/test-nightly.yml"], NIGHTLY_JOBS),
+        ([".buildkite/npu/test-nightly.yml"], NIGHTLY_JOBS),
         ([".buildkite/pipeline.yml"], NIGHTLY_JOBS),
     ],
 )
@@ -196,7 +199,7 @@ def test_nightly_pr_upload_selects_accuracy_jobs(upload, uploader, changed_files
     if not expected:
         assert pipeline is None  # No agent upload for an empty pipeline.
         return
-    full = yaml.safe_load(uploader.render(BUILDKITE / "test-nightly.yml", BUILDKITE / "hardware.yml"))
+    full = yaml.safe_load(uploader.render(BUILDKITE / "npu/test-nightly.yml", BUILDKITE / "hardware.yml"))
     (group,) = full["steps"]
     group["steps"] = [step for step in group["steps"] if step["key"] in expected]
     assert pipeline == full
@@ -215,7 +218,7 @@ def test_scheduled_and_explicit_nightly_upload_all_jobs_without_git(upload, uplo
         monkeypatch.setenv(name, value)
     labels = "" if overrides.get("NIGHTLY") == "1" else "nightly-test"
     pipeline = upload(labels, ["README.md"], expect_diff=False)
-    assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "test-nightly.yml", BUILDKITE / "hardware.yml"))
+    assert pipeline == yaml.safe_load(uploader.render(BUILDKITE / "npu/test-nightly.yml", BUILDKITE / "hardware.yml"))
     assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == NIGHTLY_JOBS
 
 
@@ -227,19 +230,23 @@ def test_cpu_upload_remains_unfiltered(upload, uploader):
 def test_separate_uploads_share_the_original_image_cleanup():
     bootstrap = yaml.safe_load((BUILDKITE / "pipeline.yml").read_text(encoding="utf-8"))
     steps = {step["key"]: step for step in bootstrap["steps"]}
-    for lane in ("ready", "nightly"):
-        step = steps[f"upload-{lane}-pipeline"]
-        assert step["command"] == f"python3 .buildkite/upload_pipeline.py .buildkite/test-{lane}.yml"
-    cleanup = steps["cleanup-gpu-image"]
-    assert cleanup["checkout"]["skip"] is True
-    assert set(cleanup["depends_on"]) == {"ci-image", "upload-ready-pipeline", "upload-nightly-pipeline"}
+    for device, lane in (("cuda", "ready"), ("npu", "ready"), ("npu", "nightly")):
+        step = steps[f"upload-{device}-{lane}-pipeline"]
+        assert step["command"] == f"python3 .buildkite/upload_pipeline.py .buildkite/{device}/test-{lane}.yml"
+    for name, dependencies in (
+        ("gpu", {"ci-image", "upload-cuda-ready-pipeline"}),
+        ("b4", {"ci-image-b4", "upload-npu-ready-pipeline", "upload-npu-nightly-pipeline"}),
+    ):
+        cleanup = steps[f"cleanup-{name}-image"]
+        assert cleanup["checkout"]["skip"] is True
+        assert set(cleanup["depends_on"]) == dependencies
 
 
-def test_documentation_pr_only_uploads_single_gpu_tests(upload):
+def test_documentation_pr_only_uploads_single_card_tests(upload):
     docs = ["README.md", ".buildkite/README.md", "tests/e2e/acc/README.md", "agentinfer/agentbench/README.md"]
     assert upload("nightly-test", docs) is None
     pipeline = upload("nightly-test,ready", docs)
-    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == ONE_GPU
+    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == SINGLE_CARD
 
 
 @pytest.mark.parametrize(
@@ -248,33 +255,33 @@ def test_documentation_pr_only_uploads_single_gpu_tests(upload):
         (["agentbench/agents/claude/runner.py"], NIGHTLY_JOBS | {FUNCTION}),
         (["agentbench/agents/zcode/prompt.cjs"], NIGHTLY_JOBS | {FUNCTION}),
         (["agentbench/agents/dsh/profiles.py"], NIGHTLY_JOBS | {FUNCTION}),
-        (["agentbench/agents/jiuwenswarm/hooks.py"], TWO_GPU | {BASELINE}),
-        (["agentbench/agents/registry.py"], ALL_TWO_GPU),
-        (["agentbench/agents/contracts.py"], ALL_TWO_GPU),
-        (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], TWO_GPU | {BASELINE}),
-        (["agentbench/benchkit/terminalbench.py"], ALL_TWO_GPU),
-        (["agentbench/benchkit/swebench.py"], ALL_TWO_GPU),
+        (["agentbench/agents/jiuwenswarm/hooks.py"], FOUR_NPU | {BASELINE}),
+        (["agentbench/agents/registry.py"], ALL_FOUR_NPU),
+        (["agentbench/agents/contracts.py"], ALL_FOUR_NPU),
+        (["agentbench/agents/jiuwenswarm/terminalbench_entry.py"], FOUR_NPU | {BASELINE}),
+        (["agentbench/benchkit/terminalbench.py"], ALL_FOUR_NPU),
+        (["agentbench/benchkit/swebench.py"], ALL_FOUR_NPU),
         (["agentbench/benchkit/evaluation/runner.py"], {FUNCTION, SWE} | NIGHTLY_JOBS),
-        (["agentbench/benchkit/metrics/router.py"], ALL_TWO_GPU),
-        (["agentbench/request_proxy/server.py"], ALL_TWO_GPU),
+        (["agentbench/benchkit/metrics/router.py"], ALL_FOUR_NPU),
+        (["agentbench/request_proxy/server.py"], ALL_FOUR_NPU),
         (["agentbench/configs/terminalbench_vllm.yaml"], ALL_ACCURACY),
         (["agentbench/configs/swebench_vllm_jiuwenswarm.yaml"], ALL_ACCURACY),
-        (["agentbench/replay/runner.py"], ALL_TWO_GPU),
+        (["agentbench/replay/runner.py"], ALL_FOUR_NPU),
         (["agentbench/replay/converters/adapter.py"], set()),
-        (["agentcache/entrypoints/bench.py"], ALL_TWO_GPU),
+        (["agentcache/entrypoints/bench.py"], ALL_FOUR_NPU),
         (["agentcache/core/controller.py"], {SWE, AGENTINFER}),
         (["agentcache/mori/serving/profile.py"], set()),
         (["agentrouter/agent_hint_affinity/src/lib.rs"], set()),
         (["scheduling/progress_ttl/strategy.py"], {SWE, AGENTINFER}),
         (["scheduling/mori/strategy.py"], set()),
-        (["scheduling/headers.py"], ALL_TWO_GPU),
-        (["scheduling/identity.py"], ALL_TWO_GPU),
+        (["scheduling/headers.py"], ALL_FOUR_NPU),
+        (["scheduling/identity.py"], ALL_FOUR_NPU),
         (["agentbench/agents/dsh/runtime.py", "agentcache/core/scheduler.py"], NIGHTLY_JOBS | {FUNCTION, SWE}),
     ],
 )
 def test_both_uploads_select_jobs_independently(upload, paths, expected):
     pipeline = upload("ready,nightly-test", [f"agentinfer/{path}" for path in paths])
-    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == ONE_GPU | expected
+    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == SINGLE_CARD | expected
 
 
 @pytest.mark.parametrize(
@@ -289,13 +296,13 @@ def test_both_uploads_select_jobs_independently(upload, paths, expected):
 def test_unclassified_additions_keep_all_jobs_even_in_mixed_diffs(upload, new_source):
     changed = ["agentinfer/agentbench/agents/dsh/runner.py", new_source]
     pipeline = upload("ready,nightly-test", changed, added=[new_source])
-    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == ONE_GPU | ALL_TWO_GPU
+    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == SINGLE_CARD | ALL_FOUR_NPU
 
 
 def test_new_paths_check_dependencies_in_both_lanes_before_falling_back(upload):
     paths = ["agentinfer/agentbench/agents/dsh/new.py", "agentinfer/agentbench/README.md"]
     ready = upload("ready", paths, added=paths)
-    assert {job_id(job) for job in leaf_steps(ready["steps"])} == ONE_GPU | {FUNCTION}
+    assert {job_id(job) for job in leaf_steps(ready["steps"])} == SINGLE_CARD | {FUNCTION}
     assert upload("nightly-test", ["agentinfer/scheduling/mori/strategy.py"]) is None
     terminal = ["tests/e2e/acc/terminalbench/new_test.py"]
     assert upload("nightly-test", terminal, added=terminal) is None
@@ -308,13 +315,13 @@ def test_new_paths_check_dependencies_in_both_lanes_before_falling_back(upload):
         ("tests/e2e/acc/terminalbench/cases/new.json", {TERMINAL}),
         ("tests/e2e/function/agentbench/jiuwenswarm/new_test.py", {FUNCTION}),
         ("agentinfer/agentbench/agents/dsh/tools/new.py", NIGHTLY_JOBS | {FUNCTION}),
-        ("agentinfer/agentbench/agents/new_shared.py", ALL_TWO_GPU),
+        ("agentinfer/agentbench/agents/new_shared.py", ALL_FOUR_NPU),
         ("agentinfer/agentcache/core/new.py", {SWE, AGENTINFER}),
     ],
 )
 def test_new_files_follow_their_directory_without_listing_filenames(upload, path, expected):
     pipeline = upload("ready,nightly-test", [path], added=[path])
-    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == ONE_GPU | expected
+    assert {job_id(job) for job in leaf_steps(pipeline["steps"])} == SINGLE_CARD | expected
 
 
 def test_each_swe_job_tracks_its_adapters_and_configs(upload):
@@ -336,13 +343,13 @@ def test_each_swe_job_tracks_its_adapters_and_configs(upload):
         assert expected <= selected, source
 
 
-@pytest.mark.parametrize(("lane", "expected"), [("ready", TWO_GPU), ("nightly", NIGHTLY_JOBS)])
-def test_declared_dependencies_exist_and_only_two_gpu_jobs_opt_in(lane, expected):
-    source = yaml.safe_load((BUILDKITE / f"test-{lane}.yml").read_text(encoding="utf-8"))
+@pytest.mark.parametrize(("lane", "expected"), [("ready", FOUR_NPU), ("nightly", NIGHTLY_JOBS)])
+def test_declared_dependencies_exist_and_only_four_npu_jobs_opt_in(lane, expected):
+    source = yaml.safe_load((BUILDKITE / f"npu/test-{lane}.yml").read_text(encoding="utf-8"))
     opted_in = set()
     paths = set()
     for step in leaf_steps(source["steps"]):
-        assert ("source_file_dependencies" in step) == (step["mirror_hardwares"] == "l20_2")
+        assert ("source_file_dependencies" in step) == (step["mirror_hardwares"] == "b4_4")
         if "source_file_dependencies" in step:
             opted_in.add(step["key"])
             assert not {"agentinfer/", "agentinfer/agentbench/"} & set(step["source_file_dependencies"])

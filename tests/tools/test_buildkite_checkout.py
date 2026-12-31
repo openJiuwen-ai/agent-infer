@@ -180,7 +180,10 @@ test "$(cat "$first")" = 2
     )
 
 
-@pytest.mark.parametrize("step", ["upload-ready-pipeline", "upload-nightly-pipeline"])
+@pytest.mark.parametrize(
+    "step",
+    ["upload-ready-pipeline", "upload-nightly-pipeline", "upload-npu-ready-pipeline", "upload-npu-nightly-pipeline"],
+)
 def test_checkout_fetches_base_with_pr_head(monkeypatch, step):
     with_base = runpy.run_path(str(_CHECKOUT_SCRIPT))["_with_pr_base"]
     monkeypatch.setenv("BUILDKITE_STEP_KEY", step)

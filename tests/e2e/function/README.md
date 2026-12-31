@@ -3,7 +3,7 @@
 Correctness-oriented GPU/NPU checks (repeatability, smoke). **Not** the performance A/B tree under
 [`../perf/`](../perf/).
 
-Ready CPU CI selects `cpu and ready`. AgentBench cases declare `L20`, `cards_2`, and `ready`;
+Ready CPU CI selects `cpu and ready`. AgentBench cases declare `B4`, `cards_4`, and `ready`;
 replay cases have no CI lane.
 
 ## Features

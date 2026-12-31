@@ -8,12 +8,12 @@ x-nvidia-driver-bind: &nvidia-driver-bind
     create_host_path: false
 
 x-ci-base: &ci-base
-  build:
+  build: &ci-build
     context: ..
     dockerfile: docker/Dockerfile
     target: ci
     # Share host source settings with explicit and plugin-triggered builds.
-    args:
+    args: &ci-args
       PIP_INDEX_URL:
       ZCODE_REPOSITORY:
       GITHUB_GIT_BASE_URL:
@@ -41,7 +41,7 @@ x-ci-base: &ci-base
     PYTEST_ADDOPTS: -o cache_dir=/tmp/pytest-cache
 
 services:
-  # GPU jobs share this service. Jiuwen runs bubblewrap inside the CI container.
+  # MORI uses the existing L20 service.
   # Direct GPU devices and driver libraries keep the NVIDIA runtime from
   # adding /proc submounts that block a new procfs inside the task sandbox.
   agentinfer-ci:
@@ -94,13 +94,40 @@ services:
     <<: *ci-base
     image: agentinfer-ci:${BUILDKITE_BUILD_ID:-local}-cpu
 
-  # Reuse the GPU CI image; accuracy alone needs root and the scoring Docker socket.
-  agentinfer-accuracy:
-    extends:
-      service: agentinfer-ci
-    profiles: [accuracy]
+  # A single B4 host serves all lanes. The Ascend runtime injects the devices
+  # and host driver. Only scoring jobs mount the Docker socket.
+  agentinfer-b4:
+    <<: *ci-base
+    profiles: [b4]
+    image: agentinfer-ci:${BUILDKITE_BUILD_ID:-local}-b4
+    build:
+      <<: *ci-build
+      args:
+        <<: *ci-args
+        CI_BASE_IMAGE: quay.io/atlas-ci/vllm-ascend:v0.31.0@sha256:5dfd2df8fc6adb68448c53d1b28995f65acd91b9db0f8d59ab0fe89c2fd0a202
+        CI_ACCELERATOR: ascend
+    runtime: ascend
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - label=disable
+      - systempaths=unconfined
     environment:
+      <<: *ci-environment
+      ASCEND_VISIBLE_DEVICES: "0,1,2,3"
       AGENTINFER_CI_AS_ROOT: "1"
+
+  agentinfer-b4-serve:
+    extends:
+      service: agentinfer-b4
+    environment:
+      ASCEND_VISIBLE_DEVICES: "0"
+      AGENTINFER_CI_AS_ROOT: ""
+
+  agentinfer-b4-accuracy:
+    extends:
+      service: agentinfer-b4
+    profiles: [accuracy]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${AGENTINFER_SWEBENCH_CACHE_DIR:-/var/cache/agentinfer/swebench}:/app/agentinfer/agentbench/data/swebench

@@ -41,7 +41,7 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
-GPU_PIPELINES = ("test-ready.yml", "test-nightly.yml")
+NPU_PIPELINES = ("test-ready.yml", "test-nightly.yml")
 DOC_SUFFIXES = (".md", ".rst")
 
 
@@ -208,24 +208,24 @@ def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: l
     return pipeline
 
 
-def _gpu_jobs(steps: list):
+def _leaf_jobs(steps: list):
     for step in steps:
         if "steps" in step:
-            yield from _gpu_jobs(step["steps"])
+            yield from _leaf_jobs(step["steps"])
         else:
             yield step
 
 
 def _has_unclassified_sources(added: set[str]) -> bool:
     """Check both lanes so a Nightly-only adapter never forces Ready jobs."""
-    for lane in GPU_PIPELINES:
-        for job in _gpu_jobs(_load(ROOT / lane)["steps"]):
+    for lane in NPU_PIPELINES:
+        for job in _leaf_jobs(_load(ROOT / "npu" / lane)["steps"]):
             if "source_file_dependencies" in job:
                 rules = job["source_file_dependencies"]
                 added = {path for path in added if not _matches_changes(rules, [path], job["key"])}
                 if not added:
                     return False
-    print(f"New source paths without a GPU job: {sorted(added)!r}. Keeping all jobs.", file=sys.stderr)
+    print(f"New source paths without an NPU job: {sorted(added)!r}. Keeping all jobs.", file=sys.stderr)
     return True
 
 
@@ -239,7 +239,7 @@ def render(pipeline_path: Path, hardware_path: Path, *, changed_files: list[str]
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("pipeline", nargs="?", type=Path, default=ROOT / "test-ready.yml")
+    parser.add_argument("pipeline", type=Path, help="pipeline YAML, e.g. .buildkite/npu/test-ready.yml")
     parser.add_argument(
         "--hardware",
         default=str(ROOT / "hardware.yml"),
@@ -251,12 +251,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    changed_files = resolve_changed_files(os.environ) if args.pipeline.name in GPU_PIPELINES else None
+    filtered = args.pipeline.parent.name == "npu" and args.pipeline.name in NPU_PIPELINES
+    changed_files = resolve_changed_files(os.environ) if filtered else None
     pipeline = _prepare_pipeline(args.pipeline, Path(args.hardware), changed_files)
     if args.dry_run or not os.environ.get("BUILDKITE_JOB_ID"):
         sys.stdout.write(_dump(pipeline))
         return
-    # Nightly has no unconditional GPU steps. An unrelated PR can omit the entire group.
+    # Nightly has no unconditional NPU steps. An unrelated PR can omit the entire group.
     if changed_files and pipeline.get("steps") == []:
         print("No matching PR jobs. Skipping upload.", file=sys.stderr)
         return

@@ -7,11 +7,12 @@ checks the PR diff independently. CPU tests and image steps keep their original
 triggers. Scheduled builds and explicit `NIGHTLY=1` runs bypass the diff and run
 both Nightly accuracy jobs.
 
-GPU image build and cleanup still run even if a documentation-only PR with
-`nightly-test` selects no tests. Cleanup waits for both uploads and their tests.
-With `ready`, the two single-L20 tests still run.
+The B4 image build and cleanup still run when a documentation-only PR with
+`nightly-test` selects no tests. B4 cleanup waits for both NPU uploads and their tests.
+With `ready`, the single-card B4 smoke test and [CUDA MORI job](cuda/test-ready.yml)
+always run. CUDA cleanup waits for the CUDA upload and its tests.
 
-Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
+Each four-card B4 job in [npu/test-ready.yml](npu/test-ready.yml) and [npu/test-nightly.yml](npu/test-nightly.yml)
 declares its own `source_file_dependencies`. List source and test directories so new
 files in an existing module inherit the same triggers.
 
@@ -39,7 +40,7 @@ only one label is present. An added path outside all job lists keeps all jobs in
 the requested lanes, including in a mixed PR. Markdown and reStructuredText
 additions do not activate this fallback. Edits to existing files use only the job rules.
 
-| Example PR changes | `ready` two-L20 jobs | `nightly-test` two-L20 jobs |
+| Example PR changes | `ready` four-card B4 jobs | `nightly-test` four-card B4 jobs |
 | --- | --- | --- |
 | Claude, DSH or ZCode under `agentinfer/agentbench/agents/` | AgentBench local smoke | Both |
 | `agentinfer/agentbench/agents/jiuwenswarm/` | All three | Baseline |
@@ -50,8 +51,8 @@ additions do not activate this fallback. Edits to existing files use only the jo
 | `agentinfer/agentcache/core/` or `agentinfer/scheduling/progress_ttl/` | JiuwenSwarm SWE-bench | AgentInfer |
 | Existing AgentRouter or MORI files | None | None |
 | Agent contracts, registry, shared CI and test helpers or unclassified source additions | All three | Both |
-| `.buildkite/test-ready.yml` | All three | None |
-| `.buildkite/test-nightly.yml` | None | Both |
+| `.buildkite/npu/test-ready.yml` | All three | None |
+| `.buildkite/npu/test-nightly.yml` | None | Both |
 | `tests/e2e/function/agentbench/` | AgentBench local smoke | None |
 | Files directly in `tests/e2e/acc/` | Both accuracy jobs | Both |
 | `tests/e2e/acc/cases/` | JiuwenSwarm SWE-bench | Both |
@@ -59,7 +60,7 @@ additions do not activate this fallback. Edits to existing files use only the jo
 | Only `docs/`, README files or unrelated unit tests | None | None |
 
 The [agent checkout wrapper](agent-checkout/README.md) fetches the target branch
-alongside the PR head for each upload. The uploader checks both commits in
+alongside the PR head for each NPU upload. The uploader checks both commits in
 `FETCH_HEAD` and computes the merge base locally. It never fetches or relies on a
 cached tracking branch. Deletions and both paths of a rename count. Non-PR
 builds, scheduled builds, `NIGHTLY=1`, missing checkout data, empty diffs and
@@ -72,8 +73,8 @@ YAML goes to stdout.
 ```bash
 git fetch origin refs/pull/156/head refs/heads/main
 export BUILDKITE_PULL_REQUEST=156 BUILDKITE_PULL_REQUEST_BASE_BRANCH=main
-python .buildkite/upload_pipeline.py .buildkite/test-ready.yml --dry-run
-python .buildkite/upload_pipeline.py .buildkite/test-nightly.yml --dry-run
+python .buildkite/upload_pipeline.py .buildkite/npu/test-ready.yml --dry-run
+python .buildkite/upload_pipeline.py .buildkite/npu/test-nightly.yml --dry-run
 ```
 
 An empty preview prints `steps: []` and the real uploader skips the upload.

@@ -1,6 +1,6 @@
 # End-to-end tests (`tests/e2e`)
 
-GPU/NPU-oriented E2E tests. Ready CPU CI selects `cpu and ready`; the two L20 DSH cases run in the GPU ready step.
+GPU/NPU-oriented E2E tests. Ready CPU CI selects `cpu and ready`; the AgentBench smoke job uses four 910B4 NPUs.
 
 Shared helpers for case JSON and vLLM lifecycle: [`helpers/`](helpers/).
 

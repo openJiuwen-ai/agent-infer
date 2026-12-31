@@ -84,6 +84,8 @@ def _with_pr_base(git: str, args: list[str]) -> list[str]:
     if args[:1] != ["fetch"] or os.environ.get("BUILDKITE_STEP_KEY") not in {
         "upload-ready-pipeline",
         "upload-nightly-pipeline",
+        "upload-npu-ready-pipeline",
+        "upload-npu-nightly-pipeline",
     }:
         return args
     pr = os.environ.get("BUILDKITE_PULL_REQUEST", "")

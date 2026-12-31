@@ -573,7 +573,7 @@ def test_generated_artifacts_are_not_collected_as_tests(pytester):
     pytester.runpytest_inprocess("-q").assert_outcomes(passed=1)
 
 
-@pytest.mark.parametrize("pipeline", ["test-ready.yml", "test-nightly.yml"])
+@pytest.mark.parametrize("pipeline", ["npu/test-ready.yml", "npu/test-nightly.yml"])
 def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config, pipeline):
     import shlex
 
@@ -680,7 +680,11 @@ def test_ci_uploads_swebench_accuracy_results_and_diagnostics_only(report_config
 
 @pytest.mark.parametrize(
     ("kind", "services", "expected_consumers"),
-    [("gpu", ("agentinfer-ci", "agentinfer-accuracy"), 7), ("cpu", ("agentinfer-cpu",), 3)],
+    [
+        ("gpu", ("agentinfer-ci",), 1),
+        ("b4", ("agentinfer-b4", "agentinfer-b4-serve", "agentinfer-b4-accuracy"), 6),
+        ("cpu", ("agentinfer-cpu",), 3),
+    ],
 )
 def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services, expected_consumers):
     import runpy
@@ -693,7 +697,13 @@ def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services
     render = runpy.run_path(str(buildkite / "upload_pipeline.py"))["render"]
     pipelines = {
         name: yaml.safe_load(render(buildkite / name, buildkite / "hardware.yml"))
-        for name in ("pipeline.yml", "test-ready.yml", "test-nightly.yml", "test-cpu.yml")
+        for name in (
+            "pipeline.yml",
+            "cuda/test-ready.yml",
+            "npu/test-ready.yml",
+            "npu/test-nightly.yml",
+            "test-cpu.yml",
+        )
     }
 
     def jobs(steps, inherited=()):
@@ -747,12 +757,59 @@ def test_ci_images_are_built_once_and_cleanup_waits_for_consumers(kind, services
         dependencies = {consumer["key"] for consumer in consumers}
     else:
         assert cleanup in bootstrap
-        dependencies = {"upload-ready-pipeline", "upload-nightly-pipeline"}
+        platform = "npu" if kind == "b4" else "cuda"
+        lanes = ("ready", "nightly") if kind == "b4" else ("ready",)
+        dependencies = set()
+        for lane in lanes:
+            key = f"upload-{platform}-{lane}-pipeline"
+            upload = next(job for job in bootstrap if job.get("key") == key)
+            assert upload["command"] == f"python3 .buildkite/upload_pipeline.py .buildkite/{platform}/test-{lane}.yml"
+            dependencies.add(key)
     assert set(cleanup["depends_on"]) == dependencies | {producer["key"]}
     assert cleanup["allow_dependency_failure"] is True
     for job, _ in all_jobs:
         if job not in (producer, cleanup):
             assert not any("docker rmi" in command and f"-{kind}" in command for command in job.get("commands", []))
+
+
+def test_b4_jobs_share_one_pool_and_keep_mori_on_l20():
+    import runpy
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    ci = root / ".buildkite"
+    render = runpy.run_path(str(ci / "upload_pipeline.py"))["render"]
+    services = yaml.safe_load((root / "docker/docker-compose.yml").read_text())["services"]
+    expected = {
+        "smoke: agentinfer serve": "agentinfer-b4-serve",
+        "function-agentbench": "agentinfer-b4",
+        "ready-accuracy-jiuwenswarm": "agentinfer-b4-accuracy",
+        "ready-accuracy-terminalbench-jiuwenswarm": "agentinfer-b4-accuracy",
+        "nightly-accuracy-baseline": "agentinfer-b4-accuracy",
+        "nightly-accuracy-agentinfer": "agentinfer-b4-accuracy",
+    }
+    cuda = yaml.safe_load(render(ci / "cuda/test-ready.yml", ci / "hardware.yml"))
+    (mori,) = cuda["steps"]
+    assert mori["key"] == "mori-tests"
+    assert mori["agents"]["queue"] == "L20-1-small"
+    assert not yaml.safe_load(render(ci / "cuda/test-nightly.yml", ci / "hardware.yml"))["steps"]
+    for lane in ("ready", "nightly"):
+        pipeline = yaml.safe_load(render(ci / f"npu/test-{lane}.yml", ci / "hardware.yml"))
+        for step in pipeline["steps"]:
+            for job in step.get("steps", [step]):
+                key = job.get("key", job["label"])
+                service = job["plugins"][0]["docker-compose#v4.9.0"]["run"]
+                assert service == expected.pop(key)
+                assert job["agents"]["queue"] == "Ascend-910B4"
+                assert (job["concurrency_group"], job["concurrency"]) == ("agentinfer/ascend-b4", 1)
+                cards = 1 if service.endswith("-serve") else 4
+                assert f"B4 and cards_{cards} and {lane}" in str(job)
+    assert not expected
+    assert services["agentinfer-b4"]["runtime"] == "ascend"
+    assert services["agentinfer-b4"]["environment"]["ASCEND_VISIBLE_DEVICES"] == "0,1,2,3"
+    assert services["agentinfer-b4-serve"]["environment"]["ASCEND_VISIBLE_DEVICES"] == "0"
+    assert services["agentinfer-b4-accuracy"]["extends"]["service"] == "agentinfer-b4"
 
 
 def test_ci_test_jobs_use_container_workspaces():
@@ -772,8 +829,7 @@ def test_ci_test_jobs_use_container_workspaces():
             assert target != "/app" and not target.startswith("/app/")
 
     checked = 0
-    for name in ("test-ready.yml", "test-nightly.yml", "test-cpu.yml"):
-        path = buildkite / name
+    for path in buildkite.rglob("test-*.yml"):
         declared = yaml.safe_load(path.read_text(encoding="utf-8"))
         pipeline = yaml.safe_load(render(path, buildkite / "hardware.yml"))
         for source, step in zip(declared["steps"], pipeline["steps"], strict=True):
@@ -975,7 +1031,7 @@ def test_grouped_pytest_reuses_server_and_continues_after_agent_failure(
     monkeypatch.setattr(E2EConfig, "validate_prerequisites", lambda self: [])
     monkeypatch.setattr(accuracy_fixtures, "_record_test_request", request, raising=False)
     pytester.makeini(
-        "[pytest]\nmarkers =\n    L20: [hardware] GPU\n    cards_2: two GPUs\n"
+        "[pytest]\nmarkers =\n    B4: [hardware] NPU\n    cards_4: four NPUs\n"
         "    ready: ready pipeline\n    nightly: nightly pipeline"
     )
     pytester.makepyfile("""
