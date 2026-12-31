@@ -11,6 +11,12 @@ GPU image build and cleanup still run even if a documentation-only PR with
 `nightly-test` selects no tests. Cleanup waits for both uploads and their tests.
 With `ready`, the two single-L20 tests still run.
 
+Only CPU, Ready and Nightly tests opt into fast-fail cancellation in normal
+builds. A hard failure in any job, including an image build or pipeline upload,
+cancels queued and running tests across both lanes in the same build. Each
+pytest invocation keeps its usual failure reporting. Image builds, uploads and
+cleanup do not opt in, but canceled dependencies can still prevent cleanup.
+
 Each two-L20 job in [test-ready.yml](test-ready.yml) and [test-nightly.yml](test-nightly.yml)
 declares its own `source_file_dependencies`. List source and test directories so new
 files in an existing module inherit the same triggers.
