@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome, AgentRunResult, TerminationReason
+from agentinfer.agentbench.benchkit.container_resources import ContainerResources
 from agentinfer.agentbench.benchkit.dataset import Task
 from agentinfer.agentbench.benchkit.swebench import container, images, runner
 from agentinfer.agentbench.benchkit.swebench.container import ContainerTimeout, ExecResult
@@ -264,6 +265,52 @@ def test_timeout_during_dsh_keeps_the_collected_patch(tmp_path, monkeypatch):
     assert harness.captured[0]["deadline"] > 0
     assert 0 < files["container"]["inspect"]["timeout"] <= 10
     assert harness.stopped == [10]
+
+
+def test_task_forwards_container_resources_and_transfer_rate(tmp_path, monkeypatch):
+    harness = Harness(monkeypatch, tmp_path)
+    limits = ContainerResources(
+        cpus=0.5,
+        memory_mib=512,
+        cpuset_cpus="0,2",
+        cpuset_mems="0",
+        pids_limit=128,
+        cgroup_parent="/bench",
+    )
+    ctx = context("arm64", tmp_path)
+    ctx.config.agent.container.resources = limits
+    ctx.config.agent.container.runtime_copy_mib_per_second = 8
+    seen = {}
+
+    def setup(*_args, **kwargs):
+        seen.update(kwargs)
+        return runner.dsh.DshSetup("v24", runner.dsh.DSH_VERSION)
+
+    monkeypatch.setattr(runner.dsh, "setup", setup)
+
+    harness.run_task(ctx)
+
+    spec = harness.started[0][0]
+    assert spec.resources == limits
+    assert spec.resources.docker_args() == [
+        "--cpu-period",
+        "100000",
+        "--cpu-quota",
+        "50000",
+        "--memory",
+        "536870912",
+        "--memory-swap",
+        "536870912",
+        "--cpuset-cpus",
+        "0,2",
+        "--cpuset-mems",
+        "0",
+        "--pids-limit",
+        "128",
+        "--cgroup-parent",
+        "/bench",
+    ]
+    assert seen["copy_mib_per_second"] == 8
 
 
 def test_exhausted_log_copy_keeps_the_exported_patch(tmp_path, monkeypatch):

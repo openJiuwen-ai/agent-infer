@@ -12,7 +12,6 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..proxy_headers import normalize_forward_headers
-
 from .container_resources import ContainerResources
 
 

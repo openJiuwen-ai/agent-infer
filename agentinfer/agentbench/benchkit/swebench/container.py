@@ -99,7 +99,6 @@ class ContainerRuntime:
         run_id: str,
         timeout: float = 120.0,
     ) -> ContainerRuntime:
-        deadline = time.monotonic() + timeout
         arguments = [
             "docker",
             "run",
@@ -117,7 +116,7 @@ class ContainerRuntime:
         ]
         for key, value in spec.labels.items():
             arguments += ["--label", f"{key}={value}"]
-        if spec.network in ("host", "none"):
+        if spec.network == "host":
             arguments += ["--network", spec.network]
         if spec.resources is not None:
             arguments += spec.resources.docker_args()
@@ -130,15 +129,22 @@ class ContainerRuntime:
         container_id = result.stdout.decode(errors="replace").strip()
         if spec.resources is not None:
             # Only sleep runs before verification. Clean up by ID on a missing or ignored limit.
+            deadline = time.monotonic() + timeout
             created = cls(container_id)
             try:
                 info = created.inspect(timeout=remaining_timeout(deadline, 10))
+                host_config = info.get("HostConfig")
+                if not isinstance(host_config, dict):
+                    raise ContainerError(f"work container inspect returned no HostConfig: {name}")
                 expected = spec.resources.host_config()
-                mismatches = [key for key, value in expected.items() if info.get("HostConfig", {}).get(key) != value]
+                mismatches = [key for key, value in expected.items() if host_config.get(key) != value]
                 if mismatches:
                     raise ContainerError(f"work container limits not applied: {', '.join(mismatches)}")
             except Exception:
-                created.stop()
+                try:
+                    created.stop()
+                except Exception as stop_exc:
+                    logger.warning("unable to remove container %s after verification error: %s", name, stop_exc)
                 raise
         logger.info("started container %s (%s)", name, container_id[:12])
         return cls(name)

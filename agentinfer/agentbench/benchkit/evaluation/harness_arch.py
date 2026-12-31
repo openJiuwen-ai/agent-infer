@@ -11,26 +11,13 @@ import json
 import runpy
 import sys
 
-_HOST_KEYS = {
-    "cpu_period": "CpuPeriod",
-    "cpu_quota": "CpuQuota",
-    "cpuset_cpus": "CpusetCpus",
-    "cpuset_mems": "CpusetMems",
-    "mem_limit": "Memory",
-    "memswap_limit": "MemorySwap",
-    "pids_limit": "PidsLimit",
-    "cgroup_parent": "CgroupParent",
-    "network_mode": "NetworkMode",
-}
-
 
 def _run_harness() -> None:
     runpy.run_module("swebench.harness.run_evaluation", run_name="__main__")
 
 
-def _run_with_policy(collection, options: dict) -> None:
+def _run_with_policy(collection, options: dict, expected: dict) -> None:
     """Check the daemon's response before handing any container to the harness."""
-    expected = {_HOST_KEYS[key]: value for key, value in options.items()}
     original = collection.create
     verified = []
 
@@ -73,7 +60,8 @@ def main() -> None:
         from docker.models.containers import ContainerCollection
 
         sys.argv = ["run_evaluation", *args[2:]]
-        _run_with_policy(ContainerCollection, json.loads(args[1]))
+        policy = json.loads(args[1])
+        _run_with_policy(ContainerCollection, policy["create"], policy["expect"])
     else:
         sys.argv = ["run_evaluation", *args]
         _run_harness()

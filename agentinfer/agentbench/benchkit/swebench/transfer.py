@@ -3,6 +3,7 @@
 
 """Pace dependency transfer and run extraction inside the work container's cgroup."""
 
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import IO
 
 from .container import ContainerError, ContainerTimeout, remaining_timeout
+
+_TRANSFER_MARGIN_SECONDS = 60.0
 
 
 class _PacedWriter(BufferedIOBase):
@@ -38,9 +41,29 @@ class _PacedWriter(BufferedIOBase):
         return self.pipe.write(data)
 
 
+def _source_bytes(sources: list[tuple[Path, str]]) -> int:
+    """Return the payload size used to budget a paced transfer."""
+    total = 0
+    for path, _target in sources:
+        resolved = path.resolve(strict=True)
+        if resolved.is_dir():
+            for root, _dirs, files in os.walk(resolved):
+                for name in files:
+                    total += (Path(root) / name).lstat().st_size
+        else:
+            total += resolved.stat().st_size
+    return total
+
+
+def _stderr_tail(stream: IO[bytes]) -> str:
+    stream.seek(max(0, stream.tell() - 500))
+    return stream.read().decode(errors="replace").strip()
+
+
 def stream_runtime(name: str, sources: list[tuple[Path, str]], *, mib_per_second: int, deadline: float | None) -> None:
     """Stream only the selected Node binary and dependency tree, preserving internal symlinks."""
-    timeout = remaining_timeout(deadline, 600)
+    budget = _source_bytes(sources) / (mib_per_second * 1024**2) + _TRANSFER_MARGIN_SECONDS
+    timeout = remaining_timeout(deadline, budget)
     end = time.monotonic() + timeout
     command = ["docker", "exec", "-i", name, "tar", "-xf", "-", "--no-same-owner", "-C", "/"]
     with (
@@ -56,16 +79,17 @@ def stream_runtime(name: str, sources: list[tuple[Path, str]], *, mib_per_second
                 writer = _PacedWriter(proc.stdin, mib_per_second, end)
                 with tarfile.open(mode="w|", fileobj=writer, bufsize=128 * 1024) as archive:
                     for path, target in sources:
-                        archive.add(path.resolve(strict=True), arcname=target.lstrip("/"))
+                        archive.add(path.resolve(strict=True), arcname=target)
             proc.wait(timeout=remaining_timeout(end))
         except (BrokenPipeError, subprocess.TimeoutExpired) as exc:
+            detail = _stderr_tail(err)
+            suffix = f": {detail}" if detail else ""
             if time.monotonic() >= end:
-                raise ContainerTimeout("dependency transfer timed out") from exc
-            raise ContainerError("dependency transfer interrupted") from exc
+                raise ContainerTimeout(f"dependency transfer timed out after {timeout:.0f}s{suffix}") from exc
+            raise ContainerError(f"dependency transfer interrupted{suffix}") from exc
         finally:
             watchdog.cancel()
             if proc.poll() is None:
                 proc.kill()
         if proc.returncode:
-            err.seek(max(0, err.tell() - 500))
-            raise ContainerError(f"dependency extraction failed: {err.read().decode(errors='replace')}")
+            raise ContainerError(f"dependency extraction failed: {_stderr_tail(err)}")

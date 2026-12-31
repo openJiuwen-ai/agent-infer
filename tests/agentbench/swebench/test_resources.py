@@ -3,8 +3,10 @@
 
 """Resource policies are validated before the first Docker command."""
 
+import io
 import subprocess
 import tarfile
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,6 +47,13 @@ def test_local_sandbox_rejects_unenforced_limits():
         AgentBenchConfig.model_validate({"agent": {"sandbox": "local", "container": {"resources": {"cpus": 1}}}})
 
 
+def test_local_sandbox_rejects_a_transfer_rate():
+    with pytest.raises(ValidationError, match="runtime_copy_mib_per_second requires"):
+        AgentBenchConfig.model_validate(
+            {"agent": {"sandbox": "local", "container": {"runtime_copy_mib_per_second": 8}}}
+        )
+
+
 def test_container_limits_and_no_implicit_defaults(monkeypatch):
     commands = []
 
@@ -76,7 +85,7 @@ def test_container_limits_and_no_implicit_defaults(monkeypatch):
         }
     )
     limits = cfg.agent.container.resources
-    spec = container.ContainerSpec(image="test", platform="linux/arm64", network="none", resources=limits)
+    spec = container.ContainerSpec(image="test", platform="linux/arm64", network="host", resources=limits)
     host = {
         "CpuPeriod": 100000,
         "CpuQuota": 50000,
@@ -87,7 +96,13 @@ def test_container_limits_and_no_implicit_defaults(monkeypatch):
         "PidsLimit": 128,
         "CgroupParent": "/bench",
     }
-    monkeypatch.setattr(container.ContainerRuntime, "inspect", lambda self, timeout: {"HostConfig": host})
+    inspect_timeouts = []
+
+    def inspect(self, *, timeout=60.0):
+        inspect_timeouts.append(timeout)
+        return {"HostConfig": host}
+
+    monkeypatch.setattr(container.ContainerRuntime, "inspect", inspect)
     container.ContainerRuntime.start(spec, name="task", run_id="run")
     args = commands[-1]
     assert args[-2:] == ["test", "infinity"]
@@ -100,12 +115,51 @@ def test_container_limits_and_no_implicit_defaults(monkeypatch):
         "--memory-swap": "536870912",
         "--pids-limit": "128",
         "--cgroup-parent": "/bench",
-        "--network": "none",
+        "--network": "host",
     }.items():
         assert args[args.index(key) + 1] == value
+    assert 0 < inspect_timeouts[0] <= 10
     host["CpuQuota"] = 0
     with pytest.raises(container.ContainerError, match="CpuQuota"):
         container.ContainerRuntime.start(spec, name="task", run_id="run")
+    assert commands[-1] == ["docker", "rm", "-f", "cid"]
+
+
+def test_limit_verification_distinguishes_missing_host_config(monkeypatch):
+    commands = []
+
+    def invoke(args, *, timeout):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, b"cid\n", b"")
+
+    monkeypatch.setattr(container, "_run", invoke)
+    monkeypatch.setattr(container.ContainerRuntime, "inspect", lambda self, *, timeout=60.0: {})
+    limits = ContainerResources(cpus=0.5)
+    spec = container.ContainerSpec(image="test", platform="linux/arm64", resources=limits)
+
+    with pytest.raises(container.ContainerError, match="no HostConfig"):
+        container.ContainerRuntime.start(spec, name="task", run_id="run")
+
+    assert commands[-1] == ["docker", "rm", "-f", "cid"]
+
+
+def test_limit_verification_keeps_the_mismatch_when_cleanup_fails(monkeypatch):
+    commands = []
+
+    def invoke(args, *, timeout):
+        commands.append(args)
+        if args[:2] == ["docker", "rm"]:
+            return subprocess.CompletedProcess(args, 1, b"", b"rm failed")
+        return subprocess.CompletedProcess(args, 0, b"cid\n", b"")
+
+    monkeypatch.setattr(container, "_run", invoke)
+    monkeypatch.setattr(container.ContainerRuntime, "inspect", lambda self, *, timeout=60.0: {"HostConfig": {}})
+    limits = ContainerResources(memory_mib=6)
+    spec = container.ContainerSpec(image="test", platform="linux/arm64", resources=limits)
+
+    with pytest.raises(container.ContainerError, match="limits not applied: Memory"):
+        container.ContainerRuntime.start(spec, name="task", run_id="run")
+
     assert commands[-1] == ["docker", "rm", "-f", "cid"]
 
 
@@ -135,3 +189,105 @@ def test_paced_transfer_writes_a_readable_archive_inside_the_container(monkeypat
             entry = archive.extractfile(name)
             assert entry is not None and entry.read() == path.read_bytes()
     proc.kill.assert_not_called()
+
+
+def test_paced_transfer_watchdog_kills_a_blocked_write(monkeypatch, tmp_path):
+    node = tmp_path / "node"
+    node.write_bytes(b"node")
+    killed = threading.Event()
+    timer_state: dict[str, object] = {}
+
+    class FakeStdin:
+        def write(self, data):
+            timer_state["killed_during_write"] = killed.wait(5)
+            raise BrokenPipeError
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class FakeProc:
+        returncode = None
+
+        def __init__(self):
+            self.stdin = FakeStdin()
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+            killed.set()
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    proc = FakeProc()
+
+    class FakeTimer:
+        def __init__(self, interval, function):
+            timer_state["interval"] = interval
+            self.function = function
+
+        def start(self):
+            timer_state["started"] = True
+            threading.Thread(target=self.function, daemon=True).start()
+
+        def cancel(self):
+            timer_state["cancelled"] = True
+
+    monkeypatch.setattr(transfer.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(transfer.subprocess, "Popen", lambda *args, **kwargs: proc)
+
+    with pytest.raises(container.ContainerError, match="dependency transfer interrupted"):
+        transfer.stream_runtime("worker", [(node, "/opt/node")], mib_per_second=16, deadline=None)
+
+    assert timer_state["started"] is True and timer_state["interval"] > 0
+    assert timer_state["killed_during_write"] is True
+    assert proc.returncode == -9
+
+
+def test_dependency_extraction_failure_reports_stderr(monkeypatch, tmp_path):
+    node = tmp_path / "node"
+    node.write_bytes(b"node")
+
+    class FakeProc:
+        returncode = 2
+
+        def __init__(self):
+            self.stdin = io.BytesIO()
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def popen(command, stdin=None, stdout=None, stderr=None, **kwargs):
+        stderr.write(b"tar: not found\n")
+        return FakeProc()
+
+    monkeypatch.setattr(transfer.subprocess, "Popen", popen)
+
+    with pytest.raises(container.ContainerError, match="dependency extraction failed: tar: not found"):
+        transfer.stream_runtime("worker", [(node, "/opt/node")], mib_per_second=16, deadline=None)

@@ -55,14 +55,17 @@ def _resolve_arch(config: EvaluationConfig) -> str:
 def _harness_prefix(config: EvaluationConfig) -> list[str]:
     arch = _resolve_arch(config)
     options = config.resources.docker_kwargs() if config.resources is not None else {}
+    expected = config.resources.host_config() if config.resources is not None else {}
     if config.network_disabled:
         options["network_mode"] = "none"
+        expected["NetworkMode"] = "none"
     python = str(config.harness_python)
     if arch == "x86_64" and not options:
         return [python, "-m", "swebench.harness.run_evaluation"]
     prefix = [python, str(_HARNESS_ARCH_SHIM), arch]
     if options:
-        prefix.extend(["--agentbench-docker-policy", json.dumps(options, sort_keys=True)])
+        payload = json.dumps({"create": options, "expect": expected}, sort_keys=True)
+        prefix.extend(["--agentbench-docker-policy", payload])
     return prefix
 
 

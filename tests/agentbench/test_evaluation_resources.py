@@ -26,12 +26,18 @@ def test_policy_for_both_architectures_and_original_unrestricted_command(arch):
     else:
         assert original == shim
     config.network_disabled = True
-    assert json.loads(runner._harness_prefix(config)[-1]) == {"network_mode": "none"}
+    assert json.loads(runner._harness_prefix(config)[-1]) == {
+        "create": {"network_mode": "none"},
+        "expect": {"NetworkMode": "none"},
+    }
     config.network_disabled = False
     config.resources = ContainerResources(cpus=0.5)
     command = runner._harness_prefix(config)
     assert command[:-1] == [*shim, "--agentbench-docker-policy"]
-    assert json.loads(command[-1]) == {"cpu_period": 100000, "cpu_quota": 50000}
+    assert json.loads(command[-1]) == {
+        "create": {"cpu_period": 100000, "cpu_quota": 50000},
+        "expect": {"CpuPeriod": 100000, "CpuQuota": 50000},
+    }
 
 
 def test_grading_container_has_limits_before_the_harness_can_start_it(monkeypatch):
@@ -65,7 +71,7 @@ def test_grading_container_has_limits_before_the_harness_can_start_it(monkeypatc
 
     original = Collection.create
     monkeypatch.setattr(harness_arch, "_run_harness", run)
-    harness_arch._run_with_policy(Collection, options)
+    harness_arch._run_with_policy(Collection, options, host_config)
     assert Collection.create is original
 
 
@@ -85,7 +91,7 @@ def test_missing_or_ignored_limit_fails_even_if_harness_reports_success(monkeypa
 
     monkeypatch.setattr(harness_arch, "_run_harness", run)
     with pytest.raises(RuntimeError, match="not verified"):
-        harness_arch._run_with_policy(Collection, {"mem_limit": 2**30})
+        harness_arch._run_with_policy(Collection, {"mem_limit": 2**30}, {"Memory": 2**30})
 
 
 def test_grading_preserves_harness_errors_and_restores_the_sdk(monkeypatch):
@@ -96,7 +102,7 @@ def test_grading_preserves_harness_errors_and_restores_the_sdk(monkeypatch):
     original = Collection.create
     monkeypatch.setattr(harness_arch, "_run_harness", Mock(side_effect=RuntimeError("invalid dataset")))
     with pytest.raises(RuntimeError, match="invalid dataset"):
-        harness_arch._run_with_policy(Collection, {"cpu_quota": 50000})
+        harness_arch._run_with_policy(Collection, {"cpu_quota": 50000}, {"CpuQuota": 50000})
     assert Collection.create is original
 
 
