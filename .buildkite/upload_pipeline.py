@@ -41,6 +41,7 @@ def _represent_none(dumper, _data):
 _Dumper.add_representer(type(None), _represent_none)
 
 ROOT = Path(__file__).resolve().parent
+READY_PATH = ".buildkite/test-ready.yml"
 GPU_PIPELINES = ("test-ready.yml", "test-nightly.yml")
 DOC_SUFFIXES = (".md", ".rst")
 
@@ -64,7 +65,25 @@ def _checkout_base(fetch_head: Path, base: str, head: bytes) -> str | None:
     return None
 
 
-def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
+def _exclude_unchanged_ready_jobs(base: dict, current: dict) -> None:
+    """Compare jobs in place only when their enclosing pipeline and groups match."""
+    if not isinstance(base, dict) or not isinstance(current, dict):
+        return
+    old, new = base.get("steps"), current.get("steps")
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
+        return
+    if {**base, "steps": None} != {**current, "steps": None}:
+        return
+    for before, after in zip(old, new, strict=True):
+        if not isinstance(after, dict):
+            continue
+        if "steps" in after:
+            _exclude_unchanged_ready_jobs(before, after)
+        elif isinstance(after.get("source_file_dependencies"), list) and before == after:
+            after["source_file_dependencies"] = [*after["source_file_dependencies"], f"!{READY_PATH}"]
+
+
+def resolve_changed_files(env: Mapping[str, str], *, ready_pipeline: dict | None = None) -> list[str] | None:
     """Resolve the full PR diff, keeping all jobs when it cannot be verified."""
     pr = env.get("BUILDKITE_PULL_REQUEST", "false")
     base = env.get("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "")
@@ -104,8 +123,11 @@ def resolve_changed_files(env: Mapping[str, str]) -> list[str] | None:
         }
         if added and _has_unclassified_sources(added):
             return None
+        if ready_pipeline is not None and READY_PATH in paths:
+            previous = yaml.safe_load(git("show", f"{ancestor}:{READY_PATH}"))
+            _exclude_unchanged_ready_jobs(previous, ready_pipeline)
         return paths
-    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeError, yaml.YAMLError) as exc:
         print(f"Could not resolve the PR diff ({exc}).", file=sys.stderr)
         return None
 
@@ -197,12 +219,11 @@ def _expand_steps(steps: list, presets: dict, changed_files: list[str] | None) -
     return expanded
 
 
-def _prepare_pipeline(pipeline_path: Path, hardware_path: Path, changed_files: list[str] | None) -> dict:
+def _prepare_pipeline(pipeline: dict, hardware_path: Path, changed_files: list[str] | None) -> dict:
     hardware = _load(hardware_path)
     presets = hardware.get("mirror_hardwares")
     if not isinstance(presets, dict) or not presets:
         raise SystemExit(f"{hardware_path} has no mirror_hardwares presets")
-    pipeline = _load(pipeline_path)
     if "steps" in pipeline:
         pipeline["steps"] = _expand_steps(pipeline["steps"], presets, changed_files)
     return pipeline
@@ -234,7 +255,7 @@ def _dump(pipeline: dict) -> str:
 
 
 def render(pipeline_path: Path, hardware_path: Path, *, changed_files: list[str] | None = None) -> str:
-    return _dump(_prepare_pipeline(pipeline_path, hardware_path, changed_files))
+    return _dump(_prepare_pipeline(_load(pipeline_path), hardware_path, changed_files))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -251,8 +272,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    changed_files = resolve_changed_files(os.environ) if args.pipeline.name in GPU_PIPELINES else None
-    pipeline = _prepare_pipeline(args.pipeline, Path(args.hardware), changed_files)
+    pipeline = _load(args.pipeline)
+    changed_files = None
+    if args.pipeline.name in GPU_PIPELINES:
+        ready = pipeline if args.pipeline.name == "test-ready.yml" else None
+        changed_files = resolve_changed_files(os.environ, ready_pipeline=ready)
+    pipeline = _prepare_pipeline(pipeline, Path(args.hardware), changed_files)
     if args.dry_run or not os.environ.get("BUILDKITE_JOB_ID"):
         sys.stdout.write(_dump(pipeline))
         return

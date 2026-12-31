@@ -43,20 +43,26 @@ additions do not activate this fallback. Edits to existing files use only the jo
 | --- | --- | --- |
 | Claude, DSH or ZCode under `agentinfer/agentbench/agents/` | AgentBench local smoke | Both |
 | `agentinfer/agentbench/agents/jiuwenswarm/` | All three | Baseline |
-| Files directly in `agentinfer/agentbench/benchkit/` or `agentinfer/scheduling/` | All three | Both |
-| `agentinfer/agentbench/benchkit/evaluation/` | AgentBench local smoke and JiuwenSwarm SWE-bench | Both |
+| Shared BenchKit modules (CLI, config, dataset, runner, metrics) or files directly in `agentinfer/scheduling/` | All three | Both |
+| BenchKit `swebench/` or `evaluation/` | JiuwenSwarm SWE-bench | Both |
+| BenchKit Terminal-Bench, Harbor and JiuwenSwarm runtime modules | JiuwenSwarm Terminal-Bench | None |
 | `agentinfer/agentbench/configs/` | Both accuracy jobs | Both |
 | Request proxy or files directly in `agentinfer/agentbench/replay/` | All three | Both |
 | `agentinfer/agentcache/core/` or `agentinfer/scheduling/progress_ttl/` | JiuwenSwarm SWE-bench | AgentInfer |
 | Existing AgentRouter or MORI files | None | None |
 | Agent contracts, registry, shared CI and test helpers or unclassified source additions | All three | Both |
-| `.buildkite/test-ready.yml` | All three | None |
+| `.buildkite/test-ready.yml` | Changed jobs and jobs in changed groups | None |
 | `.buildkite/test-nightly.yml` | None | Both |
 | `tests/e2e/function/agentbench/` | AgentBench local smoke | None |
 | Files directly in `tests/e2e/acc/` | Both accuracy jobs | Both |
 | `tests/e2e/acc/cases/` | JiuwenSwarm SWE-bench | Both |
 | `tests/e2e/acc/terminalbench/` | JiuwenSwarm Terminal-Bench | None |
 | Only `docs/`, README files or unrelated unit tests | None | None |
+
+For Ready pipeline edits, the uploader compares parsed steps against the merge
+base at the same position. Comments and edits to other jobs do not select an
+unchanged job. Changes to group settings or step counts keep the affected
+group, and other changed paths still select jobs independently.
 
 The [agent checkout wrapper](agent-checkout/README.md) fetches the target branch
 alongside the PR head for each upload. The uploader checks both commits in
