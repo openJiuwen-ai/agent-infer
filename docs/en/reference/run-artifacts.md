@@ -64,7 +64,7 @@ the comparison reports a warning and the run should not support a release-gate c
 | File | Content |
 | --- | --- |
 | `result.json` | Agent outcome, termination reason, topology, and patch status. |
-| `model.patch` | Agent-produced patch; it can be absent when no patch was generated. |
+| `model.patch` | Claude, ZCode, and JiuwenSwarm write this file on every successful export. With no changes, the file is empty (`has_patch=false`, `patch_bytes=0`). SWE-bench evaluation classifies this as `empty_patch` for completed tasks. DSH may omit the file and record `patch=no_changes` in `dsh-run-status.json`. |
 | `transcript.jsonl` | Normalized agent conversation events. |
 | `claude-settings.json` | Non-secret Claude Code settings used for the task. |
 | `claude-launch-command.txt` | Redacted launch command. |
@@ -80,6 +80,10 @@ the comparison reports a warning and the run should not support a release-gate c
 These error logs are created only when the corresponding operation fails. A Claude execution timeout is classified as
 `timeout` when the task deadline has expired; an individual terminal operation timeout remains `harness_error` before
 that deadline. Patch export failure changes a completed task to failed while preserving an existing task failure reason.
+
+A Claude assistant event marked `isApiErrorMessage: true` does not complete the task, even when its stop reason is
+`end_turn` or `stop_sequence`. A later successful assistant turn can still complete the task. If the run ends without
+recovering, check `transcript.jsonl` for the API error alongside the runner's termination reason.
 
 Credentials enter through the launch environment and must not appear in settings, command, or log artifacts. If a
 secret appears, do not share the result directory and rotate the credential immediately.

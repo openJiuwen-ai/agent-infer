@@ -131,6 +131,7 @@ def test_team_uses_same_model_workspace_policy_and_inprocess_runtime(tmp_path):
         member = team["agents"][role]
         assert member["model"]["model_client_config"] == config["models"]["defaults"][0]["model_client_config"]
         assert member["enable_subagent_runtime"] is True
+        assert member["enable_read_image_multimodal"] is False
         assert member["sys_operation"]["mode"] == "sandbox"
         assert member["sys_operation"]["gateway_config"]["launcher_config"]["base_url"] == instance.jiuwenbox_url
 
@@ -241,6 +242,7 @@ def test_wait_ready_rejects_another_tasks_listener_and_follows_fallback(tmp_path
                 await asyncio.wait_for(instance._wait_ready(), 0.3)
             await asyncio.wait_for(instance._wait_ready(), 5)
             assert instance.gateway_url == f"ws://127.0.0.1:{gateway}/tui"
+            assert gateway in {lease.port for lease in instance._service_port_leases}, "leases follow the live port"
             assert instance_module._claim_gateway(gateway) is None
 
         try:
@@ -254,10 +256,11 @@ def test_wait_ready_rejects_another_tasks_listener_and_follows_fallback(tmp_path
         claim.close()
 
 
-def test_extension_readiness_requires_the_owned_worker_marker(tmp_path, monkeypatch):
+def test_extension_readiness_requires_the_owned_worker_marker(tmp_path, monkeypatch, request):
     from agentinfer.agentbench.agents.jiuwenswarm import instance as instance_module
 
     instance = _instance(tmp_path)
+    request.addfinalizer(instance._release_port_leases)
     instance._runtime_dir = SimpleNamespace(name=str(tmp_path))
     instance._process = SimpleNamespace(pid=123, returncode=None)
     instance.environment["JIUWENSWARM_RUNTIME_SOCKET"] = str(tmp_path / "worker.sock")
@@ -345,14 +348,17 @@ def test_stop_reaps_owned_services_and_keeps_logs(tmp_path: Path) -> None:
 def test_jiuwenbox_server_uses_supported_listen_flag(
     tmp_path: Path,
     monkeypatch,
+    request,
 ) -> None:
     from agentinfer.agentbench.agents.jiuwenswarm import instance as instance_module
 
     instance = _instance(tmp_path)
+    request.addfinalizer(instance._release_port_leases)
     instance.artifact_dir.mkdir()
     captured = {}
 
     class Process:
+        pid = 123
         returncode = None
 
     async def create_process(*command, **kwargs):
@@ -363,6 +369,7 @@ def test_jiuwenbox_server_uses_supported_listen_flag(
     monkeypatch.setattr(instance_module, "_companion_executable", lambda *_args: "/venv/bin/jiuwenbox-server")
     monkeypatch.setattr(instance_module.shutil, "which", lambda name: name)
     monkeypatch.setattr(instance_module.asyncio, "create_subprocess_exec", create_process)
+    monkeypatch.setattr(instance_module, "_owns_jiuwenbox_port", lambda _pid, _port: True)
     monkeypatch.setattr(instance_module, "_jiuwenbox_healthy", lambda _url: True)
 
     asyncio.run(instance._start_jiuwenbox_server())

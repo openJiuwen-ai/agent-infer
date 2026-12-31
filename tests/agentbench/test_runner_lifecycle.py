@@ -103,7 +103,7 @@ def _patch_successful_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.check_preflight", lambda _config, **_kwargs: asyncio.sleep(0)
     )
-    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args: [])
+    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args, **_kwargs: [])
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.capture_vllm_metrics", vllm)
     monkeypatch.setattr(
         "agentinfer.agentbench.benchkit.runner.create_request_proxy_lifecycle",
@@ -145,7 +145,7 @@ def test_terminalbench_image_preparation_is_outside_metrics_timing_and_run_timeo
     config.dataset.name = "terminalbench"
     config.experiment.run_timeout_seconds = 10
     selected = (_task(),)
-    monkeypatch.setattr(runner, "load_tasks", lambda *_: selected)
+    monkeypatch.setattr(runner, "load_tasks", lambda *_args, **_kwargs: selected)
     clock = [1000.0]
     events = []
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
@@ -560,7 +560,7 @@ def test_run_timeout_includes_cancelled_task_in_summary(tmp_path: Path, monkeypa
     run_tasks = runner._run_tasks
     _patch_successful_run(monkeypatch)
     monkeypatch.setattr(runner, "_run_tasks", run_tasks)
-    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args: [_task()])
+    monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.load_tasks", lambda *_args, **_kwargs: [_task()])
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.ensure_repo_cache", lambda *_args: None)
     monkeypatch.setattr("agentinfer.agentbench.benchkit.runner.prepare_workspace", lambda *_args: None)
 
