@@ -255,7 +255,10 @@ def test_dsh_host_worker_path_and_approvals(
     output.mkdir(parents=True)
 
     async def communicate(data):
-        assert json.loads(data)["sandbox_python"] == str(office)
+        payload = worker.WorkerPayload.model_validate_json(data)
+        assert payload.sandbox_python == str(office)
+        assert payload.session_id == "session"
+        assert payload.cleanup_timeout == dsh_config.experiment.cleanup_timeout_seconds
         case = output / "official/1"
         case.mkdir()
         report = {"runnerStatus": status, "errorMessage": error}
@@ -357,17 +360,17 @@ def test_native_bridge_uses_official_prompt(monkeypatch, tmp_path, timed_out):
     opts = load_config(CONFIG).agent.model_dump(mode="json")
     sandbox_python = tmp_path / "office"
     worker.run_case(
-        {
-            "agent": opts,
-            "task": {"id": "1", "task": "test", "file_system": "dev", "output_files": ["report.txt"]},
-            "input_spreadsheets": ["input.xlsx"],
-            "model": "test",
-            "proxy": "http://test",
-            "session_id": "s",
-            "timeout": 15,
-            "prompt_timeout": 5,
-            "sandbox_python": str(sandbox_python),
-        },
+        worker.WorkerPayload(
+            agent=opts,
+            task={"id": "1", "task": "test", "file_system": "dev", "output_files": ["report.txt"]},
+            input_spreadsheets=["input.xlsx"],
+            model="test",
+            proxy="http://test",
+            session_id="s",
+            timeout=15,
+            prompt_timeout=5,
+            sandbox_python=str(sandbox_python),
+        ),
         tmp_path,
         tmp_path,
     )
@@ -639,16 +642,16 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, p
     monkeypatch.setattr(get_runtime(agent), "run", run)
     monkeypatch.setitem(sys.modules, "agent_runner", SimpleNamespace(_run_one_case=official))
     worker.run_case(
-        {
-            "agent": {**load_config(CONFIG).agent.model_dump(mode="json"), "type": agent, "profile": profile},
-            "task": {"id": "1", "task": "report", "file_system": "dev", "output_files": ["report.docx"]},
-            "model": "test",
-            "proxy": "http://test",
-            "session_id": "s",
-            "timeout": 30,
-            "prompt_timeout": 5,
-            "sandbox_python": str(tmp_path / "office"),
-        },
+        worker.WorkerPayload(
+            agent={**load_config(CONFIG).agent.model_dump(mode="json"), "type": agent, "profile": profile},
+            task={"id": "1", "task": "report", "file_system": "dev", "output_files": ["report.docx"]},
+            model="test",
+            proxy="http://test",
+            session_id="s",
+            timeout=30,
+            prompt_timeout=5,
+            sandbox_python=str(tmp_path / "office"),
+        ),
         tmp_path,
         tmp_path,
     )
@@ -660,6 +663,21 @@ def test_completed_agent_gets_one_delivery_retry(monkeypatch, tmp_path, agent, p
     assert retry.prompt_override.startswith(first.prompt_override)
     assert "missing or invalid" in retry.prompt_override and "model_output/report.docx" in retry.prompt_override
     assert retry.prompt_override.count("exit_plan_mode") == int(profile == "plan-subagent")
+
+
+def test_worker_rejects_renamed_payload_field_before_execution():
+    data = {
+        "agent": {},
+        "task": {},
+        "model": "test",
+        "proxy": "http://test",
+        "session": "s",
+        "timeout": 30,
+        "prompt_timeout": 5,
+        "sandbox_python": "/office",
+    }
+    with pytest.raises(ValueError, match="session_id"):
+        worker.WorkerPayload.model_validate_json(json.dumps(data))
 
 
 def test_workspacebench_rejects_other_agents():

@@ -5,6 +5,7 @@
 
 import asyncio
 import typing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,15 @@ def test_dispatches_request_to_registered_runtime(agent_type: str, monkeypatch: 
     monkeypatch.setattr(RUNTIMES[agent_type], "run", fake_run)
 
     assert asyncio.run(run_agent(request)) is expected
+
+
+@pytest.mark.parametrize("agent_type", ["claude", "zcode"])
+@pytest.mark.parametrize(
+    "options", [{"prompt_override": ""}, {"collect_patch": False}, {"sandbox_python": Path("office")}]
+)
+def test_patch_only_runtimes_reject_file_delivery_options(agent_type, options):
+    with pytest.raises(ValueError, match=f"{agent_type} requires a standard patch task"):
+        asyncio.run(run_agent(replace(_request(agent_type), **options)))
 
 
 def test_dispatch_rejects_unsupported_agent() -> None:

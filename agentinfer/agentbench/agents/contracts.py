@@ -89,6 +89,14 @@ class AgentRunRequest:
     collect_patch: bool = True
     sandbox_python: Path | None = None
 
+    def require_patch_task(self) -> None:
+        """Reject file-delivery options on runtimes limited to Git patch tasks."""
+        if self.prompt_override is not None or not self.collect_patch or self.sandbox_python is not None:
+            raise ValueError(
+                f"{self.agent_type} requires a standard patch task and does not support "
+                "prompt_override, collect_patch=False or sandbox_python"
+            )
+
 
 @dataclass
 class AgentRunResult:

@@ -117,6 +117,11 @@ optional `model_name` and `timeout_seconds` (default 3600 per task). A complete 
 `JUDGE_MODEL` and `JUDGE_API_KEY` can supply the credentials and model when no YAML is passed.
 The exit code is 0 when all selected tasks were scored and 1 for an incomplete evaluation.
 
+When regrading on another host, mount the prepared dataset at the absolute path recorded in the run.
+Copying only the result directory leaves the judge without the original task inputs.
+For a mirror of the Workspace-Bench repository, pass `--build-arg UPSTREAM_URL=<mirror-url>` when building
+the judge image. The Dockerfile still fetches the pinned revision.
+
 ## `summarize`
 
 Combine `summary.json` from one or more completed runs into CSV.

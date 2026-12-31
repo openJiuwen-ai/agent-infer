@@ -104,6 +104,10 @@ SWE-bench 开启 `--with-correctness` 后，评测配置在运行前校验，默
 `model_name` 和 `timeout_seconds`（每题默认 3600 秒）。未传 YAML 时可以同时设置 `JUDGE_BASE_URL`、
 `JUDGE_MODEL` 和 `JUDGE_API_KEY` 提供连接配置。全部选中任务获评时退出码为 0，评分不完整时为 1。
 
+在其他机器上重新评测时，请将准备好的数据集挂载到运行时记录的绝对路径。只复制结果目录会导致裁判找不到原始任务输入。
+构建裁判镜像时可用 `--build-arg UPSTREAM_URL=<镜像仓库地址>` 指定 Workspace-Bench 镜像仓库。
+Dockerfile 仍按固定的提交版本拉取源码。
+
 ## `summarize`
 
 将一个或多个已完成运行的 `summary.json` 合并为 CSV。

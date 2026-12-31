@@ -106,4 +106,5 @@ class ZCodeRuntime:
         )
 
     async def run(self, request: AgentRunRequest) -> AgentRunResult:
+        request.require_patch_task()
         return await run_zcode(request)

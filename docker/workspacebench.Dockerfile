@@ -1,6 +1,7 @@
 # Build the pinned upstream office image as workspace-bench:local first.
 FROM workspace-bench:local AS official
-RUN git init /src && git -C /src fetch --depth 1 https://github.com/OpenDataBox/Workspace-Bench.git 3fbd0f1a136720fece86786545983e26642c3db2 && git -C /src checkout --detach FETCH_HEAD
+ARG UPSTREAM_URL=https://github.com/OpenDataBox/Workspace-Bench.git
+RUN git init /src && git -C /src fetch --depth 1 "$UPSTREAM_URL" 3fbd0f1a136720fece86786545983e26642c3db2 && git -C /src checkout --detach FETCH_HEAD
 
 FROM workspace-bench:local
 WORKDIR /opt/workspacebench/evaluation

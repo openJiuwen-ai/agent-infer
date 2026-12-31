@@ -18,6 +18,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from ...agents.contracts import AgentRunOutcome, AgentRunRequest, TerminationReason
 from ...agents.dispatch import run_agent
 from ..dataset import Task
@@ -156,15 +158,33 @@ def _delivery_instructions(meta: dict, packages: list[str], spreadsheets: list[s
     return instructions
 
 
-def run_case(payload: dict, destination: Path, standard: Path) -> None:
+class WorkerPayload(BaseModel):
+    """Data sent over stdin by the host runner for one isolated task."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    agent: dict
+    task: dict
+    model: str
+    proxy: str
+    session_id: str
+    timeout: int
+    prompt_timeout: int
+    sandbox_python: str
+    cleanup_timeout: float = 10.0
+    office_python_packages: list[str] = Field(default_factory=list)
+    input_spreadsheets: list[str] = Field(default_factory=list)
+
+
+def run_case(payload: WorkerPayload, destination: Path, standard: Path) -> None:
     import agent_runner
 
-    options = payload["agent"]
-    meta = payload["task"]
-    session = payload["session_id"]
+    options = payload.agent
+    meta = payload.task
+    session = payload.session_id
     role = meta["file_system"]
-    sandbox_python = Path(payload["sandbox_python"])
-    spreadsheets = payload.get("input_spreadsheets", [])
+    sandbox_python = Path(payload.sandbox_python)
+    spreadsheets = payload.input_spreadsheets
 
     def attempt(request: AgentRunRequest):
         result = asyncio.run(run_agent(request))
@@ -188,15 +208,15 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
             profile_name=options["profile"],
             executable=Path(options["executable"]),
             task=Task(meta["id"], "", "", meta["task"]),
-            model=payload["model"],
-            api_base_url=payload["proxy"],
+            model=payload.model,
+            api_base_url=payload.proxy,
             workspace=Path(work_dir),
             artifact_dir=raw,
             session_id=session,
             timeout_seconds=int(timeout_s),
-            cleanup_timeout_seconds=payload.get("cleanup_timeout", 10),
+            cleanup_timeout_seconds=payload.cleanup_timeout,
             patch_flush_seconds=0,
-            prompt_delivery_timeout_seconds=payload["prompt_timeout"],
+            prompt_delivery_timeout_seconds=payload.prompt_timeout,
             tmux_startup_seconds=0,
             terminal_capture_interval_seconds=1,
             context_window=options["context_window"],
@@ -254,11 +274,11 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         return {"status": status, "errorMessage": result.termination_reason, "trace": trace, "paths": []}
 
     provider = {
-        "model": payload["model"],
+        "model": payload.model,
         "provider_type": "openai",
-        "baseUrl": payload["proxy"],
+        "baseUrl": payload.proxy,
     }
-    instructions = _delivery_instructions(meta, payload.get("office_python_packages", []), spreadsheets)
+    instructions = _delivery_instructions(meta, payload.office_python_packages, spreadsheets)
     if options["type"] == "dsh":
         instructions += f"\nOffice Python interpreter: {sandbox_python / 'bin/python'}"
         if options["profile"] == "plan-subagent":
@@ -276,14 +296,14 @@ def run_case(payload: dict, destination: Path, standard: Path) -> None:
         prompt_tail="",
         prompt_tail_by_language={meta.get("language", "en"): instructions},
         task_target_output_dir="model_output",
-        timeout_sec=payload["timeout"],
+        timeout_sec=payload.timeout,
         api_provider=provider,
         eval_while_running=False,
         eval_yaml="",
         work_dir_map={role: str(standard)},
         standard_work_dir_map={role: str(standard)},
         agent_name=options["type"],
-        model_name=payload["model"],
+        model_name=payload.model,
         isolated_workdir=True,
         task_workdir_cleanup="always",
     )
@@ -305,7 +325,7 @@ def _validate_workspace_links(workspace: Path) -> None:
 def main() -> None:
     evaluation, destination, standard = (Path(arg) for arg in sys.argv[1:])
     sys.path.insert(0, str(evaluation / "src"))
-    run_case(json.load(sys.stdin), destination, standard)
+    run_case(WorkerPayload.model_validate_json(sys.stdin.read()), destination, standard)
 
 
 if __name__ == "__main__":
