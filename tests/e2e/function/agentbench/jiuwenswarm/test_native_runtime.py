@@ -661,7 +661,8 @@ def test_real_cli_jsonl_round(native, backend, profile, try_switch, tmp_path):
     assert not (tmp_path / "symlink-escape.txt").exists()
 
 
-def test_team_waits_for_first_dispatch_across_grace_and_idle(native, monkeypatch):
+@pytest.mark.parametrize("busy_member", ["worker", "leader"])
+def test_team_waits_for_first_dispatch_across_grace_and_idle(native, monkeypatch, busy_member):
     """Replay #138 against WorkSwarm's real round timer and waiter without wall-clock sleeps."""
     from jiuwenswarm.agents.harness.team import team_manager
 
@@ -672,6 +673,9 @@ def test_team_waits_for_first_dispatch_across_grace_and_idle(native, monkeypatch
     monkeypatch.setattr(team_manager, "_TEAM_ROUND_FINAL_GRACE_SECONDS", 0.0)
 
     async def scenario():
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now)
         manager = manager_type()
         queue = asyncio.Queue()
         manager.begin_round("root", "req")
@@ -680,8 +684,8 @@ def test_team_waits_for_first_dispatch_across_grace_and_idle(native, monkeypatch
         async def send(kind, **payload):
             return await manager.broadcast_event("root", {"event_type": kind, **payload}, channel_id="tui")
 
-        async def member(action, **fields):
-            await send("team.member", event={"type": f"team.member.{action}", "member_id": "worker", **fields})
+        async def member(action, name="worker", **fields):
+            await send("team.member", event={"type": f"team.member.{action}", "member_id": name, **fields})
 
         await member("spawned", role="teammate")
         await send("team.message", event={"type": "team.message.p2p", "to_member": "worker", "protocol": "plain"})
@@ -693,8 +697,14 @@ def test_team_waits_for_first_dispatch_across_grace_and_idle(native, monkeypatch
         idle = {"is_processing": False, "is_complete": True, "member_count": 2, "rid": 1}
         assert not await send("chat.processing_status", **idle)
         assert queue.qsize() == 4
-        await member("status_changed", old_status="ready", new_status="busy")
-        await member("status_changed", old_status="busy", new_status="ready")
+        await member("status_changed", busy_member, old_status="ready", new_status="busy")
+        if busy_member == "leader":
+            # The worker never starts. Its timeout must not end the leader's next turn.
+            now += 31
+            await current.completion_state["_agentbench_dispatch"].fallback
+            assert manager._active_rounds["root"] is current
+            assert queue.qsize() == 5
+        await member("status_changed", busy_member, old_status="busy", new_status="ready")
         await current.completion_task
         assert "root" not in manager._active_rounds
         frames = [queue.get_nowait() for _ in range(queue.qsize())]
