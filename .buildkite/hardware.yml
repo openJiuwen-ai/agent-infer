@@ -46,6 +46,8 @@ mirror_hardwares:
             - HF_TOKEN
             - HOME=/tmp/ci-home
             - PYTEST_ADDOPTS
+            - SARIA_GDS_SSD_DIR
+            - SARIA_GDS_MODEL
             - AGENTINFER_CI_ARTIFACT_PATHS
             - BUILDKITE_AGENT_ENDPOINT
             - BUILDKITE_ARTIFACT_UPLOAD_DESTINATION
