@@ -196,11 +196,18 @@ pytest -q -m "cpu and ready" \
   tests/agentbench/replay/test_http_dependencies.py \
   tests/agentbench/replay/test_validation.py
 
-# Real DSH runtime and sandbox
+# Real Claude Code and DSH runtimes with Linux user namespaces
 pytest -q -m "cpu and ready" \
+  tests/agentbench/agents/claude/test_workspace_isolation.py \
   tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py \
   tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
 ```
+
+Buildkite excludes the three real CLI modules above and the real Git sandbox regression from Ready `ut`
+and Nightly UT coverage.
+The [Ready agentbench local smoke job](../.buildkite/test-ready.yml) (`function-agentbench`) runs them
+and the serial ZCode regression as `test-user` in a container that permits bubblewrap user namespaces.
+The CPU jobs still check sandbox arguments and Git export settings with test doubles.
 
 AgentCache core tests use `test_marks(hardware="cpu", ci="ready")`.
 The standard Buildkite CPU suite includes them in the CI image with vLLM installed.

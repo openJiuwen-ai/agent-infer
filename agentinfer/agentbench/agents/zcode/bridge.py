@@ -5,9 +5,11 @@
 
 import asyncio
 import json
+import re
 import secrets
 import socket
 from contextlib import asynccontextmanager, contextmanager
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import httpx
@@ -23,10 +25,37 @@ from .stream import with_heartbeats
 
 READ_TOOLS = {"Read", "Glob", "Grep"}
 AGENT_TOOLS = {"Agent", "Task"}
+MAX_GLOB_ALTERNATIVES = 64
 
 
 def wire_session(session_id: str) -> str:
     return session_id.removeprefix("sess_").removeprefix("subagent_agent_")
+
+
+def _glob_in_workspace(directory: Path, pattern: Path, workspace: Path) -> bool:
+    """Check literal paths and simple brace alternatives without walking the checkout."""
+    paths = [directory]
+    seen_wildcard = False
+    for part in pattern.parts:
+        # In particular, '**' can match zero directories before a parent reference.
+        if part.startswith("~") or (part == ".." and seen_wildcard):
+            return False
+        names = [part]
+        if "{" in part or "}" in part:
+            match = re.fullmatch(r"([^{}]*)\{(\w[\w.-]*(?:,\w[\w.-]*)+)\}([^{}]*)", part)
+            if not match:
+                return False
+            prefix, alternatives, suffix = match.groups()
+            choices = alternatives.split(",")
+            # Bound the product of alternatives supplied to the synchronous hook.
+            if len(paths) * len(choices) > MAX_GLOB_ALTERNATIVES:
+                return False
+            names = [prefix + choice + suffix for choice in choices]
+        if "[" in part and any(fnmatchcase("..", name) for name in names):
+            return False
+        seen_wildcard |= any(char in part for char in "*?[")
+        paths = [path / name for path in paths for name in names]
+    return all(path.resolve().is_relative_to(workspace) for path in paths)
 
 
 class ZCodeBridge:
@@ -130,9 +159,8 @@ class ZCodeBridge:
             resolved = (directory / target).resolve()
             if name == "Glob" and resolved.is_relative_to(workspace):
                 pattern = Path(args.get("pattern", ""))
-                if any(part.startswith(("~", "[", "{")) or part == ".." or "{" in part for part in pattern.parts):
+                if not _glob_in_workspace(resolved, pattern, workspace):
                     return "Use a glob pattern inside this task's workspace."
-                resolved = (resolved / pattern).resolve()
         except (OSError, RuntimeError, TypeError, ValueError):
             return "Cannot resolve this path inside the task workspace."
         if not resolved.is_relative_to(workspace):

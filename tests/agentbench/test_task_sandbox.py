@@ -3,10 +3,12 @@
 
 """Check task sandbox arguments without requiring Linux namespaces."""
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -91,6 +93,24 @@ def test_task_cli_isolation_and_canonical_mount_order(layout):
         mount_runtime([], [state.parent], (alias / "config",))
 
 
+def test_task_cli_mounts_only_the_launchers_scoped_npm_package(layout):
+    tools, workspace, state = layout
+    package = tools / "node_modules/@scope/pkg"
+    launcher = package / "bin/cli.js"
+    launcher.parent.mkdir(parents=True)
+    launcher.touch(mode=0o755)
+    (tools / "npm-cli").symlink_to(launcher)
+
+    cmd = task_cli_command(Path("npm-cli"), workspace, state)
+    mounts = [
+        cmd[i : i + 3]
+        for i, arg in enumerate(cmd)
+        if arg in {"--ro-bind", "--bind"} and cmd[i + 1].startswith(str(tools))
+    ]
+    assert mounts == [["--ro-bind", str(package), str(package)]]
+    assert cmd[-1] == str(launcher)
+
+
 @pytest.mark.parametrize("access", ["readonly", "writable"])
 def test_task_cli_rejects_foreign_files_and_symlinks(layout, access):
     tools, workspace, state = layout
@@ -111,6 +131,65 @@ def test_task_cli_rejects_overlaps_and_sibling_mounts(layout):
     for runtime in (workspace.parent / "second", state.parent.parent / "second", state.parent, workspace.parent):
         with pytest.raises(ValueError):
             task_cli_command(Path("cli"), workspace, state, runtime_paths=[runtime])
+
+
+@pytest.mark.parametrize("exclude_plan", [False, True])
+def test_sandboxed_git_capture_and_export(layout, exclude_plan):
+    tools, workspace, state = layout
+    baseline = state.parent / "baseline"
+    baseline.mkdir()
+    plan = state.parent / "plan"
+    plan.write_text("/.zcode/plans/\n")
+    owner = Mock(spec=WorkspaceProcessOwner)
+    owner.run.side_effect = [
+        subprocess.CompletedProcess([], 0, b"abc123\n"),
+        subprocess.CompletedProcess([], 0, b"diff\xff\n"),
+    ]
+
+    assert prepare_baseline(workspace, baseline, owner) == "abc123"
+    assert export_task_patch(workspace, baseline, plan if exclude_plan else None, owner) == b"diff\xff\n"
+
+    capture, export = owner.run.call_args_list
+    common_env = {"PATH": os.defpath, "HOME": "/tmp", "GIT_CONFIG_NOSYSTEM": "1"}
+    assert capture.kwargs["env"] == common_env
+    assert export.kwargs["env"] == {
+        **common_env,
+        "GIT_DIR": "/baseline",
+        "GIT_WORK_TREE": "/workspace",
+        "GIT_INDEX_FILE": "/tmp/index",
+        "GIT_OBJECT_DIRECTORY": "/tmp/objects",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": "/baseline/objects",
+    }
+    for call in (capture, export):
+        cmd = call.args[0]
+        assert cmd[0] == str(tools / "bwrap")
+        assert "--unshare-all" in cmd and "--share-net" not in cmd
+        assert call.kwargs["cwd"] == Path("/")
+        mounts = [
+            "--ro-bind",
+            str(workspace),
+            "/workspace",
+            "--bind" if call is capture else "--ro-bind",
+            str(baseline),
+            "/baseline",
+        ]
+        if call is export and exclude_plan:
+            mounts.extend(["--ro-bind", str(plan), "/plan-exclude"])
+        assert cmd[cmd.index("/workspace") - 2 : -1] == [
+            *mounts,
+            "--remount-ro",
+            "/",
+            "--chdir",
+            "/workspace",
+            "--",
+            "sh",
+            "-ec",
+        ]
+    assert "git clone -q --bare --no-local --depth=1 -- /workspace /baseline" in capture.args[0][-1]
+    script = export.args[0][-1]
+    exclude = "/plan-exclude" if exclude_plan else "/dev/null"
+    assert f"git -c core.excludesFile={exclude} add -N -A" in script
+    assert script.endswith("git diff --no-ext-diff --no-textconv --binary HEAD")
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="requires Linux and bubblewrap")

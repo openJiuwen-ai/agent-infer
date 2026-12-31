@@ -9,12 +9,13 @@ steps:
         key: unit-tests
         if: build.pull_request.labels includes "ready"
         commands:
-          # The function-agentbench job runs the real CLIs with user namespaces.
+          # The function-agentbench job runs real CLI and Git sandbox tests with user namespaces.
           - >-
             pytest tests -sv -m "cpu and ready"
             --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py
             --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py
             --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py
+            --deselect=tests/agentbench/test_task_sandbox.py::test_export_uses_the_initial_tree_and_ignores_task_git_hooks
         timeout_in_minutes: 20
         mirror_hardwares: cpu_small
       - label: "Terminal-Bench adapters"
@@ -60,6 +61,7 @@ steps:
           --ignore=tests/agentbench/agents/claude/test_workspace_isolation.py \
           --ignore=tests/agentbench/agents/dsh/test_dsh_sandbox_integration.py \
           --ignore=tests/agentbench/agents/dsh/test_dsh_benchmark_integration.py \
+          --deselect=tests/agentbench/test_task_sandbox.py::test_export_uses_the_initial_tree_and_ignores_task_git_hooks \
           --cov=agentinfer --cov-report=term-missing:skip-covered --cov-report="xml:$$report" || test_status=$$?
         compression_status=0
         gzip -f "$$report" || compression_status=$$?

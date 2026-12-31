@@ -557,6 +557,8 @@ vllm bench serve --agentinfer run \
 若自定义启动器的 Node 和 CLI 安装在非系统目录，可将所需绝对路径用冒号分隔后写入
 `AGENTBENCH_ZCODE_RUNTIME_PATHS`。请将评测输出放在这些运行时目录之外。
 文件工具按当前 ZCode 工作目录解析相对路径，Bash 切换目录后同样适用。
+Explore 支持 `src/[ab]*.py` 这样的字符类和 `tests/{unit,integration}/*.py` 这样的简单枚举。
+每个候选路径都必须位于当前任务的工作区内。
 每个任务使用独立凭据向自己的回环 Bridge 发送 Hook 和模型请求。
 
 可在 YAML 的 `agent` 下设置两个正整数上限，或使用 CLI 的 `--max-subagents` 和
@@ -579,9 +581,12 @@ agent:
 
 任务目录包含原始 `transcript.jsonl`、`zcode.stderr.log`、`zcode-hooks.jsonl`、`zcode-lineage.json`、
 `zcode-config.json` 和 `zcode-run-status.json`。代码修改导出为 `model.patch`，其中会排除当前会话自动生成的计划文件。
-运行器在启动 ZCode、Claude Code 或 DSH 前将工作区的初始提交保存到私有 Git 仓库，再通过独立沙箱对照该提交导出最终工作区，
-包含任务中已经提交的修改。基线提交 SHA 记录在 `zcode-run-status.json` 的 `patch_base_commit` 字段。
+ZCode 将基线提交 SHA 记录在 `zcode-run-status.json` 的 `patch_base_commit` 字段。
 `completed` 表示执行完成，代码正确性由评测器独立评分。
+
+在本地 SWE-bench 任务中，ZCode、Claude Code 和 DSH 会先将工作区的初始提交保存到私有 Git 仓库，
+再通过独立沙箱对照该提交导出最终工作区的差异，包含任务中已经提交的修改。
+JiuwenSwarm 在宿主机上运行 Git，对照工作区当前的 `HEAD` 导出补丁，因此补丁不包含 Agent 已提交的修改。
 
 ZCode 的原生 `turn.failed` 错误保存在 `zcode-run-status.json` 的 `native_error` 字段；
 上下文压缩或容量错误分类为 `model_context_exceeded`。模型工具列表随规划阶段变化，

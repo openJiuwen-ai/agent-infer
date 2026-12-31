@@ -537,11 +537,21 @@ def test_sandbox_supports_interpreter_aliases(tmp_path, monkeypatch, alias):
     shim.symlink_to(base)
     monkeypatch.setattr(sys, "executable", str(shim))
     monkeypatch.setattr(sys, "_base_executable", str(tmp_path / "home/bin/python"))
-    monkeypatch.setattr("shutil.which", lambda name: str(interpreter))
-    command = sandbox_command(interpreter, workspace, prompt, home)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "bwrap").touch(mode=0o755)
+    (tools / "cli").touch(mode=0o755)
+    launcher = tools / "zcode"
+    launcher.symlink_to(tools / "cli")
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.delenv("AGENTBENCH_ZCODE_RUNTIME_PATHS", raising=False)
+    command = sandbox_command(Path("zcode"), workspace, prompt, home)
     mounts = {command[i + 2]: command[i + 1] for i, arg in enumerate(command) if arg == "--ro-bind"}
+    assert command.index("--unshare-all") < command.index("--share-net") < command.index("--")
+    assert command[-1] == str(launcher)
+    assert mounts[str(launcher)] == str(launcher.resolve())
+    assert mounts[str(shim.resolve())] == str(shim.resolve())
     assert "/" not in mounts
-    assert mounts[str(base.resolve())] == str(base.resolve())
     assert str(tmp_path / "home") not in mounts
 
 
@@ -552,6 +562,26 @@ def test_file_policy_handles_optional_paths_and_expanded_patterns(request_data, 
     bridge = ZCodeBridge(replace(request_data, workspace=workspace, profile_name="single"))
     for tool in ("Grep", "Glob"):
         assert bridge.file_denial(tool, {"path": None, "pattern": "**/*.py"}, None) is None
-    for pattern in ("{.,..}/src/*.py", "[.][.]/src/*.py", "~/secret"):
-        assert bridge.file_denial("Glob", {"pattern": pattern}, None)
+    for pattern in (
+        "src/**/[!_]*.py",
+        "**/[Tt]est*.py",
+        "src/[ab]*.py",
+        "tests/{unit,integration}/*.py",
+        "tests/{unit,integration}/[Tt]est*.{py,pyi}",
+        "sub/../*.py",
+    ):
+        assert bridge.file_denial("Glob", {"pattern": pattern}, None) is None, pattern
+    for pattern in (
+        "{.,..}/src/*.py",
+        "[.][.]/src/*.py",
+        "sub/.[.]/file",
+        "sub/../../*.py",
+        "**/../*.py",
+        "{src,linked}/*.py",
+        "tests/{unit,../../other}/*.py",
+        "{a,b}/" * 7 + "*.py",
+        "linked/../file",
+        "~/secret",
+    ):
+        assert bridge.file_denial("Glob", {"pattern": pattern}, None), pattern
     assert bridge.file_denial("Read", {"file_path": "linked/../file"}, None)

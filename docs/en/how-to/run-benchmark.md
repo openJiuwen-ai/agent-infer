@@ -554,7 +554,9 @@ private temporary files and read-only runtime dependencies. For a launcher with 
 outside the system installation, set `AGENTBENCH_ZCODE_RUNTIME_PATHS` to the colon-separated
 absolute paths of its Node installation and CLI bundle. Keep benchmark outputs outside those directories.
 File tools resolve relative paths from the current ZCode working directory, including after Bash changes
-directory. Each task authenticates its Hook and model requests to its own loopback bridge.
+directory. Explore can use character classes such as `src/[ab]*.py` and simple alternatives such as
+`tests/{unit,integration}/*.py`. Each alternative must stay within the task checkout.
+Each task authenticates its Hook and model requests to its own loopback bridge.
 
 Set positive limits under `agent` in YAML, or override them with `--max-subagents` and
 `--max-concurrent-subagents`:
@@ -578,10 +580,13 @@ count, peak concurrency and delegation statuses, retaining unfinished calls on t
 
 Task artifacts include raw `transcript.jsonl`, `zcode.stderr.log`, `zcode-hooks.jsonl`, `zcode-lineage.json`,
 `zcode-config.json` and `zcode-run-status.json`. Patches use the existing `model.patch` format and exclude
-the session's generated plan file. For ZCode, Claude Code and DSH, the runner saves the initial checkout commit
-in a private Git repository. A separate sandbox exports the final worktree against that commit, including
-edits committed during the task. The baseline SHA is recorded as `patch_base_commit` in `zcode-run-status.json`.
+the session's generated plan file. ZCode records the baseline SHA as `patch_base_commit` in `zcode-run-status.json`.
 Execution completion is separate from independent scoring.
+
+For local SWE-bench tasks, ZCode, Claude Code and DSH save the initial checkout commit in a private Git repository.
+A separate sandbox exports the final worktree against that commit, including edits committed during the task.
+JiuwenSwarm runs Git on the host and compares the worktree with its current `HEAD`. Changes already committed
+by the agent are absent from that patch.
 
 Native ZCode `turn.failed` details are preserved as `native_error` in `zcode-run-status.json`;
 context capacity/compaction failures use `model_context_exceeded`. The advertised tools follow the
