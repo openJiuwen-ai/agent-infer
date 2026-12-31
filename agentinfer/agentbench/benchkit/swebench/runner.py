@@ -443,6 +443,7 @@ def _run_task(
             session_id=session_id,
             context_window=config.agent.context_window,
             max_tokens=config.agent.max_tokens,
+            prompt_override=plan.prompt_override,
             deadline=task_deadline,
         )
         remaining = remaining_timeout(task_deadline)
@@ -704,7 +705,9 @@ def _index_conflicts(results: list[AgentRunResult], output_dir: Path) -> dict[st
     return conflicts
 
 
-async def run_swebench_container_tasks(context, api_base_url: str, results: list[AgentRunResult]) -> None:
+async def run_swebench_container_tasks(
+    context, api_base_url: str, results: list[AgentRunResult], *, plans: list[SwebenchImagePlan] | None = None
+) -> None:
     """Plan images, run each task in its own container, and retain results."""
 
     config = context.config
@@ -714,11 +717,8 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
     # containers.
     run_id = uuid.uuid4().hex
     stop_event = threading.Event()
-    plans = await asyncio.to_thread(
-        plan_images,
-        context.tasks,
-        arch=config.agent.container.arch,
-    )
+    if plans is None:
+        plans = await asyncio.to_thread(plan_images, context.tasks, arch=config.agent.container.arch)
     ensure = asyncio.create_task(asyncio.to_thread(_ensure_plans, context, plans, stop_event))
     try:
         plans = await asyncio.shield(ensure)
@@ -807,7 +807,8 @@ async def run_swebench_container_tasks(context, api_base_url: str, results: list
         )
 
     try:
-        for position, (task, plan) in enumerate(zip(context.tasks, plans, strict=True)):
+        for position, plan in enumerate(plans):
+            task = plan.task
             futures.append(
                 executor.submit(
                     _run_task,

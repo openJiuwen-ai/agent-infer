@@ -37,7 +37,7 @@ markers = [
 include = ["agentinfer*"]
 
 [tool.setuptools.package-data]
-agentinfer = ["agentbench/configs/*.yaml", "agentbench/data/*.jsonl", "agentbench/agents/zcode/*.cjs"]
+agentinfer = ["agentbench/plugins/*/plugin.yaml", "agentbench/configs/*.yaml", "agentbench/data/*.jsonl", "agentbench/agents/zcode/*.cjs"]
 
 [project.scripts]
 vllm = "agentinfer.agentcache.entrypoints.cli.main:main"

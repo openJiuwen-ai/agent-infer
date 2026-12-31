@@ -85,7 +85,9 @@ def select_tasks(config: AgentBenchConfig, result_dir: Path) -> tuple[Task, ...]
     }.items():
         if provenance.get(key) != value:
             raise ValueError(f"Incompatible Workspace-Bench dataset manifest: {key}")
-    tasks = load_tasks(index, config.dataset.selection_path, config.experiment.task_num, workspacebench=True)
+    tasks = load_tasks(
+        index, config.dataset.selection_path, config.experiment.task_num, workspacebench=True, dataset="workspacebench"
+    )
     evidence = json.loads((result_dir / "evidence" / f"{config.agent.type}-runtime.json").read_text())
     planned = []
     for task in tasks:

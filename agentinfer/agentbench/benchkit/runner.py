@@ -4,19 +4,21 @@
 """Functional orchestration for benchmark runs and task lifecycles."""
 
 import asyncio
+import json
 import os
 import time
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from typing import TypeVar
 
 import httpx
 from tqdm import tqdm
 
-from ..agents import AgentRunRequest, AgentRunResult, check_agent_preflight, run_agent
+from ..agents import AgentRunResult, check_agent_preflight, run_agent
 from ..agents.contracts import AgentPreflightReport, AgentRunOutcome, TerminationReason
 from ..request_proxy import RequestFact, create_request_proxy_lifecycle, load_request_facts
 from .artifacts import (
@@ -33,15 +35,17 @@ from .collectors.vllm import capture_vllm_metrics
 from .common import atomic_write_json, utc_now, write_text
 from .config import AgentBenchConfig
 from .dataset import Task, load_tasks
+from .environment import Environment, TaskContext, plan_task, run_standard_task
 from .metrics.request import derive_session_topology
 from .metrics.schema import EvidenceCapture
+from .plugin import DatasetPlugin, load_plugin
 from .session_analysis import write_analysis_artifacts
 from .workspace import WorkspaceProcessOwner, ensure_repo_cache, prepare_workspace
 
 T = TypeVar("T")
 
 
-@dataclass(frozen=True)
+@dataclass
 class RunContext:
     config: AgentBenchConfig
     output_dir: Path
@@ -50,15 +54,55 @@ class RunContext:
     preflight: AgentPreflightReport | None = None
     with_correctness: bool = False
 
+    @cached_property
+    def plugin(self) -> DatasetPlugin:
+        return load_plugin(self.config.dataset.name, agent=self.config.agent)
+
+    @cached_property
+    def environment(self) -> Environment:
+        return self.plugin.environment(self.config)
+
+    @cached_property
+    def plans(self):
+        return tuple(plan_task(self.plugin, task, self.config) for task in self.tasks)
+
+
+def _provenance(plugin: DatasetPlugin, index: Path) -> dict:
+    path = index.parent / "manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if plugin.standard or path.is_file() else {}
+    if plugin.standard:
+        if data.get("dataset") != plugin.manifest.id or not data.get("revision"):
+            raise ValueError("Missing or mismatched dataset provenance")
+        if plugin.manifest.revision and data["revision"] != plugin.manifest.revision:
+            raise ValueError("Prepared revision does not match the plugin")
+    revisions = {
+        key: value for key, value in data.items() if key in {"revision", "source"} or key.endswith("_revision")
+    }
+    return {
+        "id": plugin.manifest.id,
+        "version": plugin.manifest.version,
+        "api_version": plugin.manifest.api_version,
+        "evaluation_mode": plugin.manifest.evaluation.mode,
+        "data": revisions,
+    }
+
 
 async def run_benchmark(
     config: AgentBenchConfig, *, cli_metadata: dict[str, object] | None = None, with_correctness: bool = False
 ) -> Path:
     output_dir = config.experiment.result_dir
+    context = RunContext(config, output_dir, output_dir / "requests.jsonl", (), with_correctness=with_correctness)
+    plugin = context.plugin
+    environment = context.environment
+    inline = plugin.manifest.evaluation.mode == "inline"
+    if with_correctness and not inline:
+        raise ValueError("Only inline verification runs inside run_benchmark")
+    provenance = _provenance(plugin, config.dataset.index_path)
     output_dir.mkdir(parents=True, exist_ok=False)
     run_id = output_dir.name
     manifest_config = config.model_dump(mode="json")
-    if config.dataset.name == "terminalbench":
+    manifest_config["plugin"] = provenance
+    if inline:
         manifest_config["with_correctness"] = with_correctness
     manifest = build_run_manifest(run_id, manifest_config)
     atomic_write_json(output_dir / "manifest.json", manifest.to_dict())
@@ -77,14 +121,13 @@ async def run_benchmark(
     setup_owner = WorkspaceProcessOwner(
         time.monotonic() + config.experiment.run_timeout_seconds if config.experiment.run_timeout_seconds else None
     )
-    context = RunContext(config, output_dir, output_dir / "requests.jsonl", ())
     upstream_api_key: str | None = None
 
     async def prepare_inputs() -> None:
-        nonlocal context, preflight_succeeded, upstream_api_key
+        nonlocal preflight_succeeded, upstream_api_key
         try:
             upstream_api_key = _resolve_backend_api_key(config.backend.api_key_env)
-            report = await check_preflight(config, upstream_api_key=upstream_api_key)
+            report = await check_preflight(config, upstream_api_key=upstream_api_key, environment=environment)
         except Exception as exc:
             captures.append(EvidenceCapture(f"{config.agent.type}_runtime", None, False, str(exc), {}))
             raise
@@ -93,24 +136,25 @@ async def run_benchmark(
             atomic_write_json(path, asdict(report))
             captures.append(EvidenceCapture(f"{report.runtime}_runtime", path, True, None, asdict(report)))
         preflight_succeeded = True
-        if config.dataset.name == "workspacebench":
-            from .workspacebench.runner import select_tasks
-
-            tasks = select_tasks(config, output_dir)
-        else:
-            tasks = tuple(
-                load_tasks(
-                    config.dataset.index_path,
-                    config.dataset.selection_path,
-                    config.experiment.task_num,
-                    strict_selection=config.agent.sandbox == "container",
-                )
+        tasks = plugin.select_tasks(config, output_dir, load_tasks)
+        atomic_write_json(output_dir / "selection.json", [task.instance_id for task in tasks])
+        context.tasks, context.preflight = tasks, report
+        if plugin.standard:
+            atomic_write_json(
+                output_dir / "evidence" / "task-plans.json",
+                [
+                    {
+                        "instance_id": plan.task.instance_id,
+                        "environment": asdict(plan.spec),
+                        "output": asdict(plan.output),
+                    }
+                    for plan in context.plans
+                ],
             )
-        context = RunContext(config, output_dir, output_dir / "requests.jsonl", tasks, report, with_correctness)
 
     async def execute() -> None:
         nonlocal lifecycle, vllm_start
-        if config.dataset.name != "terminalbench":
+        if not environment.image_preparation:
             await prepare_inputs()
         start_capture = await capture_vllm_metrics(config.backend.effective_metrics_url)
         start_capture = _capture_with_path(
@@ -134,21 +178,18 @@ async def run_benchmark(
         await _run_tasks(context, handle.base_url, results, setup_owner)
 
     try:
-        if config.dataset.name == "terminalbench":
+        if environment.image_preparation:
             await prepare_inputs()
-            from .terminalbench_images import prepare_task_images
 
-            image_report = output_dir / "evidence" / "terminalbench-images.json"
+            image_report = output_dir / "evidence" / f"{plugin.manifest.id}-images.json"
             image_started = time.monotonic()
             try:
-                await asyncio.to_thread(
-                    prepare_task_images, context.tasks, image_report, with_correctness=with_correctness
-                )
+                await environment.prepare_images(context, image_report)
             except BaseException as exc:
-                captures.append(EvidenceCapture("terminalbench_images", image_report, False, str(exc), {}))
+                captures.append(EvidenceCapture(f"{plugin.manifest.id}_images", image_report, False, str(exc), {}))
                 raise
             else:
-                captures.append(EvidenceCapture("terminalbench_images", image_report, True, None, {}))
+                captures.append(EvidenceCapture(f"{plugin.manifest.id}_images", image_report, True, None, {}))
             finally:
                 image_preparation_seconds = time.monotonic() - image_started
             setup_owner = WorkspaceProcessOwner(
@@ -190,7 +231,7 @@ async def run_benchmark(
                     RuntimeError(error),
                 )
 
-        if preflight_succeeded and (config.dataset.name != "terminalbench" or lifecycle is not None):
+        if preflight_succeeded and (not environment.image_preparation or lifecycle is not None):
             end_capture = await finalize_async(
                 "vllm_end", lambda: capture_vllm_metrics(config.backend.effective_metrics_url)
             )
@@ -225,13 +266,11 @@ async def run_benchmark(
                 )
 
         captures.append(_trace_capture(context.trace_path, close_result))
-        if config.dataset.name == "terminalbench" and not with_correctness:
+        if (inline and not with_correctness) or plugin.manifest.evaluation.mode == "none":
             correctness_capture = EvidenceCapture("correctness", None, False, "skipped", {}, applicable=False)
         else:
-            if config.dataset.name == "terminalbench" and context.tasks:
-                from .terminalbench import write_terminalbench_correctness
-
-                finalize_sync("terminalbench_correctness", lambda: write_terminalbench_correctness(context))
+            if inline and context.tasks:
+                finalize_sync(f"{plugin.manifest.id}_correctness", lambda: plugin.aggregate(context))
             correctness_capture = finalize_sync(
                 "correctness", lambda: load_correctness_artifact(output_dir / "correctness.json")
             )
@@ -240,7 +279,7 @@ async def run_benchmark(
 
         finished_at = utc_now()
         run_wall_time_seconds = (finished_at - manifest.created_at).total_seconds()
-        if config.dataset.name == "terminalbench":
+        if environment.image_preparation:
             invocation_seconds = time.monotonic() - run_started
             run_wall_time_seconds = max(0.000001, invocation_seconds - image_preparation_seconds)
             timing = {
@@ -249,9 +288,9 @@ async def run_benchmark(
                 "run_wall_time_seconds": run_wall_time_seconds,
                 "excluded_phase": "image_preparation",
             }
-            timing_path = output_dir / "evidence" / "terminalbench-timing.json"
-            finalize_sync("terminalbench_timing", lambda: atomic_write_json(timing_path, timing))
-            captures.append(EvidenceCapture("terminalbench_timing", timing_path, True, None, timing))
+            timing_path = output_dir / "evidence" / f"{plugin.manifest.id}-timing.json"
+            finalize_sync(f"{plugin.manifest.id}_timing", lambda: atomic_write_json(timing_path, timing))
+            captures.append(EvidenceCapture(f"{plugin.manifest.id}_timing", timing_path, True, None, timing))
         facts = finalize_sync("request_facts", lambda: load_request_facts(context.trace_path))
         if facts is not None:
             finalize_sync("task_topologies", lambda: _refresh_task_topologies(output_dir, facts))
@@ -320,20 +359,18 @@ async def _run_tasks(
 ) -> None:
     owner = owner or WorkspaceProcessOwner()
     config = context.config
-    if config.dataset.name == "terminalbench":
-        from .terminalbench import run_terminalbench_tasks
-
-        await run_terminalbench_tasks(context, api_base_url, results)
-        return
-    if config.agent.sandbox == "container":
-        from .swebench.runner import run_swebench_container_tasks
-
-        await run_swebench_container_tasks(context, api_base_url, results)
+    environment = context.environment
+    if environment.delegated:
+        await environment.run_batch(context, api_base_url, results)
         return
     cache = config.dataset.cache_dir.resolve()
-    if config.dataset.name != "workspacebench":
-        for task in context.tasks:
-            await asyncio.to_thread(ensure_repo_cache, task, cache, owner)
+    resource_started = time.monotonic()
+    await environment.prepare_resources(context.plans, cache, owner, ensure_repo_cache)
+    if context.plugin.standard:
+        atomic_write_json(
+            context.output_dir / "evidence" / "resources.json",
+            {"preparation_seconds": time.monotonic() - resource_started},
+        )
     semaphore = asyncio.Semaphore(config.experiment.max_concurrency)
 
     progress = tqdm(total=len(context.tasks), desc="benchmark", unit="task")
@@ -391,35 +428,31 @@ async def _run_single_task(
     pending_error: BaseException | None = None
     error: dict[str, str] | None = None
     try:
-        if config.dataset.name == "workspacebench":
-            from .workspacebench.runner import run_case
-
-            result = await run_case(config, task, api_base_url, output_dir, session_id)
-        else:
-            await asyncio.to_thread(prepare_workspace, task, cache, workspace, owner)
-            result = await run_agent(
-                AgentRunRequest(
-                    config.agent.type,
-                    task,
-                    config.agent.profile,
-                    config.agent.executable,
-                    config.backend.model,
-                    api_base_url,
-                    workspace,
-                    output_dir,
-                    session_id,
-                    config.experiment.task_timeout_seconds,
-                    config.experiment.patch_flush_seconds,
-                    config.experiment.prompt_delivery_timeout_seconds,
-                    config.agent.tmux_startup_seconds,
-                    config.agent.terminal_capture_interval_seconds,
-                    context_window=config.agent.context_window,
-                    max_tokens=config.agent.max_tokens,
-                    cleanup_timeout_seconds=config.experiment.cleanup_timeout_seconds,
-                    max_subagents=config.agent.max_subagents,
-                    max_concurrent_subagents=config.agent.max_concurrent_subagents,
-                )
+        plan = context.plans[task_position] if context.tasks else plan_task(context.plugin, task, config)
+        single = TaskContext(
+            config,
+            plan,
+            workspace,
+            output_dir,
+            api_base_url,
+            session_id,
+            started + config.experiment.task_timeout_seconds,
+            run_agent,
+        )
+        if context.plugin.standard:
+            result = await run_standard_task(
+                context.plugin, context.environment, single, cache, owner, prepare_workspace, context.with_correctness
             )
+        else:
+            if plan.spec.kind == "git":
+                await context.environment.setup(single, cache, owner, prepare_workspace)
+                single.deadline = time.monotonic() + config.experiment.task_timeout_seconds
+            result = await context.plugin.execute(task, single)
+    except asyncio.TimeoutError as exc:
+        result = _failed_result(
+            task, session_id, config.agent.type, config.agent.profile, TerminationReason.TIMEOUT, started_at
+        )
+        error = _exception_evidence(exc)
     except asyncio.CancelledError as exc:
         result = _failed_result(
             task, session_id, config.agent.type, config.agent.profile, TerminationReason.CANCELLED, started_at
@@ -538,24 +571,13 @@ def _resolve_backend_api_key(env_name: str | None) -> str | None:
 
 
 async def check_preflight(
-    config: AgentBenchConfig, *, upstream_api_key: str | None = None
+    config: AgentBenchConfig, *, upstream_api_key: str | None = None, environment: Environment | None = None
 ) -> AgentPreflightReport | None:
     if upstream_api_key is None:
         upstream_api_key = _resolve_backend_api_key(config.backend.api_key_env)
-    if config.dataset.name == "terminalbench":
-        from .terminalbench import check_terminalbench_preflight
-
-        report = await asyncio.to_thread(check_terminalbench_preflight, config)
-    elif config.dataset.name == "workspacebench":
-        from .workspacebench.runner import preflight
-
-        report = await asyncio.to_thread(preflight, config)
-    elif config.agent.sandbox == "container":
-        from .swebench.images import check_container_preflight
-
-        report = await asyncio.to_thread(check_container_preflight, config)
-    else:
-        report = await check_agent_preflight(config.agent.type, config.agent.executable)
+    if environment is None:
+        environment = load_plugin(config.dataset.name, agent=config.agent).environment(config)
+    report = await environment.preflight(config, check_agent_preflight)
     url = f"{config.backend.base_url.rstrip('/')}/v1/models"
     headers = {"authorization": f"Bearer {upstream_api_key}"} if upstream_api_key is not None else None
     try:

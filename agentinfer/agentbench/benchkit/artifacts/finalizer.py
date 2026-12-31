@@ -135,9 +135,11 @@ class RunFinalizer:
             "metadata": {},
         }
         dataset = self._ctx.manifest.config.get("dataset")
+        plugin = self._ctx.manifest.config.get("plugin")
+        inline = isinstance(plugin, dict) and plugin.get("evaluation_mode") == "inline"
         if (
             not isinstance(dataset, dict)
-            or dataset.get("name") != "terminalbench"
+            or (dataset.get("name") != "terminalbench" and not inline)
             or not capture
             or not capture.available
         ):
@@ -148,6 +150,9 @@ class RunFinalizer:
             "scope",
             "planned_trials",
             "scored_trials",
+            "mean_score",
+            "error_trials",
+            "skipped_trials",
             "evaluation_coverage",
             "agent_timeout_seconds",
             "custom_timeout",

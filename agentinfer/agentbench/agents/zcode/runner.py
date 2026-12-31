@@ -35,11 +35,15 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
     )
     request.artifact_dir.mkdir(parents=True, exist_ok=True)
     profile = get_profile(request.profile_name)
-    prompt = profile.build_prompt(
-        request.task,
-        explore=explore_name(request.session_id),
-        max_subagents=request.max_subagents,
-        max_concurrent_subagents=request.max_concurrent_subagents,
+    prompt = (
+        request.prompt_override
+        if request.prompt_override is not None
+        else profile.build_prompt(
+            request.task,
+            explore=explore_name(request.session_id),
+            max_subagents=request.max_subagents,
+            max_concurrent_subagents=request.max_concurrent_subagents,
+        )
     )
     prompt_path = (request.artifact_dir / "prompt.txt").resolve()
     prompt_path.write_text(prompt, encoding="utf-8")
@@ -123,17 +127,18 @@ async def run_zcode(request: AgentRunRequest) -> AgentRunResult:
         result.termination_reason = TerminationReason.HARNESS_ERROR
 
     result.auto_plan_approvals = int(bridge.approved)
-    owner = WorkspaceProcessOwner(time.monotonic() + request.cleanup_timeout_seconds)
-    try:
-        patch = await asyncio.to_thread(export_patch, request.workspace, owner)
-        await write_patch_artifact(request.artifact_dir, patch, result)
-    except Exception:
-        (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
-        if result.outcome is AgentRunOutcome.COMPLETED:
-            result.outcome = AgentRunOutcome.FAILED
-            result.termination_reason = TerminationReason.HARNESS_ERROR
-    finally:
-        owner.terminate_all()
+    if request.collect_patch:
+        owner = WorkspaceProcessOwner(time.monotonic() + request.cleanup_timeout_seconds)
+        try:
+            patch = await asyncio.to_thread(export_patch, request.workspace, owner)
+            await write_patch_artifact(request.artifact_dir, patch, result)
+        except Exception:
+            (request.artifact_dir / "zcode-patch-error.log").write_text(traceback.format_exc())
+            if result.outcome is AgentRunOutcome.COMPLETED:
+                result.outcome = AgentRunOutcome.FAILED
+                result.termination_reason = TerminationReason.HARNESS_ERROR
+        finally:
+            owner.terminate_all()
     try:
         model_errors = await asyncio.to_thread(_model_errors, request.artifact_dir / "zcode-home/logs")
     except Exception as exc:

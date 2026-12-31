@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..proxy_headers import normalize_forward_headers
+from .discovery import BUILTINS, declaration
 
 DATA_DIR = Path("agentinfer/agentbench/data")
 
@@ -27,6 +28,13 @@ def resolve_repo_path(path: Path) -> Path:
     if path in (DATA_DIR / "terminalbench", DATA_DIR / "workspacebench"):
         return (Path(__file__).resolve().parents[3] / path).resolve()
     return (cwd / path).resolve()
+
+
+def default_data_dir(name: str) -> Path:
+    """Keep external datasets outside the installed package and source tree."""
+    if name in {"terminalbench", "workspacebench"}:
+        return resolve_repo_path(DATA_DIR / name)
+    return resolve_repo_path(Path(".cache/agentbench") / name)
 
 
 class StrictModel(BaseModel):
@@ -45,29 +53,35 @@ class ExperimentConfig(StrictModel):
 
 
 class DatasetConfig(StrictModel):
-    name: Literal["swebench_verified", "smoke", "terminalbench", "workspacebench"] = Field(
-        "swebench_verified", json_schema_extra={"cli": {"flag": "--dataset-name"}}
-    )
+    name: str = Field("swebench_verified", json_schema_extra={"cli": {"flag": "--dataset-name"}})
     index_path: Path = Field(Path("data/swebench/instances.jsonl"), json_schema_extra={"cli": True})
     # The manifest stores the resolved index_path. Omitting this shorthand from
     # serialization also lets a later --index-path override the YAML directory.
     output_dir: Path | None = Field(
-        None, exclude=True, description="Workspace-Bench prepared data directory", json_schema_extra={"cli": True}
+        None, exclude=True, description="Prepared dataset directory", json_schema_extra={"cli": True}
     )
     selection_path: Path = Field(Path("data/swebench/task-lists/default.txt"), json_schema_extra={"cli": True})
     cache_dir: Path = Path("data/swebench/repo-cache")
     workspacebench_python_packages: list[str] | None = None
 
     @model_validator(mode="after")
-    def resolve_workspacebench_paths(self) -> "DatasetConfig":
+    def resolve_dataset_paths(self) -> "DatasetConfig":
+        declaration(self.name)
         if self.name == "workspacebench":
             if self.output_dir is not None or "index_path" not in self.model_fields_set:
                 root = resolve_repo_path(self.output_dir or DATA_DIR / "workspacebench")
                 self.index_path = root / "instances.jsonl"
             self.output_dir = self.index_path.parent
             self.selection_path = self.output_dir / "task-lists" / "all.txt"
+        elif self.name not in {"swebench_verified", "smoke", "terminalbench"}:
+            root = self.output_dir or default_data_dir(self.name)
+            if self.output_dir is not None or "index_path" not in self.model_fields_set:
+                self.index_path = root / "instances.jsonl"
+            if "selection_path" not in self.model_fields_set:
+                self.selection_path = self.index_path.parent / "task-lists" / "all.txt"
+            self.output_dir = self.index_path.parent
         elif self.output_dir is not None:
-            raise ValueError("dataset.output_dir applies to Workspace-Bench")
+            raise ValueError("dataset.output_dir applies to Workspace-Bench and standard plugins")
         return self
 
 
@@ -258,7 +272,10 @@ class AgentBenchConfig(StrictModel):
                 f"agent.type {self.agent.type!r} does not yet support backend.api_key_env; "
                 "use an unauthenticated local backend"
             )
-        if self.agent.sandbox == "container" and self.dataset.name != "swebench_verified":
+        spec, directory = declaration(self.dataset.name)
+        if directory.parent != BUILTINS:
+            spec.check_agent(self.agent)
+        if self.agent.sandbox == "container" and "swebench_container" not in spec.environments:
             raise ValueError("agent.sandbox=container is only supported for dataset.name=swebench_verified")
         return self
 

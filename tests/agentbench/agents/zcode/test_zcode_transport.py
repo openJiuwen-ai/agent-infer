@@ -177,3 +177,41 @@ def test_auxiliary_logs_preserve_task_outcome(tmp_path, monkeypatch, mode):
         assert status["model_stream_error_count"] == 2
         assert status["last_model_error"]["error"] == error
         assert len(status["model_log_warnings"]) == 6
+
+
+def test_file_delivery_uses_exact_prompt_without_git(tmp_path, monkeypatch):
+    from agentinfer.agentbench.agents.contracts import AgentRunRequest
+    from agentinfer.agentbench.benchkit.dataset import Task
+
+    executable = tmp_path / "file-cli"
+    executable.write_text(
+        f"#!{sys.executable}\nprint({json.dumps({'type': 'result', 'projection': {'status': 'idle'}})!r})\n"
+    )
+    executable.chmod(0o755)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    request = AgentRunRequest(
+        "zcode",
+        Task("memo", instruction="write"),
+        "single",
+        executable,
+        "fixture",
+        "http://unused",
+        workspace,
+        tmp_path / "artifacts",
+        "memo-test",
+        10,
+        0,
+        1,
+        0,
+        1,
+        prompt_override="只交付文件",
+        collect_patch=False,
+    )
+    monkeypatch.setattr(
+        "agentinfer.agentbench.agents.zcode.runner.export_patch", lambda *_: pytest.fail("unexpected Git export")
+    )
+    result = asyncio.run(run_zcode(request))
+    assert result.outcome.value == "completed"
+    assert (request.artifact_dir / "prompt.txt").read_text() == request.prompt_override
+    assert not (request.artifact_dir / "model.patch").exists()

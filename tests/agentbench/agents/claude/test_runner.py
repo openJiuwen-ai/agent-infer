@@ -338,3 +338,16 @@ def test_transcript_is_reparsed_only_when_changed(tmp_path: Path, monkeypatch: p
 
     assert result.outcome is AgentRunOutcome.COMPLETED
     assert loads == 3
+
+
+def test_file_delivery_uses_exact_prompt_without_git(tmp_path, monkeypatch):
+    _patch_runtime(
+        monkeypatch,
+        transcript=[{"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}}],
+    )
+    monkeypatch.setattr(runner, "export_patch", lambda *_: pytest.fail("unexpected Git export"))
+    request = replace(_request(tmp_path), prompt_override="只交付文件", collect_patch=False)
+    result = asyncio.run(runner.run_claude(request))
+    assert result.outcome is AgentRunOutcome.COMPLETED
+    assert (request.artifact_dir / "prompt.txt").read_text() == request.prompt_override
+    assert not (request.artifact_dir / "model.patch").exists()

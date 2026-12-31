@@ -204,7 +204,7 @@ async def _collect_final_evidence(
             if not await _pane_has_exited_async(target, finalization_deadline):
                 await _send_keys_async(target, finalization_deadline, "C-d")
 
-    if request.patch_flush_seconds:
+    if request.collect_patch and request.patch_flush_seconds:
         await asyncio.sleep(request.patch_flush_seconds)
 
     transcript_file = await _find_transcript_path_async(claude_state_dir, request.session_id)
@@ -213,8 +213,9 @@ async def _collect_final_evidence(
         await _write_transcript_jsonl_async(transcript_path, transcript)
         result.transcript = str(transcript_path)
 
-    patch = await _export_patch_async(request.workspace)
-    await write_patch_artifact(request.artifact_dir, patch, result)
+    if request.collect_patch:
+        patch = await _export_patch_async(request.workspace)
+        await write_patch_artifact(request.artifact_dir, patch, result)
 
 
 async def run_claude(request: AgentRunRequest) -> AgentRunResult:
@@ -240,7 +241,7 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
     cancellation: asyncio.CancelledError | None = None
 
     await _mkdir_async(artifact_dir)
-    prompt = profile.build_prompt(request.task)
+    prompt = request.prompt_override if request.prompt_override is not None else profile.build_prompt(request.task)
     prompt_path = artifact_dir / "prompt.txt"
     await _write_text_async(prompt_path, prompt)
 
@@ -427,7 +428,7 @@ async def run_claude(request: AgentRunRequest) -> AgentRunResult:
                 if action.kind == "send_keys":
                     await _send_keys_async(target, task_deadline, action.keys)
                 elif action.kind == "check_workspace":
-                    if await _workspace_has_changes_async(request.workspace):
+                    if request.collect_patch and await _workspace_has_changes_async(request.workspace):
                         result.termination_reason = TerminationReason.IDLE_AFTER_PATCH
                         break
             else:

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
+
+from pathlib import Path
+
+from agentinfer.agentbench.benchkit.dataset import load_tasks, prepare_dataset
+from agentinfer.agentbench.benchkit.discovery import PLUGIN_ROOT
+
+
+def test_prepared_sample(tmp_path, monkeypatch):
+    monkeypatch.setenv(PLUGIN_ROOT, str(Path(__file__).resolve().parents[2]))
+    prepared = prepare_dataset("@ID@", tmp_path)
+    tasks = load_tasks(prepared.index_path, prepared.selection_path, dataset="@ID@", standard=True, strict_selection=True)
+    assert tasks[0].instance_id == "note-001"
+    assert tasks[0].metadata["output_files"] == ["greeting.txt"]

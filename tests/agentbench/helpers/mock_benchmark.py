@@ -27,7 +27,7 @@ from .mock_server import MockServerProcess
 
 @dataclass(frozen=True)
 class FakeProfile:
-    name: str = "code.normal"
+    name: str = "agent.code.normal"
     supports_subagent_limits: bool = False
 
     @staticmethod
@@ -146,9 +146,9 @@ class FakeAgentRuntime:
         self.workspace_contents_before_edit: dict[str, str] = {}
 
     def get_profile(self, name: str) -> FakeProfile:
-        if name != "code.normal":
-            raise ValueError(f"Unsupported fake profile: {name}")
-        return FakeProfile()
+        from agentinfer.agentbench.agents.jiuwenswarm.profiles import get_profile
+
+        return FakeProfile(name=get_profile(name).name)
 
     async def preflight(self, _executable: Path) -> None:
         return None

@@ -1,0 +1,10 @@
+dataset:
+  name: @ID@
+agent:
+  type: @AGENT@
+  profile: @PROFILE@
+  executable: @AGENT@
+backend:
+  base_url: http://127.0.0.1:8000
+  endpoint: @ENDPOINT@
+  model: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
