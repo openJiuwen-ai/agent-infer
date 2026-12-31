@@ -17,6 +17,13 @@ LICENSES FOR MORE DETAILS.
 
 Copyright Notice and License Texts
 
+Software: FlashStates for vLLM
+Source: https://github.com/FutureMLS-Lab/vllm/tree/3cfd432cd83a54a5e538cad7b090e56c27a870f9
+License: Apache License Version 2.0
+Copyright contributors to the vLLM project
+The files in agentinfer/agentcache/flashstates adapt the local hybrid
+checkpoint, cache eviction and block copy paths for vLLM 0.31.0.
+
 The versions of the following dependencies are resolved at installation time
 because AgentInfer does not pin them. The license information below applies to
 the named upstream projects.

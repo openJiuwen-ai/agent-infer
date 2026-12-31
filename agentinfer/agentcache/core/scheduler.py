@@ -217,10 +217,12 @@ class _VllmAdmissionHooks:
                 self.controller.on_prefix_cache_observation(request_id, 0)
                 continue
             try:
-                cached_prefix_tokens = find_longest_cache_hit(
-                    request.block_hashes,
-                    max(0, int(request.num_tokens) - 1),
-                )[1]
+                limit = max(0, int(request.num_tokens) - 1)
+                lookup = find_longest_cache_hit(request.block_hashes, limit)
+                cached_prefix_tokens = lookup[1]
+                peek = getattr(kv_cache_manager, "peek_frontier_tokens", None)
+                if callable(peek):
+                    cached_prefix_tokens = peek(request, lookup[0], cached_prefix_tokens, limit)
             except (AttributeError, TypeError, ValueError):
                 logger.warning("AgentInfer prefix-cache observation failed request=%s", request_id, exc_info=True)
                 continue
