@@ -45,7 +45,9 @@ def age_holder(ledger: MoriLedger, threshold: float | None) -> ProgramRef | None
     return None
 
 
-def protected_backfill_room(room: int, holder: int, releases: tuple[int, ...]) -> int:
+def protected_backfill_room(
+    room: int, holder: int, releases: tuple[int, ...], *, usable_hbm_blocks: int | None = None
+) -> int:
     """Return exclusive slack, which a backfill's footprint must be strictly below.
 
     If the holder is blocked, any subset of marked requests could release first.
@@ -53,7 +55,7 @@ def protected_backfill_room(room: int, holder: int, releases: tuple[int, ...]) -
     bitset retains only sums below the deficit. Larger sums can only increase
     slack and do not need storage.
     """
-    if room <= 0:
+    if room <= 0 or (usable_hbm_blocks is not None and holder > usable_hbm_blocks):
         return 0
     deficit = holder - room
     if deficit <= 0:

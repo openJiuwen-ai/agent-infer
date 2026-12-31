@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from agentinfer.scheduling.domain import ProgramRef
 from agentinfer.scheduling.mori.ledger import MoriLedger
+from agentinfer.scheduling.mori.sections import EMPTY_SECTIONS
 from agentinfer.scheduling.transitions import ProgramPlacement, TransitionController, TransitionKind, TransitionRequest
 
 
@@ -15,25 +16,62 @@ def displacement_plan(
     """Find the host or inactive placement for each victim in order."""
     state = ledger.factors.global_factors
     now = ledger.snapshot.observed_at_monotonic_s
-    dram = ledger.dram_room
-    warm = sorted(
-        (ref for ref in state.warm if ref != target),
-        key=lambda ref: (ledger.is_reasoning(ref), -ledger.factors.for_program(ref).idleness(now)),
-    )
+    hybrid = ledger.kv_layout is not None
+    dram = 0 if hybrid else ledger.dram_room
+    warm = [ref for ref in state.warm if ref != target]
+
+    def priority(ref: ProgramRef) -> tuple[bool, float]:
+        return ledger.is_reasoning(ref), -ledger.factors.for_program(ref).idleness(now)
+
     plan: list[TransitionRequest] = []
     index = 0
+    retained, private = EMPTY_SECTIONS, 0
+    if hybrid:
+        occupied = ledger.host_footprint(warm) if target in state.warm else ledger.warm_footprint()
+        suffixes = [occupied]
+        capacity = ledger.snapshot.total_dram_kv_tokens or 0
+    else:
+        warm.sort(key=priority)
     for victim in victims:
-        size = ledger.factors.for_program(victim).tokens
+        if hybrid:
+            slots, extra = ledger.host_section(victim)
+            added = retained.union(slots)
+            warm_slots, warm_private = suffixes[index]
+            size = 0
+            room = (
+                capacity - (added.size + warm_slots.size - added.overlap(warm_slots)) - private - extra - warm_private
+            )
+        else:
+            size = ledger.program_dram_blocks(victim)
+            room = dram
         probe = index
-        room = dram
+        if hybrid and room < size and warm and len(suffixes) == 1:
+            # Most placements fit without reclaiming warm commitments.
+            warm.sort(key=priority)
+            suffixes = [(EMPTY_SECTIONS, 0)]
+            for ref in reversed(warm):
+                warm_members, warm_extra = ledger.host_section(ref)
+                suffix, unverified = suffixes[-1]
+                suffixes.append((suffix.union(warm_members), unverified + warm_extra))
+            suffixes.reverse()
         while room < size and probe < len(warm):
             candidate = warm[probe]
             # Preserve ready warm requests unless their own reclaim can
             # immediately be followed by a distinct safe admission.
             if ledger.is_reasoning(candidate):
                 break
-            room += state.warm[candidate]
             probe += 1
+            if hybrid:
+                warm_slots, warm_private = suffixes[probe]
+                room = (
+                    capacity
+                    - (added.size + warm_slots.size - added.overlap(warm_slots))
+                    - private
+                    - extra
+                    - warm_private
+                )
+            else:
+                room += ledger.warm_dram_blocks(candidate)
         if room >= size:
             plan.extend(
                 TransitionRequest(
@@ -41,6 +79,9 @@ def displacement_plan(
                 )
                 for ref in warm[index:probe]
             )
+            if hybrid:
+                retained = added
+                private += extra
             index = probe
             dram = room - size
             placement = ProgramPlacement.ASYNC
@@ -52,15 +93,20 @@ def displacement_plan(
 
 def _acting_candidates(ledger: MoriLedger, force: bool) -> tuple[ProgramRef, ...]:
     now = ledger.snapshot.observed_at_monotonic_s
+    force = force and ledger.kv_layout is None
+    room = ledger.dram_room
     candidates = []
     for ref in ledger.factors.global_factors.active:
         program = ledger.factors.for_program(ref)
-        if ledger.is_reasoning(ref) or (program.future_credit is not None and not force):
+        if not ledger.is_idle(ref) or (program.future_credit is not None and not force):
             continue
-        elapsed = max(0.0, now - program.acting_since) if program.acting_since is not None else 0
-        reasoning = program.reasoning_history[-1] if program.reasoning_history else 0
-        ratio = elapsed / (elapsed + reasoning) if elapsed + reasoning > 0 else 0
-        if force or (program.acting_since is not None and ratio >= 0.5 and 0 <= ledger.dram_room < program.tokens):
+        ratio = program.acting_ratio(now)
+        if force or (
+            program.acting_since is not None
+            and ratio >= 0.5
+            and room >= 0
+            and (ledger.kv_layout is not None or room < ledger.program_dram_blocks(ref))
+        ):
             candidates.append((ref, ratio))
     return tuple(ref for ref, _ in sorted(candidates, key=lambda row: -row[1]))
 
@@ -76,16 +122,28 @@ def pressure_relief_plan(
     room = ledger.hbm_room
     now = ledger.snapshot.observed_at_monotonic_s
     candidates = _acting_candidates(ledger, force)
+    hybrid = ledger.kv_layout is not None
+    footprints = ledger.displacement_footprints(candidates) if hybrid else ()
+    credits = (row[0] for row in footprints) if hybrid else ledger.release_prefixes(candidates, now)
     budgets = []
-    for credit in ledger.release_prefixes(candidates, now):
+    for index, credit in enumerate(credits):
         projected = room + credit
-        budgets.append(ledger.backfill_room(holder, room=projected) - 1 if holder is not None else projected)
-
+        if holder is not None:
+            holder_need = ledger.admission_delta(holder, *footprints[index][1:]) if hybrid else None
+            projected = ledger.backfill_room(holder, room=projected, holder_need=holder_need) - 1
+        budgets.append(projected)
+    if not budgets:
+        return None
+    largest_budget = max(budgets)
     for ref, _ in ordered:
-        if ref == holder:
+        if ref == holder or (hybrid and ledger.admission_blocks(ref) > largest_budget):
             continue
-        need = ledger.safety_required(ref)
         for end, budget in enumerate(budgets, 1):
+            if hybrid:
+                _, slots, demand = footprints[end - 1]
+                need = ledger.admission_delta(ref, slots, demand)
+            else:
+                need = ledger.admission_blocks(ref, displaced=candidates[:end])
             if budget >= need:
                 plan = displacement_plan(ledger, candidates[:end], ref)
                 reason = "mori_safe_protected_backfill" if holder is not None else "mori_safe_pressure_resume"
